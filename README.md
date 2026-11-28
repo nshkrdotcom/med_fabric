@@ -115,7 +115,8 @@ accounting for later irreversible evidence and external writes; otherwise remain
 non-writable. No automatic destructive reset or writable restore clone.
 
 Synthetic/reference qualification proves software behavior, not sensor
-calibration or clinical readiness. See the [failure matrix](guides/failure_matrix.md),
+calibration or clinical readiness. See the [acquisition specification](guides/acquisition_spec_v0_4.md),
+[failure matrix](guides/failure_matrix.md),
 [clinical boundary](guides/security_and_clinical_boundary.md),
 [private core guide](guides/clinical_core.md), and package READMEs.
 

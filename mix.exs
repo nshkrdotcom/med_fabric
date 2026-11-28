@@ -34,7 +34,7 @@ defmodule MedFabric.Workspace.MixProject do
 
   defp docs do
     guides =
-      ~w(guides/browser_to_record.md guides/media_verification.md guides/architecture_and_roadmap.md guides/handheld_demo.md guides/preview_isolation.md guides/releasing_exam.md guides/failure_matrix.md guides/operations_and_telemetry.md guides/security_and_clinical_boundary.md guides/clinical_core.md)
+      ~w(guides/browser_to_record.md guides/acquisition_spec_v0_4.md guides/media_verification.md guides/architecture_and_roadmap.md guides/handheld_demo.md guides/preview_isolation.md guides/releasing_exam.md guides/failure_matrix.md guides/operations_and_telemetry.md guides/security_and_clinical_boundary.md guides/clinical_core.md)
 
     projects = [
       {"core/domain/README.md", filename: "domain", title: "Domain"},

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add the [reference acquisition specification](guides/acquisition_spec_v0_4.md)
+  to the workspace documentation, covering the v0.4.0 as-built baseline.
+
 ## 0.4.0 - 2026-11-26
 
 Coordinated revision-2 protocol and unified acquisition architecture for
