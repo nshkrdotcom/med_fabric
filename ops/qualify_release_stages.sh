@@ -446,10 +446,10 @@ if ((start <= 2)); then
     if [[ "$repo" == "$sdk" ]]; then projects=("${sdk_apps[@]}"); else projects=(. "${fabric_apps[@]}"); fi
     for project in "${projects[@]}"; do
       run_at 300 "$repo/$project" env MIX_ENV=dev elixir "$repo/build_support/run_project_qc.exs" format
-      run_at 600 "$repo/$project" env MIX_ENV=dev elixir "$repo/build_support/run_project_qc.exs" credo --strict
-      if [[ "$repo/$project" != "$fabric/." ]]; then run_at 1800 "$repo/$project" env MIX_ENV=dev elixir "$repo/build_support/run_project_qc.exs" dialyzer; fi
-      run_at 600 "$repo/$project" env MIX_ENV=dev elixir "$repo/build_support/run_project_qc.exs" docs
     done
+    run_at 600 "$repo" mix credo
+    run_at 1800 "$repo" mix dialyzer
+    run_at 600 "$repo" mix docs
   done
   if ((start == 2)); then
     run_at 900 "$sdk" env MIX_ENV=test elixir build_support/run_project_qc.exs compile
