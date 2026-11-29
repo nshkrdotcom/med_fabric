@@ -24,7 +24,12 @@ defmodule MedFabric.Build.ProjectQC do
   defp dispatch("dialyzer", _options, args), do: dialyzer(args)
   defp dispatch("docs", _options, args), do: native("docs", ["--warnings-as-errors" | args])
 
-  defp dispatch("format", _options, ["--fix"]), do: native("format", sources())
+  defp dispatch("format", _options, ["--fix"]) do
+    files = sources()
+    # Some multiline calls settle on a later Elixir 1.20 formatter pass.
+    Enum.each(1..3, fn _ -> native("format", files) end)
+    native("format", ["--check-formatted" | files])
+  end
 
   defp dispatch("format", _options, []),
     do: native("format", ["--check-formatted" | sources()])

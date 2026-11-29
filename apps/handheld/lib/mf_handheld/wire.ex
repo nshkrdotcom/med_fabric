@@ -228,7 +228,10 @@ defmodule MedFabric.Handheld.Wire do
         Enum.all?(
           ~w(acquisition generation),
           &(not Map.has_key?(value, &1) or value[&1] == value["binding"][&1])
-        ), do: :ok, else: {:error, :binding_mismatch})
+        ),
+        do: :ok,
+        else: {:error, :binding_mismatch}
+      )
 
   defp source(%{"type" => "finish_acquisition"} = value),
     do:
@@ -241,7 +244,10 @@ defmodule MedFabric.Handheld.Wire do
     do:
       if(
         value["status"] in ~w(applied rejected expired outcome_unknown) and
-          value["gain"] in ~w(unity half), do: :ok, else: {:error, :invalid_result})
+          value["gain"] in ~w(unity half),
+        do: :ok,
+        else: {:error, :invalid_result}
+      )
 
   defp source(_), do: :ok
 
@@ -251,7 +257,10 @@ defmodule MedFabric.Handheld.Wire do
         Enum.all?(
           ~w(max_credit_frames max_credit_bytes),
           &(not Map.has_key?(value, &1) or value[&1] > 0)
-        ), do: :ok, else: {:error, :credit_limit})
+        ),
+        do: :ok,
+        else: {:error, :credit_limit}
+      )
 
   defp reply(%{"type" => "durable"} = value) do
     waveform =
@@ -273,7 +282,10 @@ defmodule MedFabric.Handheld.Wire do
           Enum.all?(
             ~w(credit_frames credit_bytes),
             &(not Map.has_key?(value, &1) or value[&1] == 0)
-          ), do: :ok, else: {:error, :writable_terminal})
+          ),
+        do: :ok,
+        else: {:error, :writable_terminal}
+      )
 
   defp reply(_), do: :ok
 

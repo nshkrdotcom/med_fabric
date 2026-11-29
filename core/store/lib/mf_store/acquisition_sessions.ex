@@ -101,7 +101,9 @@ defmodule MedFabric.Store.AcquisitionSessions do
         db,
         fn tx ->
           admit_locked(tx, principal, hello)
-        end, acquisition_ids: [hello["acquisition"]])
+        end,
+        acquisition_ids: [hello["acquisition"]]
+      )
     else
       _ -> {:error, :invalid_hello}
     end
@@ -299,7 +301,9 @@ defmodule MedFabric.Store.AcquisitionSessions do
         snapshot = snapshot!(tx, bind.id, mode)
         remaining = authorize_binding!(tx, bind, snapshot, mode)
         fun.(tx, Map.put(snapshot, :authority_ms, remaining))
-      end, acquisition_ids: [bind.id])
+      end,
+      acquisition_ids: [bind.id]
+    )
   end
 
   def settlement(db, id, fun, class \\ :ordinary) do
@@ -308,7 +312,10 @@ defmodule MedFabric.Store.AcquisitionSessions do
       fn tx ->
         snapshot = snapshot!(tx, id, :update)
         fun.(tx, snapshot)
-      end, acquisition_ids: [id], control_class: class)
+      end,
+      acquisition_ids: [id],
+      control_class: class
+    )
   end
 
   @doc "One immutable effect authorization, anchored before checkout and all locked queries."
@@ -353,7 +360,9 @@ defmodule MedFabric.Store.AcquisitionSessions do
         end
 
         fun.(tx, s)
-      end, acquisition_ids: [bind.id])
+      end,
+      acquisition_ids: [bind.id]
+    )
   end
 
   defp authorize_disclosure!(tx, s) do
@@ -989,7 +998,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
         unless is_nil(latest) or latest.state == "terminal_recorded" or
                  (latest.state == "quiescent" and latest.receipt["durable_sequence"] == "0" and
-                    latest.receipt["durable_sample"] == "0"), do: abort(tx, :unclosed_prefix)
+                    latest.receipt["durable_sample"] == "0"),
+               do: abort(tx, :unclosed_prefix)
 
         if latest && latest.terminal_status == "failed", do: abort(tx, :failed_terminal)
 
@@ -1212,7 +1222,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
                is_binary(expected_digest) and
                rows(tx, "SELECT digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [
                  id
-               ]) == [[expected_digest]], do: abort(tx, :retry_denied)
+               ]) == [[expected_digest]],
+             do: abort(tx, :retry_denied)
 
       rows(
         tx,
@@ -1364,7 +1375,9 @@ defmodule MedFabric.Store.AcquisitionSessions do
           [[body]] -> body
           _ -> abort(tx, :unverified_manifest)
         end
-      end, acquisition_ids: [id])
+      end,
+      acquisition_ids: [id]
+    )
   end
 
   def list(db, enc, actor) do
@@ -1430,7 +1443,10 @@ defmodule MedFabric.Store.AcquisitionSessions do
             "UPDATE acquisitions SET state='integrity_blocked',blocked_reason='unadmitted_expiry',disposition='no_evidence' WHERE id=$1 AND state='reserved' AND NOT EXISTS(SELECT 1 FROM acquisition_sessions WHERE id=$1)",
             [id]
           )
-        end, acquisition_ids: [id], control_class: :urgent)
+        end,
+        acquisition_ids: [id],
+        control_class: :urgent
+      )
     end)
 
     :ok
@@ -1558,7 +1574,9 @@ defmodule MedFabric.Store.AcquisitionSessions do
           remaining = min(25_000, min(authority_ms(tx, id), viewer_remaining))
           unless remaining > 0, do: abort(tx, :preview_denied)
           Map.put(s, :preview_remaining_ms, remaining)
-        end, acquisition_ids: [id])
+        end,
+        acquisition_ids: [id]
+      )
 
   @doc "Reserve the exact bounded acquisition set before an encounter-locking control checkout."
   def encounter_scope(db, enc, fun, opts \\ []) do

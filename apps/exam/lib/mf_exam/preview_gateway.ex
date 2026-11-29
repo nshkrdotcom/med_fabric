@@ -393,7 +393,9 @@ defmodule MedFabric.Exam.PreviewGateway do
 
             AcquisitionSessions.authorize_source!(tx, s, :read)
             :ok
-          end, timeout: max(1, deadline - now()))
+          end,
+          timeout: max(1, deadline - now())
+        )
 
       :ok = DeviceRootLock.preview_done(context.root_owner, token)
       if result == {:ok, :ok} and now() < deadline, do: :ok, else: {:error, :preview_denied}

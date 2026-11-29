@@ -89,7 +89,10 @@ defmodule MedFabric.Store.Encounters do
           )
 
           :ok
-        end, acquisition_ids: ids, control_class: :urgent)
+        end,
+        acquisition_ids: ids,
+        control_class: :urgent
+      )
     end
   end
 

@@ -54,7 +54,8 @@ defmodule MedFabric.Store.DeviceCommands do
         case ControlInterlock.request(state, command(request, fingerprint), watermarks) do
           {:ok, _, _} ->
             unless S.rows(tx, "SELECT count(*) FROM device_commands WHERE acquisition_id=$1", [id]) <
-                     [[4096]], do: S.abort(tx, :command_capacity)
+                     [[4096]],
+                   do: S.abort(tx, :command_capacity)
 
             S.charge!(
               tx,
@@ -74,7 +75,9 @@ defmodule MedFabric.Store.DeviceCommands do
           _ ->
             S.abort(tx, :invalid_command)
         end
-      end, acquisition_ids: [id])
+      end,
+      acquisition_ids: [id]
+    )
   end
 
   def request(_, _, _, _, _), do: {:error, :invalid_command}

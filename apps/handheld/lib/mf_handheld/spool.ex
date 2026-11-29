@@ -833,7 +833,8 @@ defmodule MedFabric.Handheld.Spool do
   defp homogeneous?([%{kind: :frame, config_epoch: config} | _], %{
          kind: :frame,
          config_epoch: config
-       }), do: true
+       }),
+       do: true
 
   defp homogeneous?(_, _), do: false
 

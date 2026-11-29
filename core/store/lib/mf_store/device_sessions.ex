@@ -42,7 +42,9 @@ defmodule MedFabric.Store.DeviceSessions do
           )
 
           :ok
-        end, acquisition_ids: ids)
+        end,
+        acquisition_ids: ids
+      )
     end
   end
 
@@ -81,7 +83,10 @@ defmodule MedFabric.Store.DeviceSessions do
           )
 
           :ok
-        end, acquisition_ids: ids, control_class: :urgent)
+        end,
+        acquisition_ids: ids,
+        control_class: :urgent
+      )
     end
   end
 end

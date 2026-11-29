@@ -418,7 +418,10 @@ defmodule MedFabric.Exam.AcquisitionManifest do
            count == to_string(length(entries)) and digest == inventory_digest(entries) and
              Enum.all?(Enum.with_index(entries), fn {row, n} ->
                row["event"]["gateway_sequence"] == to_string(n)
-             end), do: :ok, else: {:error, :inventory_conflict})
+             end),
+           do: :ok,
+           else: {:error, :inventory_conflict}
+         )
 
   defp inventory_matches(%{"profile" => profile, "final_inventory" => final}, _)
        when profile in ["paired_exam", "browser_microphone"],
