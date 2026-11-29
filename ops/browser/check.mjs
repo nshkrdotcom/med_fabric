@@ -50,6 +50,10 @@ async function enter(role) {
 }
 
 async function conversation(patient, clinician) {
+  await clinician.locator("#talkback button").click();
+  await clinician.waitForFunction(() =>
+    Number(document.querySelector("#talkback").dataset.authorityDeadline) > performance.now());
+  await patient.locator("#talkback button").click();
   const [p, c] = await Promise.all([rtpStats(patient, "#talkback", remote),
     rtpStats(clinician, "#talkback", remote)]);
   return {patient: p, clinician: c};
@@ -88,8 +92,6 @@ try {
     const patient = await enter("patient");
     const finishWire = captureWire(patient);
     await watchReceiver(clinician);
-    await clinician.locator("#talkback button").click();
-    await patient.locator("#talkback button").click();
     metrics.talkback = await conversation(patient, clinician);
     await patient.locator("#capture [data-start]").click();
     await patient.waitForFunction(() => BigInt(document.querySelector("#capture").dataset.samples || "0") >= 48000n);
@@ -105,9 +107,7 @@ try {
     // Capture and direct talkback are separate. Returning to the encounter
     // establishes fresh signaling authority; neither path creates FHIR waveform data.
     await clinician.goto(url); await clinician.waitForSelector(".phx-connected");
-    await clinician.locator("#talkback button").click();
     await patient.reload(); await patient.waitForSelector(".phx-connected");
-    await patient.locator("#talkback button").click();
     metrics.rejoinedTalkback = await conversation(patient, clinician);
     await clinician.locator('input[name="value"]').fill("70");
     await clinician.getByRole("button", {name: "Record manual evidence"}).click();
