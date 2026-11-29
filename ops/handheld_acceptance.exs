@@ -1833,10 +1833,12 @@ defmodule MedFabric.HandheldAcceptance do
   defp network_denials!(lab) do
     device = Enum.at(lab.cfg["devices"], 1)
     id = "negative-" <> Base.encode16(:crypto.strong_rand_bytes(5), case: :lower)
+    revoke_id = "revoke-" <> Base.encode16(:crypto.strong_rand_bytes(5), case: :lower)
 
     cfg =
       Map.merge(lab.client, %{
         "acquisition" => id,
+        "revoke_acquisition" => revoke_id,
         "device" => device["id"],
         "encounter" => device["exam"],
         "wrong_encounter" => lab.client["encounter"],
@@ -1867,6 +1869,11 @@ defmodule MedFabric.HandheldAcceptance do
       "Network denial coverage incomplete"
     )
 
+    check!(
+      count!(lab, "acquisitions", "id='#{id}' AND state='integrity_blocked'") == 1,
+      "Conflicting replay did not block the acquisition"
+    )
+
     sql!(lab, "UPDATE device_credentials SET revoked=true WHERE device_id='secondary-gateway'")
 
     ProcessLab.wait!(
@@ -1874,7 +1881,7 @@ defmodule MedFabric.HandheldAcceptance do
         count!(
           lab,
           "acquisition_manifests m JOIN acquisition_sessions s ON s.id=m.acquisition_id",
-          "m.acquisition_id='#{id}' AND s.authority_state='expired' AND m.body->'defects' @> '[{\"code\":\"interrupted\"}]'::jsonb"
+          "m.acquisition_id='#{revoke_id}' AND s.authority_state='expired' AND m.body->'defects' @> '[{\"code\":\"interrupted\"}]'::jsonb"
         ) == 1
       end,
       30_000,

@@ -128,6 +128,23 @@ denied.(Transport.recv(stream))
 Transport.close(stream)
 Transport.close(final_control)
 
+revoke_hello = %{hello | "acquisition" => config["revoke_acquisition"]}
+{:ok, revoke_control} = Transport.connect(config, "control")
+
+{:ok, %{"type" => "admitted"} = revoke_admission} =
+  Transport.request(revoke_control, "hello", revoke_hello)
+
+{{:ok, %{"type" => "durable", "binding" => revoke_binding}}, revoke_stream} =
+  open.(fields.(revoke_admission))
+
+:ok = Transport.send_frame(revoke_stream, {:binary, raw})
+
+{:ok, %{"type" => "durable"}} =
+  Transport.request(revoke_stream, "checkpoint", %{"binding" => revoke_binding})
+
+Transport.close(revoke_stream)
+Transport.close(revoke_control)
+
 File.write!(
   config["negative_result"],
   JSON.encode!(%{
