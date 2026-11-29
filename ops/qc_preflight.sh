@@ -10,7 +10,7 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root"
 failures=0
 required=(elixir mix python3 node npm cc make pkg-config jq curl openssl flock setsid timeout findmnt pg_config)
-[[ "$suite" != all ]] || required+=(docker)
+[[ "$suite" != all && "$suite" != host ]] || required+=(docker)
 [[ "$preview" == off ]] || required+=(turnserver)
 for tool in "${required[@]}"; do
   if ! command -v "$tool" >/dev/null; then
@@ -49,7 +49,7 @@ if [[ -n "$volume" ]]; then
   df -Pk -- "$volume"
 fi
 [[ "$suite" != soak || -n "$volume" ]] || { echo 'Soak preflight requires --volume.' >&2; exit 2; }
-if [[ "$suite" == all ]]; then
+if [[ "$suite" == all || "$suite" == host ]]; then
   docker image inspect hapiproject/hapi@sha256:4771a178e764896c83881c1b3a52bd487e53d06e1acc3653ea0db0c6f6b2b8a1 >/dev/null || {
     echo 'The pinned HAPI image and Docker engine must be ready before qualification.' >&2; exit 2;
   }
@@ -59,6 +59,10 @@ if [[ "$suite" != soak || "$preview" != off ]]; then
     cd ops
     node -e 'const {chromium}=require("playwright");(async()=>{const b=await chromium.launch();await b.close()})().catch(()=>{console.error("Chromium/Playwright is not ready; install from ops/package-lock.json");process.exit(2)})'
   )
+fi
+if [[ "$suite" == host ]]; then
+  printf 'Preflight PASS: tools and host fixtures.\n'
+  exit 0
 fi
 [[ -n "$artifacts" ]] || { echo 'Supply the exact six-archive manifest for release preflight.' >&2; exit 2; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/fabric-preflight.XXXXXXXX")

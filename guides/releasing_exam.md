@@ -24,62 +24,43 @@ version dispatch, compatibility layer or migration is shipped.
 
 ## Source preparation and real toolchain
 
-Use sibling `med_ex` and `med_fabric` checkouts with the pinned `.tool-versions`
-(Elixir 1.20.5, OTP 29.1.2 and Node 24.19.0). Build tools, Python, Git, OpenSSL,
-PostgreSQL 18 server tools, a system libopus shared decoder for the independent
-protocol oracle, Docker, coturn and the locked Playwright/Chromium
-installation must already exist. Provision the digest-pinned HAPI image used
-by `ops/qc_services.sh` and the pinned libopus 1.5.2 archive. The latter must have
-SHA-256 `65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1`.
-Set `MED_EX_OPUS_TARBALL` to its absolute path. Do not substitute a system codec.
+Commit the source and dependency locks you intend to qualify in sibling
+`med_ex` and `med_fabric` checkouts. The runner takes the two current HEAD
+commits and creates private detached worktrees. Uncommitted edits and local
+`.mix_sources.json` files stay in the original checkouts.
 
-Run ordinary source setup and checks using the existing root Mix/Blitz tasks.
-`mix setup` performs genuine dependency resolution; `mix setup --locked` is
-valid only after the actual locks are resolved. Source-selected Fabric contexts
-have their own deps/build/lock paths and do not rewrite the normal package
-locks. Never hand-edit checksums, generated projects or Weld receipts.
+## Run qualification
 
-Review all source and dependency changes and commit them yourself before a
-complete release run. Do not stage `med_fabric/ops/qualify_release.sh`; it is a
-temporary qualification driver. No implementation or qualification tool should
-make a source commit on your behalf. Normal publication and activation require
-separate authorization.
-
-## Comprehensive driver
-
-The temporary `ops/qualify_release.sh` in Fabric executes both repositories.
-It prints its exact `tail -F -- .../qualification.log` command first. Run that
-command in a second terminal. The primary terminal prints stage summaries and
-the failing command; the consolidated log contains underlying output and actual
-exit statuses. Timeouts and every missing mandatory gate fail the run.
-
-From the Fabric root:
+From the Fabric checkout:
 
 ```sh
-export MED_EX_OPUS_TARBALL=/absolute/path/opus-1.5.2.tar.gz
-bash ops/qualify_release.sh \
-  --evidence /private/new-complete-evidence \
-  --candidates /private/new-candidates \
-  --volume /mnt/owned-ext4-qualification \
-  --enospc-root /mnt/disposable-med-ex-enospc
+bash ops/qualify_release.sh --preflight
+bash ops/qualify_release.sh
 ```
 
-Both evidence roots must be new, private and outside the checkouts. Soak storage
-must be an owned writable ext4 directory. ENOSPC requires its own **empty,
-dedicated ext4 loop mount**; it must not contain source, evidence or real data.
-The existing `storage_enospc_test.exs` fixture requires the exact regular marker
-`.med-ex-enospc-fixture.json` containing `schema: "medex.enospc_fixture.v2"`, the
-absolute `mount`, actual `/dev/loopN` `source`, and `max_fill_bytes` between
-1 MiB and 1 GiB. Provision this disposable mount deliberately on the qualification
-host; the driver never creates a loop device or accepts an ordinary data volume.
-The fixture marker version is a tooling identity, not a historical data reader.
+If TURN is available through a private coturn copy, add
+`--turnserver /path/to/turnserver` to either command. The runner uses that
+executable only for the current invocation. It prints the log path first.
+The default evidence directory is new and private, under `${TMPDIR:-/var/tmp}`.
+Use `--evidence NEW_DIR` to select a different location outside the checkouts.
+Soak storage defaults to a directory in the evidence root on ext4. Supply
+`--volume OWNED_EXT4_DIRECTORY` if the evidence filesystem is unsuitable.
 
-Unset inherited database/service targets, deployment configuration, source
-selectors and Mix path overrides. The driver refuses these targets rather than
-assuming localhost data are disposable. Existing service tooling creates fresh
-private clusters, databases, credentials, roots and containers; cleanup operates
-only on those owned resources. Core-host qualification creates two new databases
-inside one such verified cluster. No existing schema is dropped or reset.
+Preflight checks the pinned toolchain, PostgreSQL 18, Docker and the pinned
+HAPI image, Playwright Chromium, and the pinned libopus archive and shared
+decoder. The runner installs the locked npm dependencies in its worktree.
+The Opus 1.5.2 archive defaults to the `med_ex_opus` cache. Set
+`MED_EX_OPUS_TARBALL` to an absolute override if needed. The expected SHA-256 is
+`65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1`.
+
+The disk-full helper provisions its own 64 MiB ext4 image. It uses
+noninteractive `sudo` to attach and mount the loop device, set the test root's
+ownership, then unmount and detach it. It checks the device and backing file
+before cleanup. Preflight exercises this lifecycle and stops before builds or
+tests. The runner checks dependencies without installing system packages.
+The runner clears inherited service targets and Mix path overrides in its own
+process and refuses a host with production Exam configuration. The service
+runners create private databases and containers.
 
 | Stage | Required scope |
 |---|---|
@@ -98,37 +79,18 @@ existing native/soak report contracts. Both long soaks run last and sequentially
 
 ## Debugging, formatting and locks
 
-Use the explicit repair mode only for diagnosis:
+Use `bash ops/qualify_release.sh --from static --fix-format` for a diagnostic
+run starting at formatting. All `--from` and `--fix-format` runs are diagnostic.
+The runner keeps any source or lock changes as `med_ex.patch` or
+`med_fabric.patch` in the evidence directory before it removes the worktrees.
+Review and apply the relevant patch in the original checkout, then commit the
+changes and run the default command again.
 
-```sh
-bash ops/qualify_release.sh --from static --fix-format \
-  --evidence /private/new-format-diagnostic \
-  --candidates /private/retained-candidates \
-  --volume /mnt/owned-ext4-qualification \
-  --enospc-root /mnt/disposable-med-ex-enospc
-```
-
-`--from prerequisites|dependencies|static|fast|candidates|slow` resumes from that
-stage. Every resumed run, including `--from prerequisites`, and every
-`--fix-format` run is explicitly **diagnostic only**. It cannot produce complete
-qualification. Return the failing stage, escaped command, exit status and
-relevant log excerpt for debugging. Fix the source, rerun the smallest relevant
-check, review the actual formatter/lock diff, and commit the correction. Then
-start a new default complete run against the final committed identities.
-
-Candidate synchronization uses the existing SDK `prepare_candidates.sh _sync`
-implementation under the real signed candidate registry after the progressive
-source checks. If the five dependent Fabric locks change, the run stops for
-review. Commit those genuine changes, then run the default command again with
-`--candidates /private/retained-candidates` and a **new** evidence directory.
-The retained upstream archives and lock checksum record must still match. A
-source change to MedEx requires new upstream candidate evidence. Do not weaken
-clean-tree checks, fabricate lock entries or reuse an old PASS for changed bytes.
-
-The temporary driver excludes only its own untracked path from clean-tree checks
-through an invocation-local Git configuration. It refuses to run if that script
-was committed. It does not edit `.git/info/exclude` or global configuration.
-Source selectors it creates are removed only if their exact bytes still match.
+If the signed candidate registry changes Fabric locks, the run stops with the
+Fabric patch and candidate directory. Review and commit the lock changes, then
+start a fresh default run with `--candidates RETAINED_DIR`. Lock digests are
+checked against the new worktree. Candidate evidence from a different MedEx
+source commit requires regeneration.
 
 ## Candidate construction and installed proof
 
@@ -186,30 +148,28 @@ result is never reported as proof of unchanged runtime bytes.
 
 1. Resolve every failing or unperformed mandatory software gate on the actual
    pinned host. Commit reviewed source, genuine locks and any formatting repair.
-   Keep the temporary driver untracked and retain exact evidence externally.
+   Retain exact evidence outside the checkouts.
 2. Run the default complete qualification from the beginning on those exact
    identities. Confirm all six stage statuses, exit zero, complete native/soak
    reports and unchanged source/archive hashes. A diagnostic result is insufficient.
-3. Remove only the temporary `ops/qualify_release.sh` after saving its evidence
-   and command record. It was never part of either intended source commit.
-4. With both repositories clean, use the real maintainer/Weld commands and the
+3. With both repositories clean, use the real maintainer/Weld commands and the
    preserved qualified upstream inputs to finalize the Fabric Weld. First inspect
    `mix weld help verify`, `prepare`, `status` and `track`; use absolute manifests
    and the sole `mf_exam` artifact. The existing Fabric preparation entry point is
    `build_support/prepare_qualification.sh SDK_ABSOLUTE NEW_PRIVATE_EVIDENCE_DIR`.
    Verify the resulting source, bundle and archive identity against the qualified
    candidate. Any changed bytes require renewed affected and complete qualification.
-5. Complete release tags/notes and any official dependency resolution only under
+4. Complete release tags/notes and any official dependency resolution only under
    explicit owner authorization. Publish only the five new versions; retain the
    existing RTC 0.3.0 release. Check that the new versions are unused first.
    Verify actual official downloaded bytes, then resolve downstream official
    locks with real Mix. A registry/lock/artifact change invalidates the corresponding
    candidate proof and requires requalification before downstream publication.
-6. After authorized publication, run official installed/detached qualification.
+5. After authorized publication, run official installed/detached qualification.
    Refresh `examples/hex_smoke/mix.lock` only against real official releases and
    commit that actual result. Do not fabricate the prepublication smoke lock.
 
-For step 4, keep the qualified candidate bytes in the registry context while
+For step 3, keep the qualified candidate bytes in the registry context while
 running the actual Fabric preparer. Both evidence directories below must be new:
 
 ```sh

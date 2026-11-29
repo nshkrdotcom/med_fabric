@@ -7,10 +7,8 @@ This handoff covers source preparation and release qualification. The Elixir/OTP
 environment. Compilation, actual Mix formatting, ExUnit, Dialyzer, ExDoc,
 installed-package execution, Weld and the comprehensive native/service/soak
 qualification therefore remain mandatory gates on the qualification host.
-No release was published, no source commit was created, and all source changes
-remain unstaged. Dependency locks and generated projection outputs were not
-invented. The temporary comprehensive runner is intentionally excluded from the
-intended source commits.
+No release was published. The implementation handoff did not include generated
+projection outputs or fabricated dependency locks.
 
 ## 1. Release composition and boundaries
 
@@ -426,97 +424,18 @@ hash pass alone is not proof that the future Weld artifact contains those bytes.
 
 ## 9. Comprehensive qualification and debugging
 
-The one temporary driver is `med_fabric/ops/qualify_release.sh`. It reuses the
-actual repository project, consumer, candidate, service, native and soak tooling.
-It runs sequential major stages and does not duplicate full custom versions of
-those systems. It is intentionally untracked and must not enter either intended
-source commit. It has not been used to run the full lengthy qualification here.
+The supported entry point is `ops/qualify_release.sh` in Fabric. It drives the
+existing project, consumer, candidate, service, native and soak tooling. From
+Fabric, run `bash ops/qualify_release.sh --preflight` to check the host and
+exercise disposable disk setup and cleanup, then `bash ops/qualify_release.sh`
+for the full run. See the [release guide](guides/releasing_exam.md) for options,
+including `--turnserver /path/to/turnserver` for a private coturn executable.
 
-### Host prerequisites
-
-Use the exact `.tool-versions`: OTP 29.1.2, Elixir 1.20.5-otp-29 and Node 24.19.0.
-Provide Python, compiler/build tools, Git, OpenSSL, jq, curl, flock, timeout,
-PostgreSQL 18 server tools, the system libopus shared decoder used by the
-independent protocol oracle, Docker, coturn and locked Playwright/Chromium.
-Provision the existing digest-pinned HAPI image and libopus 1.5.2 archive:
-
-`65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1`
-
-Set `MED_EX_OPUS_TARBALL` to its absolute path. Soaks require an owned ext4
-directory. ENOSPC requires a separate empty owned ext4 loop mount with the
-existing `.med-ex-enospc-fixture.json` marker: exact schema
-`medex.enospc_fixture.v2`, absolute mount, actual `/dev/loopN` source and a
-`max_fill_bytes` value between 1 MiB and 1 GiB. Do not point this at existing data.
-The runner never provisions loop devices or clears an arbitrary directory.
-
-The runner refuses inherited database/service targets, production Exam config,
-source selectors and Mix path overrides. The existing service runner creates
-fresh private PostgreSQL clusters; the core-host callback verifies the actual
-`SHOW data_directory` and creates two new random databases inside that cluster.
-It never drops an existing database. Fresh evidence and candidates remain
-outside both checkouts and outside ENOSPC storage.
-
-### Preparation, commits and first full run
-
-1. Review both repository diffs and the supplied commit-message texts. Use the
-   diagnostic dependency/formatter invocation below to execute real `mix setup`
-   with the SDK selected from its sibling source for ordinary Fabric checks.
-   Review generated locks and formatting. Candidate registry lock resolution
-   remains a separate later step; unpublished releases cannot be resolved from
-   the official registry by guessing checksums.
-2. Commit the reviewed implementation and genuine locks yourself. Leave
-   `ops/qualify_release.sh` untracked. Do not use a blanket staging command
-   that includes it. Check `git diff --cached --name-only` before committing.
-3. Run the default complete command from the Fabric root, choosing new private
-   paths. Its first line is the exact `tail -F` command for the consolidated log.
-   Run that command in another terminal.
-
-For the initial dependency and formatter diagnostic, after provisioning the
-listed prerequisites, use new paths and the same safe storage fixtures:
-
-```sh
-cd /absolute/med_fabric
-export MED_EX_OPUS_TARBALL=/absolute/inputs/opus-1.5.2.tar.gz
-bash ops/qualify_release.sh --from dependencies --fix-format \
-  --evidence /private/bootstrap-diagnostic-01 \
-  --candidates /private/bootstrap-candidates-01 \
-  --volume /mnt/qualification-ext4 \
-  --enospc-root /mnt/qualification-enospc
-```
-
-This is diagnostic only. It stops at the first real failure or at the candidate
-clean-tree gate while implementation changes remain uncommitted. Inspect the
-logged stage/command, correct failures and review its generated changes. Do not
-treat that expected clean-tree stop as permission to disable the gate.
-
-After review, the explicit staging/commit commands are below. The message paths
-must refer to the supplied text files outside the checkouts. Stop if the Fabric
-staged inventory includes the temporary script.
-
-```sh
-cd /absolute/med_ex
-git add -A -- .
-git diff --cached --check
-git diff --cached --name-only
-git commit -F /private/med_ex_commit_message.txt
-
-cd /absolute/med_fabric
-git add -A -- . ':!ops/qualify_release.sh'
-git diff --cached --check
-git diff --cached --name-only
-git commit -F /private/med_fabric_commit_message.txt
-```
-
-Then start the complete run from the Fabric root:
-
-```sh
-export MED_EX_OPUS_TARBALL=/absolute/inputs/opus-1.5.2.tar.gz
-bash ops/qualify_release.sh \
-  --evidence /private/qualification-01 \
-  --candidates /private/candidates-01 \
-  --volume /mnt/qualification-ext4 \
-  --enospc-root /mnt/qualification-enospc
-```
+The runner uses the committed HEADs of both sibling checkouts and creates
+private detached worktrees. It manages source selectors there and preserves
+your active checkouts. It restores local browser dependencies from the npm
+lock and checks the required system tools. The automated disk-full helper uses
+noninteractive sudo solely for its own disposable loop mount lifecycle.
 
 | Stage | Required work, in order |
 |---|---|
@@ -530,40 +449,22 @@ bash ops/qualify_release.sh \
 A cold complete run can take hours. The two clean captures alone take 58 minutes.
 Commands have finite deadlines, logs preserve actual exit codes, and timeouts,
 missing tools, omitted mandatory report fields or incomplete stages fail closed.
-Stage output remains concise; nested wrappers write underlying command output
-to the same real-time log. Evidence also retains the exact driver, its SHA-256,
-escaped invocation and source HEADs so removing the temporary file later does
-not remove the qualification command record. Python bytecode generation is
-disabled so checks do not contaminate clean source. Temporary source selectors
-are removed only if
-their bytes still match the exact selector the runner created.
+The first output line shows how to follow the consolidated log. Evidence
+retains the exact source commits, command, stage driver, exit code, and
+any worktree patch. The runner removes its private worktrees after recording
+the patch.
 
 ### Failures and resumed diagnostics
 
-Return the failing stage, command, actual exit status and relevant log excerpt.
-Use a fresh evidence directory for each diagnostic run:
+Report the failing stage, command, exit status, and relevant log output.
+Use `--from STAGE` or `--fix-format` for diagnostics. Review any emitted patch
+before applying and committing it in the original checkout. Only a successful
+default run from the beginning qualifies the committed source and packages.
 
-```sh
-bash ops/qualify_release.sh --from static --fix-format \
-  --evidence /private/format-diagnostic-01 \
-  --candidates /private/candidates-01 \
-  --volume /mnt/qualification-ext4 \
-  --enospc-root /mnt/qualification-enospc
-```
-
-`--from` accepts the six stage names above. Every resumed run, even
-`--from prerequisites`, and every `--fix-format` run is diagnostic only. It never
-writes a complete-qualification outcome. Review formatter changes, fix the
-actual failure, execute the smallest relevant checks and commit the correction.
-Then restart the default complete command against final committed identities.
-The runner validates safety boundaries even on resumed diagnostics.
-
-If candidate synchronization generates changed Fabric locks, the default run
-stops for human review. Commit those genuine lock changes, retain the candidate
-directory and start a new default run with a new evidence directory and the same
-`--candidates` path. Its upstream lock/source identities must still match. A
-MedEx source change requires new upstream candidates. No script automatically
-commits, resets source, invents lock entries or declares a partial run complete.
+If candidate synchronization changes Fabric locks, the runner stops with
+`med_fabric.patch` and the candidate directory. Review and commit the genuine
+lock changes, then use `--candidates RETAINED_DIR` in a new default run.
+A MedEx source change requires new upstream candidates.
 
 The deterministic fault cases deliberately load
 `ops/handheld/fault_build.exs` before application startup. It recompiles only
@@ -591,17 +492,11 @@ MedEx candidate Weld must precede all downstream installed-artifact proof.
 A provisional Fabric Weld is required to obtain the actual `mf_exam` archive
 being tested; it does not complete the final release train.
 
-After a default complete run passes all mandatory stages, resolve every defect,
-retain the exact source/archive/evidence identities, and remove only the
-temporary driver. It was excluded from the intended commits; its removal must
-not change any qualified package source.
+After the default complete run passes, retain the exact source, archive and
+evidence identities. Run the final preparation from clean checkouts of those
+same commits.
 
 ```sh
-cd /absolute/med_fabric
-git status --short
-rm -- ops/qualify_release.sh
-git status --short
-# Both source checkouts must now be clean.
 cd /absolute/med_ex
 build_support/check_consumers.sh --registry \
   --registry-manifest /private/candidates-01/candidate-inputs.json \
