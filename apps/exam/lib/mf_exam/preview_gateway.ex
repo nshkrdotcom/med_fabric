@@ -473,7 +473,7 @@ defmodule MedFabric.Exam.PreviewGateway do
         ],
         finch: [
           name: pool,
-          pool_timeout: 0,
+          pool_timeout: remaining,
           receive_timeout: remaining,
           request_timeout: remaining
         ],
