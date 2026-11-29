@@ -290,33 +290,37 @@ defmodule MedFabric.Store.DeviceCommands do
     }
 
   defp historical(r) do
-    status =
-      case r["status"] do
-        "applied" -> :applied
-        "rejected" -> :rejected
-        _ -> :outcome_unknown
-      end
-
-    application = r["application"] || %{}
-
-    %{
+    base = %{
       id: r["id"],
       fingerprint: r["fingerprint"],
       boot_id: r["boot"],
       target: r["target"],
-      generation: counter(r["generation"]),
-      outcome: status,
-      epoch: counter(r["epoch"]),
-      application: %{
-        observed_at: counter(application["observed_at"]),
-        first_sample:
-          if(application["first_sample"] == "unknown",
-            do: :unknown,
-            else: counter(application["first_sample"])
-          )
-      },
-      reason: r["reason"] || ""
+      generation: counter(r["generation"])
     }
+
+    case r["status"] do
+      "applied" ->
+        application = r["application"] || %{}
+
+        Map.merge(base, %{
+          outcome: :applied,
+          epoch: counter(r["epoch"]),
+          application: %{
+            observed_at: counter(application["observed_at"]),
+            first_sample:
+              if(application["first_sample"] == "unknown",
+                do: :unknown,
+                else: counter(application["first_sample"])
+              )
+          }
+        })
+
+      "rejected" ->
+        Map.merge(base, %{outcome: :rejected, reason: r["reason"] || ""})
+
+      _ ->
+        Map.put(base, :outcome, :outcome_unknown)
+    end
   end
 
   defp counter(s) do

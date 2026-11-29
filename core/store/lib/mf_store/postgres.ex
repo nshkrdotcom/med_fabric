@@ -110,21 +110,25 @@ defmodule MedFabric.Store.Postgres do
          {:ok, bytes} <- File.read(path) do
       checksum = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 
-      transaction(db, fn tx ->
-        query(tx, "SELECT pg_advisory_xact_lock(73160649)", [])
+      transaction(
+        db,
+        fn tx ->
+          query(tx, "SELECT pg_advisory_xact_lock(73160649)", [])
 
-        tables =
-          query(
-            tx,
-            "SELECT tablename FROM pg_tables WHERE schemaname=current_schema() ORDER BY tablename",
-            []
-          )
-          |> List.flatten()
+          tables =
+            query(
+              tx,
+              "SELECT tablename FROM pg_tables WHERE schemaname=current_schema() ORDER BY tablename",
+              []
+            )
+            |> List.flatten()
 
-        migrate_tables!(tx, tables, bytes, deployment_uuid, checksum)
+          migrate_tables!(tx, tables, bytes, deployment_uuid, checksum)
 
-        :ok
-      end)
+          :ok
+        end,
+        queue: true
+      )
     else
       _ -> {:error, :schema_resource_or_identity_missing}
     end

@@ -17,6 +17,8 @@ defmodule MedFabric.Store.MeasurementEvents do
   end
 
   defp put_scoped(tx, s, event) do
+    if s.frozen_at, do: S.abort(tx, :frozen_evidence)
+
     unless active_event?(s, event),
       do: S.abort(tx, :inactive)
 

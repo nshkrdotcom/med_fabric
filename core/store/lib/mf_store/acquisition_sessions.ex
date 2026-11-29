@@ -624,7 +624,9 @@ defmodule MedFabric.Store.AcquisitionSessions do
       receipt: nil,
       index: nil,
       digest: nil,
-      state: "reserved"
+      state: "reserved",
+      terminal_status: nil,
+      terminal_reason: nil
     }
   end
 
