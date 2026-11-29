@@ -391,7 +391,7 @@ run_at 1800 "$sdk" mix setup
 if ((start <= 3)); then
   run_at 1800 "$fabric" mix setup
 else
-  run_at 600 "$fabric" mix deps.get
+  run_at 600 "$fabric" bash -c 'mix deps.get && mix deps.compile'
 fi
 if ((start >= 2)); then phase_end; fi
 if ((start <= 1)); then
