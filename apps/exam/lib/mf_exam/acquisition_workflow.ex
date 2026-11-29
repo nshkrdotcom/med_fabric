@@ -1,7 +1,7 @@
 defmodule MedFabric.Exam.AcquisitionWorkflow do
   @moduledoc "Authorized acquisition read models and bounded immutable-index playback."
   alias MedEx.Wire.FrameV1
-  alias MedFabric.Exam.{AcquisitionManifest, ClockObservations, PreviewGateway}
+  alias MedFabric.Exam.{AcquisitionManifest, ClockObservations, DeviceRootLock, PreviewGateway}
   alias MedFabric.Store.AcquisitionSessions, as: S
 
   def list(context, enc, actor) do
@@ -19,7 +19,7 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
 
   def register(context, bind, spec) do
     if spec.stream_id == "ecg",
-      do: MedFabric.Exam.DeviceRootLock.register_latest(context.root_owner, bind, self())
+      do: DeviceRootLock.register_latest(context.root_owner, bind, self())
 
     if spec.stream_id == "audio" and bind.source_kind == :browser do
       case PreviewGateway.register(context, bind, spec, self()) do
@@ -31,7 +31,7 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
 
   def unregister(id) do
     if owner = Process.whereis(MedFabric.Exam.RootOwner),
-      do: MedFabric.Exam.DeviceRootLock.unregister_latest(owner, id)
+      do: DeviceRootLock.unregister_latest(owner, id)
 
     :ok
   end
@@ -40,16 +40,21 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
     with {:ok, frame} <- FrameV1.decode(raw) do
       publish_ecg(bind, spec, frame)
 
-      if spec.stream_id == "audio" and bind.source_kind == :browser and preview_token do
-        case FrameV1.encode(%{frame | stream_number: 3}) do
-          {:ok, derived} -> PreviewGateway.feed(preview_token, derived)
-          _ -> :ok
-        end
-      end
+      publish_preview(bind, spec, frame, preview_token)
     end
 
     :ok
   end
+
+  defp publish_preview(%{source_kind: :browser}, %{stream_id: "audio"}, frame, token)
+       when token not in [false, nil] do
+    case FrameV1.encode(%{frame | stream_number: 3}) do
+      {:ok, derived} -> PreviewGateway.feed(token, derived)
+      _ -> :ok
+    end
+  end
+
+  defp publish_preview(_, _, _, _), do: :ok
 
   defp publish_ecg(bind, %{stream_id: "ecg"} = spec, frame) do
     key = {bind.id, bind.generation, bind.connection}

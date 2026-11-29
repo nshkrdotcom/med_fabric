@@ -226,15 +226,7 @@ defmodule MedFabric.Exam.AcquisitionWire do
   defp field?({key, value}) when key in ~w(schema type), do: is_binary(value)
   defp field?({_, value}), do: bounded?(value, 0)
 
-  defp special?("durable", m),
-    do:
-      (Map.has_key?(m, "receipt") and not Map.has_key?(m, "event_id") and
-         (not Map.has_key?(m, "fingerprint") or
-            (String.starts_with?(m["operation_id"] || "", "gap-") and
-               ContractRules.digest?(m["fingerprint"]))) and
-         match?({:ok, _}, Receipt.parse(m["receipt"]))) or
-        (identifier?(m["event_id"]) and ContractRules.digest?(m["fingerprint"]) and
-           not Map.has_key?(m, "receipt"))
+  defp special?("durable", m), do: durable_waveform?(m) or durable_event?(m)
 
   defp special?("stream_closed", m),
     do:
@@ -267,6 +259,19 @@ defmodule MedFabric.Exam.AcquisitionWire do
   end
 
   defp special?(_, _), do: true
+
+  defp durable_waveform?(m) do
+    Map.has_key?(m, "receipt") and not Map.has_key?(m, "event_id") and
+      (not Map.has_key?(m, "fingerprint") or
+         (String.starts_with?(m["operation_id"] || "", "gap-") and
+            ContractRules.digest?(m["fingerprint"]))) and
+      match?({:ok, _}, Receipt.parse(m["receipt"]))
+  end
+
+  defp durable_event?(m) do
+    identifier?(m["event_id"]) and ContractRules.digest?(m["fingerprint"]) and
+      not Map.has_key?(m, "receipt")
+  end
 
   defp binding?(b) when is_map(b) do
     required = ~w(acquisition profile generation connection)

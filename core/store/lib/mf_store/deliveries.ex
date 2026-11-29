@@ -436,19 +436,21 @@ defmodule MedFabric.Store.Deliveries do
   defp locked(db, id, fun) do
     case S.rows(db, "SELECT encounter_id FROM outbox_deliveries WHERE id=$1", [id]) do
       [[enc]] ->
-        S.encounter_scope(db, enc, fn tx ->
-          case S.rows(
-                 tx,
-                 "SELECT " <> @fields <> " FROM outbox_deliveries WHERE id=$1 FOR UPDATE",
-                 [id]
-               ) do
-            [row] -> fun.(tx, Map.new(Enum.zip(@keys, row)))
-            _ -> S.abort(tx, :intent_missing)
-          end
-        end)
+        S.encounter_scope(db, enc, fn tx -> locked_intent(tx, id, fun) end)
 
       _ ->
         {:error, :intent_missing}
+    end
+  end
+
+  defp locked_intent(tx, id, fun) do
+    case S.rows(
+           tx,
+           "SELECT " <> @fields <> " FROM outbox_deliveries WHERE id=$1 FOR UPDATE",
+           [id]
+         ) do
+      [row] -> fun.(tx, Map.new(Enum.zip(@keys, row)))
+      _ -> S.abort(tx, :intent_missing)
     end
   end
 

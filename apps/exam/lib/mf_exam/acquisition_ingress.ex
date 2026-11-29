@@ -17,6 +17,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
   alias MedFabric.Exam.{
     AcquisitionManifest,
+    AcquisitionRecovery,
     AcquisitionWorkflow,
     Context,
     DeviceRootLock,
@@ -302,49 +303,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
     result =
       S.effect(Context.effects(s.context), s.bind, fn tx, _current, admit_by ->
-        # Confirm backend still responds before submission. The original cutoff is never refreshed.
-        S.rows(tx, "SELECT 1", [])
-        if now() >= admit_by, do: S.abort(tx, :admission_expired)
-        deadlines = %{admit_by: admit_by, wait_until: now() + @wait}
-        writer_started = System.monotonic_time(:microsecond)
-
-        value =
-          case operation do
-            :checkpoint ->
-              StreamWriter.checkpoint(s.writer, s.attempt.fence, deadlines)
-
-            :fail_conflict ->
-              StreamWriter.fail_conflict(s.writer, s.attempt.fence, deadlines)
-
-            {:finish, nil} ->
-              StreamWriter.finish(s.writer, s.attempt.fence, deadlines)
-
-            {:finish, reason} ->
-              StreamWriter.interrupt(s.writer, s.attempt.fence, reason, deadlines)
-          end
-
-        if operation == :checkpoint, do: checkpoint_timing(:writer_checkpoint, writer_started, s)
-
-        case value do
-          {:ok, %Receipt{} = receipt} ->
-            :ok = observe!(tx, s.receipt, receipt)
-            S.record_receipt(tx, s.attempt.fence, receipt)
-            %{receipt: receipt, terminal: false, unsolicited: operation == :checkpoint}
-
-          {:ok, %Closed{} = closed} ->
-            :ok = observe!(tx, s.receipt, closed.receipt)
-            S.record_receipt(tx, s.attempt.fence, closed.receipt, closed)
-
-            %{
-              receipt: closed.receipt,
-              terminal: true,
-              terminal_kind: closed.status,
-              reason: closed.reason
-            }
-
-          error ->
-            S.abort(tx, {:effect_failed, error})
-        end
+        commit_writer_effect(tx, s, operation, admit_by)
       end)
 
     if operation == :checkpoint, do: checkpoint_timing(:checkpoint, protected_started, s)
@@ -365,6 +324,56 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :outcome_unknown}
   catch
     :exit, _ -> {:error, :outcome_unknown}
+  end
+
+  defp commit_writer_effect(tx, s, operation, admit_by) do
+    # Confirm backend still responds before submission. The original cutoff is never refreshed.
+    S.rows(tx, "SELECT 1", [])
+    if now() >= admit_by, do: S.abort(tx, :admission_expired)
+    deadlines = %{admit_by: admit_by, wait_until: now() + @wait}
+    writer_started = System.monotonic_time(:microsecond)
+
+    value =
+      case operation do
+        :checkpoint ->
+          StreamWriter.checkpoint(s.writer, s.attempt.fence, deadlines)
+
+        :fail_conflict ->
+          StreamWriter.fail_conflict(s.writer, s.attempt.fence, deadlines)
+
+        {:finish, nil} ->
+          StreamWriter.finish(s.writer, s.attempt.fence, deadlines)
+
+        {:finish, reason} ->
+          StreamWriter.interrupt(s.writer, s.attempt.fence, reason, deadlines)
+      end
+
+    if operation == :checkpoint, do: checkpoint_timing(:writer_checkpoint, writer_started, s)
+
+    persist_effect_result(tx, s, operation, value)
+  end
+
+  defp persist_effect_result(tx, s, operation, value) do
+    case value do
+      {:ok, %Receipt{} = receipt} ->
+        :ok = observe!(tx, s.receipt, receipt)
+        S.record_receipt(tx, s.attempt.fence, receipt)
+        %{receipt: receipt, terminal: false, unsolicited: operation == :checkpoint}
+
+      {:ok, %Closed{} = closed} ->
+        :ok = observe!(tx, s.receipt, closed.receipt)
+        S.record_receipt(tx, s.attempt.fence, closed.receipt, closed)
+
+        %{
+          receipt: closed.receipt,
+          terminal: true,
+          terminal_kind: closed.status,
+          reason: closed.reason
+        }
+
+      error ->
+        S.abort(tx, {:effect_failed, error})
+    end
   end
 
   defp checkpoint_timing(stage, started, s) do
@@ -487,17 +496,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
            ),
          {:ok, opts} <- prepare_successor(opts, prior),
          {:ok, %{writer: writer, receipt: receipt}} <-
-           S.effect(Context.effects(context), bind, fn tx, _current, admit_by ->
-             case StreamWriter.start_link(opts ++ [admit_by: admit_by, wait_until: now() + @wait]) do
-               {:ok, writer} ->
-                 {:ok, receipt} = StreamWriter.receipt(writer, attempt.fence, @wait)
-                 S.record_receipt(tx, attempt.fence, receipt)
-                 %{writer: writer, receipt: receipt}
-
-               error ->
-                 S.abort(tx, {:open_unknown, error})
-             end
-           end) do
+           open_writer(context, bind, attempt.fence, opts) do
       handoff =
         if prior do
           :ok =
@@ -525,6 +524,24 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     end
   end
 
+  defp open_writer(context, bind, fence, opts) do
+    S.effect(Context.effects(context), bind, fn tx, _current, admit_by ->
+      start_reserved_writer(tx, fence, opts, admit_by)
+    end)
+  end
+
+  defp start_reserved_writer(tx, fence, opts, admit_by) do
+    case StreamWriter.start_link(opts ++ [admit_by: admit_by, wait_until: now() + @wait]) do
+      {:ok, writer} ->
+        {:ok, receipt} = StreamWriter.receipt(writer, fence, @wait)
+        S.record_receipt(tx, fence, receipt)
+        %{writer: writer, receipt: receipt}
+
+      error ->
+        S.abort(tx, {:open_unknown, error})
+    end
+  end
+
   defp prepare_successor(opts, nil), do: {:ok, opts}
 
   defp prepare_successor(opts, _prior) do
@@ -534,8 +551,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
   defp quiesce_closed(s) do
     with :ok <- StreamWriter.retire(s.writer, s.attempt.fence, @wait),
-         :ok <- DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence),
-         do: :ok
+         do: DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
   end
 
   defp retire_writer(%{writer: nil}), do: :ok
@@ -564,65 +580,82 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
     if is_nil(attempt.receipt) and
          File.lstat(Path.join(dir, "stream.mejournal")) == {:error, :enoent} do
-      # A missing identity is not quiescence: an admitted preparation can still
-      # own this directory. The SDK read takes its same-VM lock before :enoent.
-      with {:error, :enoent} <-
-             Storage.recover(dir,
-               stream: spec,
-               fence: attempt.fence,
-               root_owner: context.root_owner,
-               timeout: 30_000
-             ),
-           :ok <- MedFabric.Exam.AcquisitionRecovery.unpublished_preparation(dir),
-           :ok <-
-             DeviceRootLock.unpublished_quiescent(context.root_owner, {id, name}, attempt.fence),
-           {:ok, _} <-
-             S.settlement(Context.effects(context), id, fn tx, current ->
-               if is_nil(current.frozen_at),
-                 do: S.mark_attempt(tx, attempt.fence, "quiescent"),
-                 else: :ok
-             end) do
-        recover_previous(context, id, name, spec, rest)
-      end
+      recover_unpublished(context, id, name, spec, dir, attempt, rest)
     else
-      opts = [
-        stream: spec,
-        fence: attempt.fence,
-        root_owner: context.root_owner,
-        timeout: 300_000
-      ]
-
-      opts =
-        if attempt.receipt,
-          do: Keyword.put(opts, :known_receipt, elem(Receipt.parse(attempt.receipt), 1)),
-          else: opts
-
-      with {:ok, prefix} <- Storage.confirm_prefix(dir, opts),
-           :ok <- single_authorized_progress(attempt.receipt, prefix.receipt),
-           {:ok, _} <-
-             S.settlement(Context.effects(context), id, fn tx, current ->
-               if is_nil(current.frozen_at) do
-                 closed =
-                   if prefix.terminal_recorded,
-                     do: %Closed{
-                       receipt: prefix.receipt,
-                       status: prefix.index.terminal,
-                       reason: prefix.index.terminal_reason
-                     }
-
-                 S.record_receipt(tx, attempt.fence, prefix.receipt, closed)
-                 unless closed, do: S.mark_attempt(tx, attempt.fence, "quiescent")
-               else
-                 unless Receipt.exact_prefix?(attempt.receipt, prefix.receipt),
-                   do: S.abort(tx, :frozen_receipt_changed)
-
-                 :ok
-               end
-             end) do
-        {:ok, prefix}
-      end
+      recover_published(context, id, dir, spec, attempt)
     end
   end
+
+  defp recover_unpublished(context, id, name, spec, dir, attempt, rest) do
+    # A missing identity is not quiescence: an admitted preparation can still
+    # own this directory. The SDK read takes its same-VM lock before :enoent.
+    with {:error, :enoent} <-
+           Storage.recover(dir,
+             stream: spec,
+             fence: attempt.fence,
+             root_owner: context.root_owner,
+             timeout: 30_000
+           ),
+         :ok <- AcquisitionRecovery.unpublished_preparation(dir),
+         :ok <-
+           DeviceRootLock.unpublished_quiescent(context.root_owner, {id, name}, attempt.fence),
+         {:ok, _} <-
+           S.settlement(Context.effects(context), id, fn tx, current ->
+             mark_unpublished_quiescent(tx, current, attempt.fence)
+           end) do
+      recover_previous(context, id, name, spec, rest)
+    end
+  end
+
+  defp mark_unpublished_quiescent(tx, %{frozen_at: nil}, fence),
+    do: S.mark_attempt(tx, fence, "quiescent")
+
+  defp mark_unpublished_quiescent(_, _, _), do: :ok
+
+  defp recover_published(context, id, dir, spec, attempt) do
+    opts = [
+      stream: spec,
+      fence: attempt.fence,
+      root_owner: context.root_owner,
+      timeout: 300_000
+    ]
+
+    opts =
+      if attempt.receipt,
+        do: Keyword.put(opts, :known_receipt, elem(Receipt.parse(attempt.receipt), 1)),
+        else: opts
+
+    with {:ok, prefix} <- Storage.confirm_prefix(dir, opts),
+         :ok <- single_authorized_progress(attempt.receipt, prefix.receipt),
+         {:ok, _} <-
+           S.settlement(Context.effects(context), id, fn tx, current ->
+             persist_recovered_prefix(tx, current, attempt, prefix)
+           end) do
+      {:ok, prefix}
+    end
+  end
+
+  defp persist_recovered_prefix(tx, %{frozen_at: nil}, attempt, prefix) do
+    closed = recovered_terminal(prefix)
+    S.record_receipt(tx, attempt.fence, prefix.receipt, closed)
+    unless closed, do: S.mark_attempt(tx, attempt.fence, "quiescent")
+  end
+
+  defp persist_recovered_prefix(tx, _current, attempt, prefix) do
+    unless Receipt.exact_prefix?(attempt.receipt, prefix.receipt),
+      do: S.abort(tx, :frozen_receipt_changed)
+
+    :ok
+  end
+
+  defp recovered_terminal(%{terminal_recorded: true} = prefix),
+    do: %Closed{
+      receipt: prefix.receipt,
+      status: prefix.index.terminal,
+      reason: prefix.index.terminal_reason
+    }
+
+  defp recovered_terminal(_), do: nil
 
   defp single_authorized_progress(nil, %{journal_generation: 1}), do: :ok
 
@@ -644,33 +677,39 @@ defmodule MedFabric.Exam.AcquisitionIngress do
         :ok
 
       {:error, :prior_effect_quiescence_required} ->
-        with :ok <- DeviceRootLock.recover_gate(context.root_owner, key),
-             {:ok, {spec, history}} <-
-               S.settlement(Context.effects(context), id, fn tx, s ->
-                 {:ok, spec} = Serialization.stream_spec(s.descriptors[name])
-                 {spec, S.attempts(tx, id, name)}
-               end),
-             {:ok, prefix} <- recover_previous(context, id, name, spec, history),
-             do: DeviceRootLock.settle_gate(context.root_owner, key, prefix)
+        recover_gate(context, id, name, key)
 
       error ->
         error
     end
   end
 
+  defp recover_gate(context, id, name, key) do
+    with :ok <- DeviceRootLock.recover_gate(context.root_owner, key),
+         {:ok, {spec, history}} <-
+           S.settlement(Context.effects(context), id, fn tx, s ->
+             {:ok, spec} = Serialization.stream_spec(s.descriptors[name])
+             {spec, S.attempts(tx, id, name)}
+           end),
+         {:ok, prefix} <- recover_previous(context, id, name, spec, history),
+         do: DeviceRootLock.settle_gate(context.root_owner, key, prefix)
+  end
+
   def quiesce(context, id, streams) do
     Enum.reduce_while(Enum.sort(streams), :ok, fn name, :ok ->
-      result =
-        case Registry.lookup(context.registry, {id, name}) do
-          [{pid, _}] ->
-            call(pid, :retire)
-
-          [] ->
-            with :ok <- acquire_gate(context, id, name),
-                 do: DeviceRootLock.release(context.root_owner, {id, name})
-        end
-
+      result = quiesce_stream(context, id, name)
       if result == :ok, do: {:cont, :ok}, else: {:halt, result}
     end)
+  end
+
+  defp quiesce_stream(context, id, name) do
+    case Registry.lookup(context.registry, {id, name}) do
+      [{pid, _}] ->
+        call(pid, :retire)
+
+      [] ->
+        with :ok <- acquire_gate(context, id, name),
+             do: DeviceRootLock.release(context.root_owner, {id, name})
+    end
   end
 end

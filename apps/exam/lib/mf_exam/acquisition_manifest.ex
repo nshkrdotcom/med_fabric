@@ -7,6 +7,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   alias MedFabric.Exam.{
     AcquisitionFinalizer,
     AcquisitionIngress,
+    AcquisitionRecovery,
     ClockObservations,
     Context,
     DeviceRootLock
@@ -31,11 +32,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     with {:ok, status} <- S.completed(context.db, bind, final) do
       case status.phase do
         "capturing" ->
-          with {:ok, pending} <-
-                 S.accept_final(context.db, bind, final, ClockObservations.wall_mapping()) do
-            AcquisitionFinalizer.wake(context)
-            {:ok, pending}
-          end
+          begin_finalization(context, bind, final)
 
         phase when phase in ["settlement_pending", "finalizing"] ->
           # Polling observes DB state. The scanner owns unique work admission.
@@ -47,8 +44,16 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     end
   end
 
+  defp begin_finalization(context, bind, final) do
+    with {:ok, pending} <-
+           S.accept_final(context.db, bind, final, ClockObservations.wall_mapping()) do
+      AcquisitionFinalizer.wake(context)
+      {:ok, pending}
+    end
+  end
+
   def recover(context) do
-    MedFabric.Exam.AcquisitionRecovery.startup(context)
+    AcquisitionRecovery.startup(context)
   end
 
   def settle_interrupted(context, id) do
@@ -73,35 +78,39 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          :ok <- AcquisitionIngress.quiesce(context, id, Map.keys(s.descriptors)),
          :ok <- DeviceRootLock.source_quiescent(context.root_owner, id) do
       gated(context, id, Map.keys(s.descriptors), fn ->
-        with :ok <- prepare_freeze(context, id, s.state),
-             {:ok, frozen} when is_map(frozen) <- S.begin_verification(context.db, id),
-             {:ok, verified} <- verify_inputs(context, frozen),
-             {:ok, built} <- build(verified),
-             :ok <- install(context, id, built.bytes, built.digest),
-             {:ok, %{root: root, token: token}} <-
-               GenServer.call(
-                 context.root_owner,
-                 {:med_ex_root_ownership, root(context, id)},
-                 1_000
-               ),
-             proof = %{
-               root_owner: context.root_owner,
-               root: root,
-               root_token: token,
-               freeze_id: frozen.freeze_id,
-               frozen_digest: frozen.digest,
-               outputs: verified.outputs,
-               expected_receipts: verified.expected_receipts,
-               digest: built.digest,
-               manifest: built.manifest
-             },
-             {:ok, digest} <- S.promote(context.db, id, proof) do
-          {:ok, digest}
-        else
-          {:ok, :blocked} -> {:error, :verification_retry_exhausted}
-          {:error, _} = error -> error
-        end
+        verify_and_promote(context, id, s.state)
       end)
+    end
+  end
+
+  defp verify_and_promote(context, id, phase) do
+    with :ok <- prepare_freeze(context, id, phase),
+         {:ok, frozen} when is_map(frozen) <- S.begin_verification(context.db, id),
+         {:ok, verified} <- verify_inputs(context, frozen),
+         {:ok, built} <- build(verified),
+         :ok <- install(context, id, built.bytes, built.digest),
+         {:ok, %{root: root, token: token}} <-
+           GenServer.call(
+             context.root_owner,
+             {:med_ex_root_ownership, root(context, id)},
+             1_000
+           ),
+         proof = %{
+           root_owner: context.root_owner,
+           root: root,
+           root_token: token,
+           freeze_id: frozen.freeze_id,
+           frozen_digest: frozen.digest,
+           outputs: verified.outputs,
+           expected_receipts: verified.expected_receipts,
+           digest: built.digest,
+           manifest: built.manifest
+         },
+         {:ok, digest} <- S.promote(context.db, id, proof) do
+      {:ok, digest}
+    else
+      {:ok, :blocked} -> {:error, :verification_retry_exhausted}
+      {:error, _} = error -> error
     end
   end
 
@@ -128,32 +137,41 @@ defmodule MedFabric.Exam.AcquisitionManifest do
 
   defp settle_streams(context, id, inputs) do
     Enum.reduce_while(Enum.sort(inputs.streams), :ok, fn {name, stream}, :ok ->
-      result =
-        case Enum.find(stream.attempts, &(!is_nil(&1.receipt))) do
-          %{state: "terminal_recorded", terminal_status: status}
-          when status in ["finished", "interrupted"] ->
-            :ok
+      latest = Enum.find(stream.attempts, &(!is_nil(&1.receipt)))
 
-          %{state: "terminal_recorded", terminal_status: "failed"} ->
-            {:error, :failed_terminal}
-
-          _ ->
-            with {:ok, spec} <- Serialization.stream_spec(stream.descriptor),
-                 {:ok, prefix} <-
-                   AcquisitionIngress.recover_previous(context, id, name, spec, stream.attempts) do
-              cond do
-                is_nil(prefix) -> :ok
-                prefix.terminal_recorded and prefix.index.terminal != :failed -> :ok
-                prefix.terminal_recorded -> {:error, :failed_terminal}
-                prefix.receipt.durable_sequence == 0 and prefix.receipt.durable_sample == 0 -> :ok
-                true -> interrupt_successor(context, id, name, spec, prefix)
-              end
-            end
-        end
-
-      if result == :ok, do: {:cont, :ok}, else: {:halt, result}
+      case settle_stream(context, id, name, stream, latest) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
     end)
   end
+
+  defp settle_stream(_, _, _, _, %{state: "terminal_recorded", terminal_status: status})
+       when status in ["finished", "interrupted"], do: :ok
+
+  defp settle_stream(_, _, _, _, %{state: "terminal_recorded", terminal_status: "failed"}),
+    do: {:error, :failed_terminal}
+
+  defp settle_stream(context, id, name, stream, _latest) do
+    with {:ok, spec} <- Serialization.stream_spec(stream.descriptor),
+         {:ok, prefix} <-
+           AcquisitionIngress.recover_previous(context, id, name, spec, stream.attempts) do
+      settle_prefix(context, id, name, spec, prefix)
+    end
+  end
+
+  defp settle_prefix(_, _, _, _, nil), do: :ok
+
+  defp settle_prefix(_, _, _, _, %{terminal_recorded: true, index: %{terminal: :failed}}),
+    do: {:error, :failed_terminal}
+
+  defp settle_prefix(_, _, _, _, %{terminal_recorded: true}), do: :ok
+
+  defp settle_prefix(_, _, _, _, %{receipt: %{durable_sequence: 0, durable_sample: 0}}),
+    do: :ok
+
+  defp settle_prefix(context, id, name, spec, prefix),
+    do: interrupt_successor(context, id, name, spec, prefix)
 
   defp interrupt_successor(context, id, name, spec, prefix) do
     with {:ok, attempt} <-
@@ -181,9 +199,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          ],
          {:ok, prepared} <- Storage.prepare_successor(dir, opts),
          opts = Keyword.put(opts, :predecessor, prepared),
-         {:ok, :ok} <- settlement_terminal(context, id, attempt, opts),
-         :ok <- DeviceRootLock.attempt_quiescent(context.root_owner, attempt.fence) do
-      :ok
+         {:ok, :ok} <- settlement_terminal(context, id, attempt, opts) do
+      DeviceRootLock.attempt_quiescent(context.root_owner, attempt.fence)
     end
   end
 
@@ -194,50 +211,57 @@ defmodule MedFabric.Exam.AcquisitionManifest do
            S.settlement(Context.effects(context), id, fn tx, s ->
              settlement_authorized!(tx, s, started + 2_000)
 
-             case StreamWriter.start_link(
-                    opts ++
-                      [
-                        admit_by: started + 2_000,
-                        wait_until: System.monotonic_time(:millisecond) + 30_000
-                      ]
-                  ) do
-               {:ok, writer} ->
-                 {:ok, initial} = StreamWriter.receipt(writer, attempt.fence, 30_000)
-                 S.record_receipt(tx, attempt.fence, initial)
-                 writer
-
-               error ->
-                 S.abort(tx, {:terminal_open_unknown, error})
-             end
+             start_settlement_writer(tx, attempt.fence, opts, started)
            end) do
-      terminal_started = System.monotonic_time(:millisecond)
-
-      result =
-        S.settlement(Context.effects(context), id, fn tx, s ->
-          settlement_authorized!(tx, s, terminal_started + 2_000)
-
-          case StreamWriter.interrupt(
-                 writer,
-                 attempt.fence,
-                 "authority_ended; trailing_loss_unknown",
-                 %{
-                   admit_by: terminal_started + 2_000,
-                   wait_until: System.monotonic_time(:millisecond) + 30_000
-                 }
-               ) do
-            {:ok, %Closed{} = closed} ->
-              S.record_receipt(tx, attempt.fence, closed.receipt, closed)
-              :ok
-
-            error ->
-              S.abort(tx, {:terminal_unknown, error})
-          end
-        end)
+      result = record_settlement_terminal(context, id, attempt, writer)
 
       if StreamWriter.retire(writer, attempt.fence, 30_000) == :ok,
         do: result,
         else: {:error, :retirement_unknown}
     end
+  end
+
+  defp start_settlement_writer(tx, fence, opts, started) do
+    case StreamWriter.start_link(
+           opts ++
+             [
+               admit_by: started + 2_000,
+               wait_until: System.monotonic_time(:millisecond) + 30_000
+             ]
+         ) do
+      {:ok, writer} ->
+        {:ok, initial} = StreamWriter.receipt(writer, fence, 30_000)
+        S.record_receipt(tx, fence, initial)
+        writer
+
+      error ->
+        S.abort(tx, {:terminal_open_unknown, error})
+    end
+  end
+
+  defp record_settlement_terminal(context, id, attempt, writer) do
+    terminal_started = System.monotonic_time(:millisecond)
+
+    S.settlement(Context.effects(context), id, fn tx, s ->
+      settlement_authorized!(tx, s, terminal_started + 2_000)
+
+      case StreamWriter.interrupt(
+             writer,
+             attempt.fence,
+             "authority_ended; trailing_loss_unknown",
+             %{
+               admit_by: terminal_started + 2_000,
+               wait_until: System.monotonic_time(:millisecond) + 30_000
+             }
+           ) do
+        {:ok, %Closed{} = closed} ->
+          S.record_receipt(tx, attempt.fence, closed.receipt, closed)
+          :ok
+
+        error ->
+          S.abort(tx, {:terminal_unknown, error})
+      end
+    end)
   end
 
   defp settlement_authorized!(tx, s, admit_by) do
@@ -255,53 +279,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     result =
       Enum.reduce_while(Enum.sort(value["streams"]), {:ok, %{}, %{}}, fn {name, stream},
                                                                          {:ok, entries, outputs} ->
-        latest = Enum.find(stream["attempts"], &(!is_nil(&1["receipt"])))
-
-        if is_nil(latest) or
-             (latest["receipt"]["durable_sequence"] == "0" and
-                latest["receipt"]["durable_sample"] == "0" and latest["state"] == "quiescent") do
-          if value["disposition"] == "interrupted",
-            do: {:cont, {:ok, Map.put(entries, name, %{"state" => "no_evidence"}), outputs}},
-            else: {:halt, {:error, :unverified_stream}}
-        else
-          with "terminal_recorded" <- latest["state"],
-               {:ok, spec} <- Serialization.stream_spec(stream["descriptor"]),
-               {:ok, known} <- Receipt.parse(latest["receipt"]),
-               remaining = deadline - System.monotonic_time(:millisecond),
-               true <- remaining > 0,
-               {:ok, prefix} <-
-                 verify_terminal(operation, attempt_dir(context, id, name, latest["fence"]),
-                   stream: spec,
-                   fence: latest["fence"],
-                   known_receipt: known,
-                   root_owner: context.root_owner,
-                   timeout: remaining
-                 ),
-               true <- prefix.sealed and Receipt.exact_prefix?(known, prefix.receipt),
-               true <-
-                 to_string(prefix.index.terminal) == latest["terminal_status"] and
-                   prefix.index.terminal_reason == latest["terminal_reason"],
-               index = Serialization.to_map(prefix.index),
-               true <- byte_size(CanonicalJSON.encode(index)) <= @index_bytes do
-            entry = %{
-              "digest" => prefix.index_digest,
-              "index" => index,
-              "clock" => ClockObservations.freeze(name, spec, value["facts"])
-            }
-
-            output = %{
-              fence: latest["fence"],
-              receipt: latest["receipt"],
-              index: index,
-              digest: prefix.index_digest
-            }
-
-            {:cont, {:ok, Map.put(entries, name, entry), Map.put(outputs, name, output)}}
-          else
-            {:error, _} = error -> {:halt, error}
-            _ -> {:halt, {:error, :unverified_stream}}
-          end
-        end
+        verification = {context, id, deadline, operation, value}
+        verify_frozen_stream(verification, name, stream, entries, outputs)
       end)
 
     with {:ok, streams, outputs} <- result,
@@ -328,6 +307,82 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     else
       false -> {:error, :unverified_inventory}
       error -> error
+    end
+  end
+
+  defp verify_frozen_stream(
+         {context, id, deadline, operation, value},
+         name,
+         stream,
+         entries,
+         outputs
+       ) do
+    latest = Enum.find(stream["attempts"], &(!is_nil(&1["receipt"])))
+
+    if no_stream_evidence?(latest) do
+      verify_empty_stream(value["disposition"], name, entries, outputs)
+    else
+      verification = {context, id, deadline, operation, value["facts"]}
+      verify_recorded_stream(verification, name, stream, latest, entries, outputs)
+    end
+  end
+
+  defp no_stream_evidence?(nil), do: true
+
+  defp no_stream_evidence?(attempt) do
+    attempt["receipt"]["durable_sequence"] == "0" and
+      attempt["receipt"]["durable_sample"] == "0" and attempt["state"] == "quiescent"
+  end
+
+  defp verify_empty_stream("interrupted", name, entries, outputs),
+    do: {:cont, {:ok, Map.put(entries, name, %{"state" => "no_evidence"}), outputs}}
+
+  defp verify_empty_stream(_, _, _, _), do: {:halt, {:error, :unverified_stream}}
+
+  defp verify_recorded_stream(
+         {context, id, deadline, operation, facts},
+         name,
+         stream,
+         latest,
+         entries,
+         outputs
+       ) do
+    with "terminal_recorded" <- latest["state"],
+         {:ok, spec} <- Serialization.stream_spec(stream["descriptor"]),
+         {:ok, known} <- Receipt.parse(latest["receipt"]),
+         remaining = deadline - System.monotonic_time(:millisecond),
+         true <- remaining > 0,
+         {:ok, prefix} <-
+           verify_terminal(operation, attempt_dir(context, id, name, latest["fence"]),
+             stream: spec,
+             fence: latest["fence"],
+             known_receipt: known,
+             root_owner: context.root_owner,
+             timeout: remaining
+           ),
+         true <- prefix.sealed and Receipt.exact_prefix?(known, prefix.receipt),
+         true <-
+           to_string(prefix.index.terminal) == latest["terminal_status"] and
+             prefix.index.terminal_reason == latest["terminal_reason"],
+         index = Serialization.to_map(prefix.index),
+         true <- byte_size(CanonicalJSON.encode(index)) <= @index_bytes do
+      entry = %{
+        "digest" => prefix.index_digest,
+        "index" => index,
+        "clock" => ClockObservations.freeze(name, spec, facts)
+      }
+
+      output = %{
+        fence: latest["fence"],
+        receipt: latest["receipt"],
+        index: index,
+        digest: prefix.index_digest
+      }
+
+      {:cont, {:ok, Map.put(entries, name, entry), Map.put(outputs, name, output)}}
+    else
+      {:error, _} = error -> {:halt, error}
+      _ -> {:halt, {:error, :unverified_stream}}
     end
   end
 
@@ -499,21 +554,25 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     with :ok <- File.mkdir_p(dir),
          :ok <- DeviceRootLock.trusted_path(dir),
          {:ok, _} <- GenServer.call(context.root_owner, {:med_ex_root_ownership, dir}, 1_000) do
-      path = manifest_path(context, id, digest)
+      install_checked(context, id, bytes, digest, dir)
+    end
+  end
 
-      case File.lstat(path) do
-        {:ok, %{type: :regular}} ->
-          if(read_manifest(context, id, digest) == {:ok, bytes},
-            do: DeviceRootLock.sync_directory(dir),
-            else: {:error, :manifest_conflict}
-          )
+  defp install_checked(context, id, bytes, digest, dir) do
+    path = manifest_path(context, id, digest)
 
-        {:error, :enoent} ->
-          install_new(context, id, bytes, digest, path, dir)
+    case File.lstat(path) do
+      {:ok, %{type: :regular}} ->
+        if(read_manifest(context, id, digest) == {:ok, bytes},
+          do: DeviceRootLock.sync_directory(dir),
+          else: {:error, :manifest_conflict}
+        )
 
-        _ ->
-          {:error, :manifest_conflict}
-      end
+      {:error, :enoent} ->
+        install_new(context, id, bytes, digest, path, dir)
+
+      _ ->
+        {:error, :manifest_conflict}
     end
   end
 
@@ -550,26 +609,29 @@ defmodule MedFabric.Exam.AcquisitionManifest do
 
     case acquired do
       {:ok, held} ->
-        result =
-          try do
-            fun.()
-          rescue
-            _ -> {:error, :verification_failed}
-          catch
-            :exit, _ -> {:error, :verification_unknown}
-          end
-
-        Enum.each(held, fn key ->
-          if known_quiescent?(result),
-            do: DeviceRootLock.release(context.root_owner, key),
-            else: DeviceRootLock.poison(context.root_owner, key)
-        end)
-
+        result = evaluate_verification(fun)
+        finish_gates(context, held, result)
         result
 
       {error, held} ->
         Enum.each(held, &DeviceRootLock.release(context.root_owner, &1))
         error
+    end
+  end
+
+  defp evaluate_verification(fun) do
+    fun.()
+  rescue
+    _ -> {:error, :verification_failed}
+  catch
+    :exit, _ -> {:error, :verification_unknown}
+  end
+
+  defp finish_gates(context, held, result) do
+    if known_quiescent?(result) do
+      Enum.each(held, &DeviceRootLock.release(context.root_owner, &1))
+    else
+      Enum.each(held, &DeviceRootLock.poison(context.root_owner, &1))
     end
   end
 

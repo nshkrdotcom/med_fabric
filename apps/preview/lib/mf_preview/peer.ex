@@ -20,21 +20,7 @@ defmodule MedFabric.Preview.Peer do
     deadline = min(grant.deadline, now() + if(operation == "offer", do: 8_000, else: 2_000))
 
     if Feed.enter(key, token) do
-      case find_peer(grant, operation, config) do
-        {:ok, pid} ->
-          case Feed.bind_request(key, token, pid) do
-            :ok ->
-              call_peer(pid, key, token, operation, grant, body, deadline)
-
-            error ->
-              Feed.leave(key, token)
-              error
-          end
-
-        error ->
-          Feed.leave(key, token)
-          error
-      end
+      start_request(key, token, operation, grant, body, config, deadline)
     else
       {:error, :busy}
     end
@@ -42,21 +28,29 @@ defmodule MedFabric.Preview.Peer do
     :exit, _ -> {:error, :unavailable}
   end
 
-  defp call_peer(pid, key, token, operation, grant, body, deadline) do
-    try do
-      GenServer.call(
-        pid,
-        {:action, token, operation, grant, body, deadline},
-        max(1, deadline - now())
-      )
-    catch
-      :exit, _ ->
-        # The actual owner retains the slot while its bounded native call settles.
-        # Do not kill it or let a replacement allocate before cleanup is known.
-        Feed.retire_request(key, token, pid)
-        send(pid, {:retire_request, token})
-        {:error, :media_outcome_unknown}
+  defp start_request(key, token, operation, grant, body, config, deadline) do
+    with {:ok, pid} <- find_peer(grant, operation, config),
+         :ok <- Feed.bind_request(key, token, pid) do
+      call_peer(pid, key, token, operation, grant, body, deadline)
+    else
+      error ->
+        Feed.leave(key, token)
+        error
     end
+  end
+
+  defp call_peer(pid, key, token, operation, grant, body, deadline) do
+    GenServer.call(
+      pid,
+      {:action, token, operation, grant, body, deadline},
+      max(1, deadline - now())
+    )
+  catch
+    :exit, _ ->
+      # Retain the slot until the native owner has settled.
+      Feed.retire_request(key, token, pid)
+      send(pid, {:retire_request, token})
+      {:error, :media_outcome_unknown}
   end
 
   defp find_peer(grant, operation, config) do
@@ -163,36 +157,7 @@ defmodule MedFabric.Preview.Peer do
   defp action_call({"offer", grant, %{"sdp" => sdp}}, deadline, state) do
     with true <- current?(state.grant) and current?(grant),
          :ok <- replacement_allowed(state.grant, grant) do
-      with {:ok, stopped} <- retire_media(state),
-           true <- now() < deadline,
-           :ok <- Feed.media_active(state.key, state.ticket) do
-        # Replaying an already checked token must retain its original monotonic deadline.
-        grant = if state.grant.claims == grant.claims, do: state.grant, else: grant
-        Feed.clear(state.key, state.ticket)
-
-        case open_media(grant, sdp, stopped.config, deadline, state.ticket) do
-          {:ok, encoder, peer, answer} ->
-            next = %{
-              stopped
-              | grant: grant,
-                encoder: encoder,
-                encoder_ref: Process.monitor(encoder),
-                peer: peer,
-                peer_ref: RTC.peer_ref(peer),
-                status: "connecting",
-                timeline: Timeline.new(),
-                last_operation: 0,
-                last_activity: System.monotonic_time(:millisecond)
-            }
-
-            accept_media(state.key, grant, answer, next)
-
-          {:error, reason, cleanup} ->
-            {:stop, :normal, {:error, reason}, %{stopped | media_unknown: cleanup == :unknown}}
-        end
-      else
-        _ -> {:stop, :normal, {:error, :media_outcome_unknown}, state}
-      end
+      replace_media(state, grant, sdp, deadline)
     else
       _ -> {:reply, {:error, :denied}, state}
     end
@@ -427,6 +392,43 @@ defmodule MedFabric.Preview.Peer do
     end
   end
 
+  defp replace_media(state, grant, sdp, deadline) do
+    with {:ok, stopped} <- retire_media(state),
+         true <- now() < deadline,
+         :ok <- Feed.media_active(state.key, state.ticket) do
+      # Replaying an already checked token must retain its original monotonic deadline.
+      grant = if state.grant.claims == grant.claims, do: state.grant, else: grant
+      Feed.clear(state.key, state.ticket)
+
+      negotiate(stopped, grant, sdp, deadline)
+    else
+      _ -> {:stop, :normal, {:error, :media_outcome_unknown}, state}
+    end
+  end
+
+  defp negotiate(stopped, grant, sdp, deadline) do
+    case open_media(grant, sdp, stopped.config, deadline, stopped.ticket) do
+      {:ok, encoder, peer, answer} ->
+        next = %{
+          stopped
+          | grant: grant,
+            encoder: encoder,
+            encoder_ref: Process.monitor(encoder),
+            peer: peer,
+            peer_ref: RTC.peer_ref(peer),
+            status: "connecting",
+            timeline: Timeline.new(),
+            last_operation: 0,
+            last_activity: System.monotonic_time(:millisecond)
+        }
+
+        accept_media(stopped.key, grant, answer, next)
+
+      {:error, reason, cleanup} ->
+        {:stop, :normal, {:error, reason}, %{stopped | media_unknown: cleanup == :unknown}}
+    end
+  end
+
   defp open_media(grant, sdp, config, deadline, ticket) do
     if current?(grant) and now() < deadline do
       case Opus.start_link(owner: self()) do
@@ -452,34 +454,39 @@ defmodule MedFabric.Preview.Peer do
           ),
         else: {:error, :expired}
 
-    case result do
-      {:ok, peer, answer} ->
-        if current?(grant) and now() < deadline do
-          {:ok, encoder, peer, answer}
-        else
-          rtc = RTC.close(peer)
-          opus = stop_encoder(encoder)
-          cleanup = if rtc == :ok and opus == :ok, do: :quiescent, else: :unknown
-          if cleanup == :quiescent, do: Feed.media_quiescent(Capability.key(grant), ticket)
-          {:error, :negotiation_failed, cleanup}
-        end
+    finish_negotiation(result, grant, encoder, deadline, ticket)
+  end
 
-      {:error, reason} ->
-        opus = stop_encoder(encoder)
-
-        known_refusal =
-          reason in [
-            :expired,
-            :invalid_offer,
-            :invalid_owner_or_options,
-            :invalid_offer_or_options
-          ]
-
-        cleanup = if opus == :ok and known_refusal, do: :quiescent, else: :unknown
-        if cleanup == :quiescent, do: Feed.media_quiescent(Capability.key(grant), ticket)
-        {:error, :negotiation_failed, cleanup}
+  defp finish_negotiation({:ok, peer, answer}, grant, encoder, deadline, ticket) do
+    if current?(grant) and now() < deadline do
+      {:ok, encoder, peer, answer}
+    else
+      rtc = RTC.close(peer)
+      opus = stop_encoder(encoder)
+      negotiation_failed(grant, ticket, rtc == :ok and opus == :ok)
     end
   end
+
+  defp finish_negotiation({:error, reason}, grant, encoder, _deadline, ticket) do
+    opus = stop_encoder(encoder)
+
+    known_refusal =
+      reason in [
+        :expired,
+        :invalid_offer,
+        :invalid_owner_or_options,
+        :invalid_offer_or_options
+      ]
+
+    negotiation_failed(grant, ticket, opus == :ok and known_refusal)
+  end
+
+  defp negotiation_failed(grant, ticket, true) do
+    Feed.media_quiescent(Capability.key(grant), ticket)
+    {:error, :negotiation_failed, :quiescent}
+  end
+
+  defp negotiation_failed(_grant, _ticket, false), do: {:error, :negotiation_failed, :unknown}
 
   defp current?(grant),
     do:

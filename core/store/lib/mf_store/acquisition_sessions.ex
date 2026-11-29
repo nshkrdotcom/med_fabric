@@ -1,8 +1,7 @@
 defmodule MedFabric.Store.AcquisitionSessions do
   @moduledoc "Sole SQL owner for source-neutral admission, attempt reservations, durable facts and finalization. Every operation takes an explicit database or transaction."
   alias MedEx.{CanonicalJSON, Closed, Receipt, Serialization}
-  alias MedFabric.Store.Postgres
-  alias MedFabric.Store.{DeviceCommands, MeasurementEvents}
+  alias MedFabric.Store.{DeviceCommands, MeasurementEvents, Postgres}
 
   @profiles ["paired_exam", "plx_spot_check", "browser_microphone"]
   @max_attempts 33
@@ -14,8 +13,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   def nonce, do: :crypto.strong_rand_bytes(24) |> Base.url_encode64(padding: false)
   @doc false
   def rows(tx, sql, args),
-    do:
-      Postgrex.query!(MedFabric.Store.Postgres.pool(tx), sql, args, queue: false, timeout: 2_000).rows
+    do: Postgrex.query!(Postgres.pool(tx), sql, args, queue: false, timeout: 2_000).rows
 
   @doc false
   @spec abort(DBConnection.t(), term()) :: no_return()
@@ -154,14 +152,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
     else
       # This rotates only the live disclosure binding. Frozen authority facts and
       # the capture expiry are unchanged; no source operation is reopened.
-      case existing do
-        [[boot, descriptors, _, _, _]] ->
-          unless boot == hello["boot"] and descriptors == hello["descriptors"],
-            do: abort(tx, :immutable_source_changed)
-
-        _ ->
-          abort(tx, :session_missing)
-      end
+      verify_readmission_identity!(tx, existing, hello)
 
       rows(
         tx,
@@ -191,6 +182,17 @@ defmodule MedFabric.Store.AcquisitionSessions do
       authority_ms: remaining,
       phase: admission_phase(tx, id)
     }
+  end
+
+  defp verify_readmission_identity!(tx, existing, hello) do
+    case existing do
+      [[boot, descriptors, _, _, _]] ->
+        unless boot == hello["boot"] and descriptors == hello["descriptors"],
+          do: abort(tx, :immutable_source_changed)
+
+      _ ->
+        abort(tx, :session_missing)
+    end
   end
 
   defp admit_acquisition!(tx, principal, enc, id, profile, actor) do
@@ -594,25 +596,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
     case Enum.find(attempts, &(&1.generation == s.generation)) do
       nil ->
-        fence = nonce()
-        number = if stream == "audio", do: 1, else: 2
-        charge_attempt!(tx, s.id, :ordinary)
-
-        rows(
-          tx,
-          "INSERT INTO stream_attempts(acquisition_id,stream,number,generation,fence) VALUES($1,$2,$3,$4,$5)",
-          [s.id, stream, number, s.generation, fence]
-        )
-
-        %{
-          fence: fence,
-          number: number,
-          generation: s.generation,
-          receipt: nil,
-          index: nil,
-          digest: nil,
-          state: "reserved"
-        }
+        insert_attempt!(tx, s, stream)
 
       %{state: state} = attempt when state in ["reserved", "terminal_recorded", "terminal"] ->
         attempt
@@ -620,6 +604,28 @@ defmodule MedFabric.Store.AcquisitionSessions do
       _ ->
         abort(tx, :readmission_required)
     end
+  end
+
+  defp insert_attempt!(tx, s, stream) do
+    fence = nonce()
+    number = if stream == "audio", do: 1, else: 2
+    charge_attempt!(tx, s.id, :ordinary)
+
+    rows(
+      tx,
+      "INSERT INTO stream_attempts(acquisition_id,stream,number,generation,fence) VALUES($1,$2,$3,$4,$5)",
+      [s.id, stream, number, s.generation, fence]
+    )
+
+    %{
+      fence: fence,
+      number: number,
+      generation: s.generation,
+      receipt: nil,
+      index: nil,
+      digest: nil,
+      state: "reserved"
+    }
   end
 
   @doc "Reserve a fresh journal solely for terminal settlement after raw authority has ended. Frozen evidence identity does not change."
@@ -701,26 +707,33 @@ defmodule MedFabric.Store.AcquisitionSessions do
         evidence_phase!(tx, id, :settlement)
         verify_known_receipt!(tx, known, receipt)
 
-        if state in ["terminal_recorded", "terminal"] do
-          unless known == Receipt.to_map(receipt), do: abort(tx, :terminal_receipt_immutable)
-
-          if closed do
-            unless rows(
-                     tx,
-                     "SELECT terminal_status,terminal_reason FROM stream_attempts WHERE fence=$1",
-                     [fence]
-                   ) == [[to_string(closed.status), closed.reason]],
-                   do: abort(tx, :terminal_conflict)
-          end
-        else
-          persist_receipt!(tx, fence, receipt, closed)
-        end
-
+        store_receipt!(tx, fence, known, state, receipt, closed)
         receipt
 
       _ ->
         abort(tx, :unknown_attempt)
     end
+  end
+
+  defp store_receipt!(tx, fence, known, state, receipt, closed)
+       when state in ["terminal_recorded", "terminal"] do
+    unless known == Receipt.to_map(receipt), do: abort(tx, :terminal_receipt_immutable)
+    verify_terminal_receipt!(tx, fence, closed)
+  end
+
+  defp store_receipt!(tx, fence, _known, _state, receipt, closed),
+    do: persist_receipt!(tx, fence, receipt, closed)
+
+  defp verify_terminal_receipt!(_tx, _fence, nil), do: :ok
+
+  defp verify_terminal_receipt!(tx, fence, closed) do
+    unless rows(
+             tx,
+             "SELECT terminal_status,terminal_reason FROM stream_attempts WHERE fence=$1",
+             [fence]
+           ) ==
+             [[to_string(closed.status), closed.reason]],
+           do: abort(tx, :terminal_conflict)
   end
 
   defp verify_known_receipt!(_tx, nil, _receipt), do: :ok
@@ -794,8 +807,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
     # Includes canonical keys, received timestamp, ordinal, row wrapper and worst escaping.
     charge = delta + if(is_nil(previous), do: 512, else: 0)
-    facts = if family == :event or not is_nil(previous), do: 0, else: 1
-    events = if family == :event and is_nil(previous), do: 1, else: 0
+    {facts, events} = charged_rows(family, previous)
     limit = if mode == :settlement, do: @snapshot_bytes, else: @snapshot_bytes - @closure_bytes
     row_limit = if mode == :settlement, do: @fact_rows, else: @fact_rows - @closure_rows
 
@@ -807,6 +819,10 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
     :ok
   end
+
+  defp charged_rows(:event, nil), do: {0, 1}
+  defp charged_rows(_family, nil), do: {1, 0}
+  defp charged_rows(_family, _previous), do: {0, 0}
 
   defp charge_attempt!(tx, id, mode) do
     evidence_phase!(tx, id, mode)
@@ -888,28 +904,27 @@ defmodule MedFabric.Store.AcquisitionSessions do
     scoped(
       db,
       bind,
-      fn tx, s ->
-        if s.state == "capturing" do
-          validate_inventory!(tx, s, final)
-          charge!(tx, s.id, final, :inventory, :settlement)
-          fact(tx, s.id, "clock_freeze", clock, :settlement)
-
-          interrupted =
-            Enum.any?(s.descriptors, fn {name, _} ->
-              case attempts(tx, s.id, name) do
-                [%{terminal_status: "interrupted"} | _] -> true
-                _ -> false
-              end
-            end)
-
-          begin_settlement!(tx, s, final, if(interrupted, do: "interrupted", else: "finished"))
-        else
-          unless s.final_inventory == final, do: abort(tx, :finish_conflict)
-          %{phase: s.state}
-        end
-      end,
+      fn tx, s -> accept_inventory!(tx, s, final, clock) end,
       :update
     )
+  end
+
+  defp accept_inventory!(tx, %{state: "capturing"} = session, final, clock) do
+    validate_inventory!(tx, session, final)
+    charge!(tx, session.id, final, :inventory, :settlement)
+    fact(tx, session.id, "clock_freeze", clock, :settlement)
+
+    interrupted =
+      Enum.any?(session.descriptors, fn {name, _} ->
+        match?([%{terminal_status: "interrupted"} | _], attempts(tx, session.id, name))
+      end)
+
+    begin_settlement!(tx, session, final, if(interrupted, do: "interrupted", else: "finished"))
+  end
+
+  defp accept_inventory!(tx, session, final, _clock) do
+    unless session.final_inventory == final, do: abort(tx, :finish_conflict)
+    %{phase: session.state}
   end
 
   defp begin_settlement!(tx, s, final, disposition) do
@@ -990,25 +1005,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
     s = %{s | frozen_at: at, frozen_generation: s.generation}
 
-    streams =
-      Map.new(Enum.sort(s.descriptors), fn {name, descriptor} ->
-        history = attempts(tx, s.id, name)
-        if length(history) > @max_attempts, do: abort(tx, :snapshot_capacity)
-        latest = Enum.find(history, &(!is_nil(&1.receipt)))
-
-        unless is_nil(latest) or latest.state == "terminal_recorded" or
-                 (latest.state == "quiescent" and latest.receipt["durable_sequence"] == "0" and
-                    latest.receipt["durable_sample"] == "0"),
-               do: abort(tx, :unclosed_prefix)
-
-        if latest && latest.terminal_status == "failed", do: abort(tx, :failed_terminal)
-
-        {name,
-         %{
-           "descriptor" => descriptor,
-           "attempts" => Enum.map(history, &(Map.drop(&1, [:index, :digest]) |> canonical()))
-         }}
-      end)
+    streams = Map.new(Enum.sort(s.descriptors), &frozen_stream!(tx, s.id, &1))
 
     [[disposition]] = rows(tx, "SELECT disposition FROM acquisitions WHERE id=$1", [s.id])
 
@@ -1050,29 +1047,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
             "updated_at" => DateTime.to_iso8601(updated)
           }
 
-    authority =
-      if s.source_kind == "device" do
-        [[revoked, credential_revoked, expires, actor]] =
-          rows(
-            tx,
-            "SELECT g.revoked,c.revoked,g.expires_at,g.authorized_by FROM device_grants g JOIN device_credentials c USING(device_id) WHERE g.encounter_id=$1 AND g.device_id=$2 AND g.profile=$3",
-            [s.encounter, s.device, s.profile]
-          )
-
-        %{
-          "grant_revoked" => revoked,
-          "credential_revoked" => credential_revoked,
-          "grant_expires_at" => DateTime.to_iso8601(expires),
-          "authorized_by" => actor
-        }
-      else
-        [[revoked, expires]] =
-          rows(tx, "SELECT revoked,expires_at FROM browser_sessions WHERE id=$1", [
-            s.browser_session
-          ])
-
-        %{"browser_revoked" => revoked, "browser_expires_at" => DateTime.to_iso8601(expires)}
-      end
+    authority = frozen_authority(tx, s)
 
     value = %{
       "authority" => authority,
@@ -1126,19 +1101,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
              [id]
            ) do
         [[attempt]] ->
-          [[freeze_id, digest, bytes]] =
-            rows(
-              tx,
-              "SELECT freeze_id,digest,bytes FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
-              [id]
-            )
-
-          with {:ok, value} <- CanonicalJSON.decode(bytes),
-               true <- hash(bytes) == digest and CanonicalJSON.encode(value) == bytes do
-            %{freeze_id: freeze_id, digest: digest, value: value, attempt: attempt}
-          else
-            _ -> abort(tx, :frozen_input_corrupt)
-          end
+          frozen_verification_input!(tx, id, attempt)
 
         _ ->
           rows(
@@ -1152,15 +1115,72 @@ defmodule MedFabric.Store.AcquisitionSessions do
     end)
   end
 
+  defp frozen_stream!(tx, id, {name, descriptor}) do
+    history = attempts(tx, id, name)
+    if length(history) > @max_attempts, do: abort(tx, :snapshot_capacity)
+    latest = Enum.find(history, &(!is_nil(&1.receipt)))
+
+    unless is_nil(latest) or latest.state == "terminal_recorded" or
+             (latest.state == "quiescent" and latest.receipt["durable_sequence"] == "0" and
+                latest.receipt["durable_sample"] == "0"),
+           do: abort(tx, :unclosed_prefix)
+
+    if latest && latest.terminal_status == "failed", do: abort(tx, :failed_terminal)
+
+    {name,
+     %{
+       "descriptor" => descriptor,
+       "attempts" => Enum.map(history, &(Map.drop(&1, [:index, :digest]) |> canonical()))
+     }}
+  end
+
+  defp frozen_authority(tx, %{source_kind: "device"} = s) do
+    [[revoked, credential_revoked, expires, actor]] =
+      rows(
+        tx,
+        "SELECT g.revoked,c.revoked,g.expires_at,g.authorized_by FROM device_grants g JOIN device_credentials c USING(device_id) WHERE g.encounter_id=$1 AND g.device_id=$2 AND g.profile=$3",
+        [s.encounter, s.device, s.profile]
+      )
+
+    %{
+      "grant_revoked" => revoked,
+      "credential_revoked" => credential_revoked,
+      "grant_expires_at" => DateTime.to_iso8601(expires),
+      "authorized_by" => actor
+    }
+  end
+
+  defp frozen_authority(tx, s) do
+    [[revoked, expires]] =
+      rows(tx, "SELECT revoked,expires_at FROM browser_sessions WHERE id=$1", [
+        s.browser_session
+      ])
+
+    %{"browser_revoked" => revoked, "browser_expires_at" => DateTime.to_iso8601(expires)}
+  end
+
+  defp frozen_verification_input!(tx, id, attempt) do
+    [[freeze_id, digest, bytes]] =
+      rows(
+        tx,
+        "SELECT freeze_id,digest,bytes FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
+        [id]
+      )
+
+    with {:ok, value} <- CanonicalJSON.decode(bytes),
+         true <- hash(bytes) == digest and CanonicalJSON.encode(value) == bytes do
+      %{freeze_id: freeze_id, digest: digest, value: value, attempt: attempt}
+    else
+      _ -> abort(tx, :frozen_input_corrupt)
+    end
+  end
+
   @doc "Resource refusal consumes the same two-attempt budget as actual verification."
   @spec verification_resource_refused(term(), binary(), term()) :: {:ok, :ok} | {:error, term()}
   def verification_resource_refused(db, id, reason) do
     settlement(db, id, fn tx, s ->
       if s.state in ["settlement_pending", "finalizing"] do
-        phase = if is_nil(s.frozen_at), do: "integrity_blocked", else: "verification_blocked"
-
-        code =
-          if is_nil(s.frozen_at), do: "settlement_resource_capacity", else: bounded_reason(reason)
+        {code, phase} = resource_refusal(s.frozen_at, reason)
 
         rows(
           tx,
@@ -1172,6 +1192,9 @@ defmodule MedFabric.Store.AcquisitionSessions do
       :ok
     end)
   end
+
+  defp resource_refusal(nil, _reason), do: {"settlement_resource_capacity", "integrity_blocked"}
+  defp resource_refusal(_frozen_at, reason), do: {bounded_reason(reason), "verification_blocked"}
 
   def verification_failed(db, id, reason, transient?) do
     settlement(db, id, fn tx, s ->
@@ -1238,110 +1261,129 @@ defmodule MedFabric.Store.AcquisitionSessions do
   @doc "The single compare-and-promote transaction. All bytes have been independently verified before entry."
   def promote(db, id, proof) do
     settlement(db, id, fn tx, s ->
-      writable!(tx)
-
-      unless GenServer.call(proof.root_owner, {:med_ex_root_ownership, proof.root}, 1_000) ==
-               {:ok, %{root: proof.root, token: proof.root_token}},
-             do: abort(tx, :root_ownership_lost)
-
-      unless rows(
-               tx,
-               "SELECT freeze_id,digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
-               [id]
-             ) == [[proof.freeze_id, proof.frozen_digest]], do: abort(tx, :snapshot_changed)
-
-      case rows(tx, "SELECT digest FROM acquisition_manifests WHERE acquisition_id=$1", [id]) do
-        [[digest]] ->
-          if digest == proof.digest and s.state == "sealed",
-            do: digest,
-            else: abort(tx, :manifest_conflict)
-
-        [] ->
-          unless s.state == "finalizing" and proof.manifest["acquisition"] == id and
-                   proof.manifest["freeze_id"] == proof.freeze_id and
-                   proof.manifest["frozen_digest"] == proof.frozen_digest and
-                   Serialization.digest(proof.manifest) == proof.digest,
-                 do: abort(tx, :promotion_conflict)
-
-          expected =
-            Map.new(s.descriptors, fn {name, _} ->
-              latest = Enum.find(attempts(tx, id, name), &(!is_nil(&1.receipt)))
-
-              {name,
-               if(is_nil(latest),
-                 do: :absent,
-                 else:
-                   {latest.fence, latest.receipt, latest.state, latest.terminal_status,
-                    latest.terminal_reason}
-               )}
-            end)
-
-          unless expected == proof.expected_receipts and
-                   Enum.sort(Map.keys(proof.manifest["streams"])) == Enum.sort(Map.keys(expected)),
-                 do: abort(tx, :terminal_set_changed)
-
-          required = for {name, {_, _, "terminal_recorded", _, _}} <- expected, do: name
-
-          unless Enum.sort(Map.keys(proof.outputs)) == Enum.sort(required),
-            do: abort(tx, :terminal_set_changed)
-
-          Enum.each(expected, fn
-            {name, :absent} ->
-              unless proof.manifest["streams"][name] == %{"state" => "no_evidence"} and
-                       proof.manifest["disposition"] == "interrupted",
-                     do: abort(tx, :absence_conflict)
-
-            {name, {_, receipt, "quiescent", _, _}} ->
-              unless receipt["durable_sequence"] == "0" and receipt["durable_sample"] == "0" and
-                       proof.manifest["streams"][name] == %{"state" => "no_evidence"} and
-                       proof.manifest["disposition"] == "interrupted",
-                     do: abort(tx, :absence_conflict)
-
-            _ ->
-              :ok
-          end)
-
-          Enum.each(proof.outputs, fn {name, out} ->
-            unless proof.manifest["streams"][name]["digest"] == out.digest and
-                     proof.manifest["streams"][name]["index"] == out.index,
-                   do: abort(tx, :index_binding_changed)
-
-            case rows(
-                   tx,
-                   "SELECT receipt,attempt_state,terminal_status,terminal_reason FROM stream_attempts WHERE fence=$1 FOR UPDATE",
-                   [out.fence]
-                 ) do
-              [[receipt, "terminal_recorded", status, reason]] when receipt == out.receipt ->
-                unless out.index["terminal"] == status and out.index["terminal_reason"] == reason and
-                         Serialization.digest(out.index) == out.digest,
-                       do: abort(tx, :terminal_conflict)
-
-                rows(
-                  tx,
-                  "UPDATE stream_attempts SET attempt_state='terminal',sealed_index=$2,index_digest=$3 WHERE fence=$1",
-                  [out.fence, out.index, out.digest]
-                )
-
-              _ ->
-                abort(tx, :terminal_conflict)
-            end
-          end)
-
-          rows(
-            tx,
-            "INSERT INTO acquisition_manifests(acquisition_id,encounter_id,digest,body,freeze_id,frozen_digest) VALUES($1,$2,$3,$4,$5,$6)",
-            [id, s.encounter, proof.digest, proof.manifest, proof.freeze_id, proof.frozen_digest]
-          )
-
-          rows(
-            tx,
-            "UPDATE acquisitions SET state='sealed',blocked_reason=NULL WHERE id=$1 AND state='finalizing'",
-            [id]
-          )
-
-          proof.digest
-      end
+      promote_locked(tx, s, id, proof)
     end)
+  end
+
+  defp promote_locked(tx, session, id, proof) do
+    writable!(tx)
+
+    unless GenServer.call(proof.root_owner, {:med_ex_root_ownership, proof.root}, 1_000) ==
+             {:ok, %{root: proof.root, token: proof.root_token}},
+           do: abort(tx, :root_ownership_lost)
+
+    unless rows(
+             tx,
+             "SELECT freeze_id,digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
+             [id]
+           ) == [[proof.freeze_id, proof.frozen_digest]], do: abort(tx, :snapshot_changed)
+
+    case rows(tx, "SELECT digest FROM acquisition_manifests WHERE acquisition_id=$1", [id]) do
+      [[digest]] ->
+        if digest == proof.digest and session.state == "sealed",
+          do: digest,
+          else: abort(tx, :manifest_conflict)
+
+      [] ->
+        promote_manifest!(tx, session, id, proof)
+    end
+  end
+
+  defp promote_manifest!(tx, s, id, proof) do
+    unless s.state == "finalizing" and proof.manifest["acquisition"] == id and
+             proof.manifest["freeze_id"] == proof.freeze_id and
+             proof.manifest["frozen_digest"] == proof.frozen_digest and
+             Serialization.digest(proof.manifest) == proof.digest,
+           do: abort(tx, :promotion_conflict)
+
+    expected = expected_terminal_set(tx, s)
+    verify_terminal_set!(tx, proof, expected)
+    Enum.each(expected, &verify_absence!(tx, proof.manifest, &1))
+    Enum.each(proof.outputs, &promote_output!(tx, proof.manifest, &1))
+
+    rows(
+      tx,
+      "INSERT INTO acquisition_manifests(acquisition_id,encounter_id,digest,body,freeze_id,frozen_digest) VALUES($1,$2,$3,$4,$5,$6)",
+      [id, s.encounter, proof.digest, proof.manifest, proof.freeze_id, proof.frozen_digest]
+    )
+
+    rows(
+      tx,
+      "UPDATE acquisitions SET state='sealed',blocked_reason=NULL WHERE id=$1 AND state='finalizing'",
+      [id]
+    )
+
+    proof.digest
+  end
+
+  defp expected_terminal_set(tx, session) do
+    Map.new(session.descriptors, fn {name, _} ->
+      latest = Enum.find(attempts(tx, session.id, name), &(!is_nil(&1.receipt)))
+      {name, terminal_identity(latest)}
+    end)
+  end
+
+  defp terminal_identity(nil), do: :absent
+
+  defp terminal_identity(attempt),
+    do:
+      {attempt.fence, attempt.receipt, attempt.state, attempt.terminal_status,
+       attempt.terminal_reason}
+
+  defp verify_terminal_set!(tx, proof, expected) do
+    unless expected == proof.expected_receipts and
+             Enum.sort(Map.keys(proof.manifest["streams"])) == Enum.sort(Map.keys(expected)),
+           do: abort(tx, :terminal_set_changed)
+
+    required = for {name, {_, _, "terminal_recorded", _, _}} <- expected, do: name
+
+    unless Enum.sort(Map.keys(proof.outputs)) == Enum.sort(required),
+      do: abort(tx, :terminal_set_changed)
+  end
+
+  defp verify_absence!(tx, manifest, {name, :absent}) do
+    unless manifest["streams"][name] == %{"state" => "no_evidence"} and
+             manifest["disposition"] == "interrupted",
+           do: abort(tx, :absence_conflict)
+  end
+
+  defp verify_absence!(tx, manifest, {name, {_, receipt, "quiescent", _, _}}) do
+    unless receipt["durable_sequence"] == "0" and receipt["durable_sample"] == "0",
+      do: abort(tx, :absence_conflict)
+
+    verify_absence!(tx, manifest, {name, :absent})
+  end
+
+  defp verify_absence!(_, _, _), do: :ok
+
+  defp promote_output!(tx, manifest, {name, out}) do
+    unless manifest["streams"][name]["digest"] == out.digest and
+             manifest["streams"][name]["index"] == out.index,
+           do: abort(tx, :index_binding_changed)
+
+    case rows(
+           tx,
+           "SELECT receipt,attempt_state,terminal_status,terminal_reason FROM stream_attempts WHERE fence=$1 FOR UPDATE",
+           [out.fence]
+         ) do
+      [[receipt, "terminal_recorded", status, reason]] when receipt == out.receipt ->
+        promote_terminal!(tx, out, status, reason)
+
+      _ ->
+        abort(tx, :terminal_conflict)
+    end
+  end
+
+  defp promote_terminal!(tx, out, status, reason) do
+    unless out.index["terminal"] == status and out.index["terminal_reason"] == reason and
+             Serialization.digest(out.index) == out.digest,
+           do: abort(tx, :terminal_conflict)
+
+    rows(
+      tx,
+      "UPDATE stream_attempts SET attempt_state='terminal',sealed_index=$2,index_digest=$3 WHERE fence=$1",
+      [out.fence, out.index, out.digest]
+    )
   end
 
   def block_acquisition(db, id, reason) do
@@ -1362,7 +1404,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
     do: reason |> inspect(limit: 8, printable_limit: 180) |> String.slice(0, 256)
 
   def manifest(db, enc, id, actor, digest) do
-    MedFabric.Store.Postgres.transaction(
+    Postgres.transaction(
       db,
       fn tx ->
         authorize_encounter!(tx, enc, actor, :clinician, :read, :share)
@@ -1433,7 +1475,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
       )
 
     Enum.each(ids, fn [id, enc] ->
-      MedFabric.Store.Postgres.transaction(
+      Postgres.transaction(
         db,
         fn tx ->
           rows(tx, "SELECT id FROM encounters WHERE id=$1 FOR UPDATE", [enc])
@@ -1552,7 +1594,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
   def preview_authority(db, enc, id, actor, session),
     do:
-      MedFabric.Store.Postgres.transaction(
+      Postgres.transaction(
         db,
         fn tx ->
           authorize_browser!(tx, session, enc, actor, :clinician, :mutate, :share)
@@ -1651,15 +1693,19 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defp valid_descriptor?(principal, hello, {name, wire}) do
     case Serialization.stream_spec(wire) do
       {:ok, spec} ->
-        spec.stream_id == name and spec.acquisition_id == hello["acquisition"] and
-          spec.source_ref == principal.id and spec.boot_id == hello["boot"] and
-          spec.descriptor_ref == Serialization.descriptor_ref(spec) and
+        descriptor_identity?(spec, principal.id, hello, name) and
           Serialization.to_map(spec) == wire and waveform_preflight?(spec) and
           modality_matches?(hello["profile"], name, spec)
 
       _ ->
         false
     end
+  end
+
+  defp descriptor_identity?(spec, principal, hello, name) do
+    spec.stream_id == name and spec.acquisition_id == hello["acquisition"] and
+      spec.source_ref == principal and spec.boot_id == hello["boot"] and
+      spec.descriptor_ref == Serialization.descriptor_ref(spec)
   end
 
   def writer_limits(%{stream_id: name}) do

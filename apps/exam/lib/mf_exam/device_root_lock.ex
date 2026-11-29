@@ -225,17 +225,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call({:control_permit, ids, class}, {owner, _}, s) do
     assert_root_trusted!(s)
-    ordinary = Enum.count(s.permits, fn {_, p} -> p.class == :ordinary end)
 
-    available =
-      class in [:ordinary, :urgent] and is_list(ids) and length(ids) <= 64 and
-        Enum.all?(ids, &AcquisitionSessions.identifier?/1) and map_size(s.permits) < 3 and
-        (class == :urgent or ordinary < 2) and
-        Enum.all?(s.permits, fn {_, p} ->
-          p.class != class or MapSet.disjoint?(p.ids, MapSet.new(ids))
-        end)
-
-    if available and Port.info(s.port) != nil do
+    if valid_control_request?(ids, class) and control_capacity?(s, class, ids) and
+         Port.info(s.port) != nil do
       token = make_ref()
 
       permit = %{
@@ -321,29 +313,15 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call({:verification_slot, id, token, epoch, disk_bytes, disk_entries}, {owner, _}, s) do
     assert_root_trusted!(s)
-    capturing = map_size(s.sessions) > 0 or Enum.any?(s.resources, fn {_, r} -> r.active end)
-    limit = if capturing, do: 1, else: s.quotas.workers
-    reserved_bytes = Enum.reduce(s.resources, 0, fn {_, r}, n -> n + r.bytes end)
-    reserved_entries = Enum.reduce(s.resources, 0, fn {_, r}, n -> n + r.entries end)
-
-    fits =
-      disk_bytes + reserved_bytes + (map_size(s.jobs) + 1) * 201_326_592 <= s.quotas.bytes and
-        disk_entries + reserved_entries + (map_size(s.jobs) + 1) * 8 <= s.quotas.entries and
-        (map_size(s.resources) + map_size(s.jobs) + 1) * 536_870_912 <= s.quotas.memory_bytes
+    limit = verification_limit(s)
+    fits = verification_fits?(s, disk_bytes, disk_entries)
 
     if token == s.token and epoch == s.allocation_epoch and fits and map_size(s.jobs) < limit and
          not Map.has_key?(s.jobs, id) do
       next = track_consumer(s, owner)
       {:reply, :ok, put_in(next.jobs[id], %{owner: owner, ref: Process.monitor(owner)})}
     else
-      reason =
-        cond do
-          s.jobs[id] && not Process.alive?(s.jobs[id].owner) -> :verification_cleanup_unknown
-          not fits -> :verification_resource_capacity
-          true -> :verification_busy
-        end
-
-      {:reply, {:error, reason}, s}
+      {:reply, {:error, verification_refusal(s.jobs[id], fits)}, s}
     end
   end
 
@@ -566,6 +544,45 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
+  defp valid_control_request?(ids, class) do
+    class in [:ordinary, :urgent] and is_list(ids) and length(ids) <= 64 and
+      Enum.all?(ids, &AcquisitionSessions.identifier?/1)
+  end
+
+  defp control_capacity?(state, class, ids) do
+    ordinary = Enum.count(state.permits, fn {_, permit} -> permit.class == :ordinary end)
+    requested = MapSet.new(ids)
+
+    map_size(state.permits) < 3 and (class == :urgent or ordinary < 2) and
+      Enum.all?(state.permits, fn {_, permit} ->
+        permit.class != class or MapSet.disjoint?(permit.ids, requested)
+      end)
+  end
+
+  defp verification_limit(s) do
+    capturing =
+      map_size(s.sessions) > 0 or Enum.any?(s.resources, fn {_, resource} -> resource.active end)
+
+    if capturing, do: 1, else: s.quotas.workers
+  end
+
+  defp verification_fits?(s, disk_bytes, disk_entries) do
+    reserved_bytes = Enum.reduce(s.resources, 0, fn {_, r}, n -> n + r.bytes end)
+    reserved_entries = Enum.reduce(s.resources, 0, fn {_, r}, n -> n + r.entries end)
+
+    disk_bytes + reserved_bytes + (map_size(s.jobs) + 1) * 201_326_592 <= s.quotas.bytes and
+      disk_entries + reserved_entries + (map_size(s.jobs) + 1) * 8 <= s.quotas.entries and
+      (map_size(s.resources) + map_size(s.jobs) + 1) * 536_870_912 <= s.quotas.memory_bytes
+  end
+
+  defp verification_refusal(job, fits) do
+    cond do
+      job && not Process.alive?(job.owner) -> :verification_cleanup_unknown
+      not fits -> :verification_resource_capacity
+      true -> :verification_busy
+    end
+  end
+
   defp drop_latest(s, id) do
     {gone, keep} = Enum.split_with(s.latest, fn {key, _} -> elem(key, 0) == id end)
 
@@ -581,20 +598,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def handle_info({:latest_expire, key, token}, s) do
     case s.latest[key] do
       %{token: ^token} = row ->
-        case :ets.lookup(:mf_live_ecg, key) do
-          [{^key, _, expires, _}] ->
-            remaining = expires - System.monotonic_time(:millisecond)
-
-            if remaining > 0 do
-              timer = Process.send_after(self(), {:latest_expire, key, token}, remaining)
-              {:noreply, %{s | latest: Map.put(s.latest, key, %{row | timer: timer})}}
-            else
-              {:noreply, drop_latest(s, elem(key, 0))}
-            end
-
-          _ ->
-            {:noreply, drop_latest(s, elem(key, 0))}
-        end
+        {:noreply, expire_latest(s, key, token, row)}
 
       _ ->
         {:noreply, s}
@@ -689,6 +693,23 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   # GNU du reports allocated blocks, including retained physical prefix copies and orphans.
+  defp expire_latest(s, key, token, row) do
+    case :ets.lookup(:mf_live_ecg, key) do
+      [{^key, _, expires, _}] ->
+        remaining = expires - System.monotonic_time(:millisecond)
+
+        if remaining > 0 do
+          timer = Process.send_after(self(), {:latest_expire, key, token}, remaining)
+          %{s | latest: Map.put(s.latest, key, %{row | timer: timer})}
+        else
+          drop_latest(s, elem(key, 0))
+        end
+
+      _ ->
+        drop_latest(s, elem(key, 0))
+    end
+  end
+
   # Traversal also charges every directory entry; evidence is never deleted for quota.
   defp allocation(root) do
     with {output, 0} <-
@@ -704,14 +725,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   defp entry_count(path, remaining) when remaining > 0 do
     case File.lstat(path) do
       {:ok, %{type: :directory}} ->
-        with {:ok, names} <- File.ls(path) do
-          Enum.reduce_while(names, {:ok, 1}, fn name, {:ok, total} ->
-            case entry_count(Path.join(path, name), remaining - total) do
-              {:ok, n} -> {:cont, {:ok, total + n}}
-              error -> {:halt, error}
-            end
-          end)
-        end
+        count_directory(path, remaining)
 
       {:ok, %{type: :regular}} ->
         {:ok, 1}
@@ -722,6 +736,21 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   defp entry_count(_, _), do: {:error, :root_entry_capacity}
+
+  defp count_directory(path, remaining) do
+    with {:ok, names} <- File.ls(path) do
+      Enum.reduce_while(names, {:ok, 1}, fn name, {:ok, total} ->
+        count_child(Path.join(path, name), remaining, total)
+      end)
+    end
+  end
+
+  defp count_child(path, remaining, total) do
+    case entry_count(path, remaining - total) do
+      {:ok, n} -> {:cont, {:ok, total + n}}
+      error -> {:halt, error}
+    end
+  end
 
   defp connection_gate_alive?(nil, _ref), do: true
 

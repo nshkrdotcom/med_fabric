@@ -35,42 +35,11 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   def handle_info(:scan, s), do: scan(%{s | timer: nil})
 
   def handle_info({:verification_result, pid, id, result}, s) do
-    if job =
-         Enum.find_value(s.jobs, fn {_, job} -> if job.pid == pid and job.id == id, do: job end) do
+    job = Enum.find_value(s.jobs, fn {_, job} -> if job.pid == pid and job.id == id, do: job end)
+
+    if job do
       Process.cancel_timer(job.timer)
-
-      if not job.retiring do
-        case result do
-          {:ok, _} ->
-            :ok
-
-          {:error, :verification_busy} ->
-            :ok
-
-          {:error, reason}
-          when reason in [:verification_resource_capacity, :root_resource_capacity] ->
-            S.verification_resource_refused(s.context.db, id, reason)
-
-          {:error, :verification_cleanup_unknown} ->
-            S.verification_uncertain(s.context.db, id, :verification_cleanup_unknown)
-
-          {:error, reason} ->
-            transient =
-              reason in [
-                :manifest_capacity,
-                :snapshot_capacity,
-                :verification_failed,
-                :verification_retry_exhausted
-              ]
-
-            if AcquisitionManifest.known_quiescent?(result),
-              do: S.verification_failed(s.context.db, id, reason, transient),
-              else: S.verification_uncertain(s.context.db, id, reason)
-
-          _ ->
-            S.verification_failed(s.context.db, id, :verification_unknown, false)
-        end
-      end
+      unless job.retiring, do: verification_result(s.context.db, id, result)
     end
 
     {:noreply, s}
@@ -100,6 +69,33 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
         {:noreply, put_in(s.jobs[ref], %{job | retiring: true})}
     end
   end
+
+  defp verification_result(_db, _id, {:ok, _}), do: :ok
+  defp verification_result(_db, _id, {:error, :verification_busy}), do: :ok
+
+  defp verification_result(db, id, {:error, reason})
+       when reason in [:verification_resource_capacity, :root_resource_capacity],
+       do: S.verification_resource_refused(db, id, reason)
+
+  defp verification_result(db, id, {:error, :verification_cleanup_unknown}),
+    do: S.verification_uncertain(db, id, :verification_cleanup_unknown)
+
+  defp verification_result(db, id, {:error, reason} = result) do
+    transient =
+      reason in [
+        :manifest_capacity,
+        :snapshot_capacity,
+        :verification_failed,
+        :verification_retry_exhausted
+      ]
+
+    if AcquisitionManifest.known_quiescent?(result),
+      do: S.verification_failed(db, id, reason, transient),
+      else: S.verification_uncertain(db, id, reason)
+  end
+
+  defp verification_result(db, id, _),
+    do: S.verification_failed(db, id, :verification_unknown, false)
 
   defp scan(s) do
     ids =

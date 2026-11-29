@@ -11,18 +11,8 @@ defmodule MedFabric.Handheld.Paired do
       {p, cap, []} = ReferencePeripheral.transact(p, "capabilities")
       encoding = if cap["encoding"] == "s24le", do: :s24le, else: :s16le
 
-      channels =
-        for i <- 1..cap["channels"],
-            do: %{
-              id: to_string(i),
-              label: n <> " " <> to_string(i),
-              unit: if(s == 2, do: "uV", else: :unknown),
-              calibration:
-                if(s == 2,
-                  do: %{zero: 0, scale_num: 1, scale_den: 1, reference: "synthetic_adc_1uV"},
-                  else: :unknown
-                )
-            }
+      channels = source_channels(n, s, cap["channels"])
+      samples = source_frame_samples(c["variant"], s)
 
       spec = %StreamSpec{
         source_ref: c["device"],
@@ -45,9 +35,9 @@ defmodule MedFabric.Handheld.Paired do
         source_processing: [%{name: "simulated_rdp1", origin: :claimed, value: true}],
         capabilities: %{
           encodings: [encoding],
-          max_frame_samples: if(c["variant"], do: 4, else: if(s == 1, do: 960, else: 25)),
+          max_frame_samples: samples,
           max_payload_bytes:
-            if(c["variant"], do: 4, else: if(s == 1, do: 960, else: 25)) * length(channels) *
+            samples * length(channels) *
               if(encoding == :s24le, do: 3, else: 2),
           replay: :durable_spool,
           commands: []
@@ -59,6 +49,28 @@ defmodule MedFabric.Handheld.Paired do
       {n, {p, spec}}
     end
   end
+
+  defp source_channels(name, stream, count) do
+    for i <- 1..count, do: source_channel(name, stream, i)
+  end
+
+  defp source_channel(name, stream, i) do
+    calibration =
+      if stream == 2,
+        do: %{zero: 0, scale_num: 1, scale_den: 1, reference: "synthetic_adc_1uV"},
+        else: :unknown
+
+    %{
+      id: to_string(i),
+      label: name <> " " <> to_string(i),
+      unit: if(stream == 2, do: "uV", else: :unknown),
+      calibration: calibration
+    }
+  end
+
+  defp source_frame_samples(variant, _) when variant not in [nil, false], do: 4
+  defp source_frame_samples(_, 1), do: 960
+  defp source_frame_samples(_, _), do: 25
 
   def produce(c, spool, monitor, hub, n, {peripheral, spec}) do
     cursor = cursor(c, n)
@@ -409,30 +421,41 @@ defmodule MedFabric.Handheld.Paired do
 
   defp drain(stream) do
     with :ok <- authority(stream), {:ok, stream} <- replies(stream, 32) do
-      stats = Credit.stats(stream.ledger)
-      sent = {stream.cursor.next_sequence, stream.cursor.next_sample}
-      produced = {stream.mark["sequence"], stream.mark["sample"]}
-
-      cond do
-        System.monotonic_time(:millisecond) >= stream.deadline ->
-          {:error, :upload_deadline}
-
-        stream.checkpoint != nil or stream.gap != nil ->
-          wait_event(stream)
-
-        stream.mark["done"] and sent == produced and stats.outstanding_frames == 0 ->
-          finish_upload(stream)
-
-        sent != produced ->
-          send_next(stream)
-
-        stream.mark["done"] and stats.outstanding_frames > 0 ->
-          with {:ok, next} <- request_checkpoint(stream), do: wait_event(next)
-
-        true ->
-          wait_event(stream)
-      end
+      drain_ready(stream)
     end
+  end
+
+  defp drain_ready(stream) do
+    stats = Credit.stats(stream.ledger)
+    sent = {stream.cursor.next_sequence, stream.cursor.next_sample}
+    produced = {stream.mark["sequence"], stream.mark["sample"]}
+
+    cond do
+      System.monotonic_time(:millisecond) >= stream.deadline ->
+        {:error, :upload_deadline}
+
+      stream.checkpoint != nil or stream.gap != nil ->
+        wait_event(stream)
+
+      upload_complete?(stream.mark, sent, produced, stats) ->
+        finish_upload(stream)
+
+      sent != produced ->
+        send_next(stream)
+
+      stream.mark["done"] and stats.outstanding_frames > 0 ->
+        checkpoint_and_wait(stream)
+
+      true ->
+        wait_event(stream)
+    end
+  end
+
+  defp upload_complete?(mark, sent, produced, stats),
+    do: mark["done"] and sent == produced and stats.outstanding_frames == 0
+
+  defp checkpoint_and_wait(stream) do
+    with {:ok, next} <- request_checkpoint(stream), do: wait_event(next)
   end
 
   defp send_next(stream) do
@@ -442,58 +465,69 @@ defmodule MedFabric.Handheld.Paired do
          {:ok, metadata} <- Plan.record(raw, stream.spec),
          {:ok, cursor} <- Plan.advance(stream.cursor, metadata),
          {:ok, frame, bytes} <- outbound_record(metadata, raw, stream.binding) do
-      stats = Credit.stats(stream.ledger)
-
-      cond do
-        metadata.kind == :gap and stats.outstanding_frames > 0 ->
-          with {:ok, next} <- request_checkpoint(stream), do: wait_event(next)
-
-        stats.available_frames == 0 or bytes > stats.available_bytes ->
-          if stats.outstanding_frames == 0,
-            do: {:error, :credit_limit},
-            else: with({:ok, next} <- request_checkpoint(stream), do: wait_event(next))
-
-        true ->
-          operation = %{
-            id: metadata.id,
-            fingerprint: metadata.fingerprint,
-            bytes: bytes,
-            kind: metadata.kind,
-            first_sequence: elem(key, 0),
-            first_sample: elem(key, 1),
-            sequence: cursor.next_sequence,
-            sample: cursor.next_sample
-          }
-
-          with {:ok, ledger, _} <- Credit.reserve(stream.ledger, stream.ledger_binding, operation),
-               :ok <- authority(stream),
-               :ok <- Transport.send_frame(stream.socket, frame) do
-            next = %{
-              stream
-              | ledger: ledger,
-                cursor: cursor,
-                batch: rest,
-                gap: if(metadata.kind == :gap, do: operation, else: nil),
-                transport_deadline:
-                  stream.transport_deadline || System.monotonic_time(:millisecond) + 35_000
-            }
-
-            left = Credit.stats(ledger)
-
-            if metadata.kind == :frame and
-                 (left.available_frames == 0 or left.available_bytes == 0) do
-              with {:ok, next} <- request_checkpoint(next), do: wait_event(next)
-            else
-              drain(next)
-            end
-          end
-      end
+      send_with_credit(stream, key, rest, metadata, cursor, frame, bytes)
     else
       :absent -> {:error, :missing_source_batch}
       false -> {:error, :source_cursor_conflict}
       error -> error
     end
   end
+
+  defp send_with_credit(stream, key, rest, metadata, cursor, frame, bytes) do
+    stats = Credit.stats(stream.ledger)
+
+    cond do
+      metadata.kind == :gap and stats.outstanding_frames > 0 ->
+        checkpoint_and_wait(stream)
+
+      stats.available_frames == 0 or bytes > stats.available_bytes ->
+        if stats.outstanding_frames == 0,
+          do: {:error, :credit_limit},
+          else: checkpoint_and_wait(stream)
+
+      true ->
+        send_record(stream, key, rest, metadata, cursor, frame, bytes)
+    end
+  end
+
+  defp send_record(stream, key, rest, metadata, cursor, frame, bytes) do
+    operation = %{
+      id: metadata.id,
+      fingerprint: metadata.fingerprint,
+      bytes: bytes,
+      kind: metadata.kind,
+      first_sequence: elem(key, 0),
+      first_sample: elem(key, 1),
+      sequence: cursor.next_sequence,
+      sample: cursor.next_sample
+    }
+
+    with {:ok, ledger, _} <- Credit.reserve(stream.ledger, stream.ledger_binding, operation),
+         :ok <- authority(stream),
+         :ok <- Transport.send_frame(stream.socket, frame) do
+      next = %{
+        stream
+        | ledger: ledger,
+          cursor: cursor,
+          batch: rest,
+          gap: if(metadata.kind == :gap, do: operation, else: nil),
+          transport_deadline:
+            stream.transport_deadline || System.monotonic_time(:millisecond) + 35_000
+      }
+
+      after_send(next, metadata.kind)
+    end
+  end
+
+  defp after_send(stream, :frame) do
+    left = Credit.stats(stream.ledger)
+
+    if left.available_frames == 0 or left.available_bytes == 0,
+      do: checkpoint_and_wait(stream),
+      else: drain(stream)
+  end
+
+  defp after_send(stream, _), do: drain(stream)
 
   defp load_batch(%{batch: [_ | _]} = stream), do: {:ok, stream}
 
@@ -579,16 +613,7 @@ defmodule MedFabric.Handheld.Paired do
         durable_response(stream, reply)
 
       reply["type"] == "refused" ->
-        with {:ok, operation} <-
-               Credit.lookup(stream.ledger, stream.ledger_binding, reply["operation_id"]),
-             true <-
-               reply[if(operation.kind == :gap, do: "fingerprint", else: "transport_sha256")] ==
-                 operation.fingerprint do
-          {:error,
-           if(reply["retry"] == true, do: :binding_retired, else: :permanent_source_refusal)}
-        else
-          _ -> {:error, :conflicting_refusal}
-        end
+        handle_refusal(stream, reply)
 
       true ->
         {:error, :unexpected_reply}
@@ -597,15 +622,22 @@ defmodule MedFabric.Handheld.Paired do
 
   defp handle_reply(_, error), do: error
 
+  defp handle_refusal(stream, reply) do
+    with {:ok, operation} <-
+           Credit.lookup(stream.ledger, stream.ledger_binding, reply["operation_id"]),
+         true <-
+           reply[if(operation.kind == :gap, do: "fingerprint", else: "transport_sha256")] ==
+             operation.fingerprint do
+      {:error, if(reply["retry"] == true, do: :binding_retired, else: :permanent_source_refusal)}
+    else
+      _ -> {:error, :conflicting_refusal}
+    end
+  end
+
   defp durable_response(stream, reply) do
     operation = reply["operation_id"]
 
-    correlated =
-      operation == nil or operation == stream.checkpoint or
-        (stream.gap != nil and operation == stream.gap.id and
-           reply["fingerprint"] == stream.gap.fingerprint)
-
-    with true <- correlated,
+    with true <- correlates_receipt?(stream, reply),
          {:ok, receipt} <- Receipt.parse(reply["receipt"]),
          :ok <- Receipt.observe(stream.durable, receipt),
          true <-
@@ -613,35 +645,49 @@ defmodule MedFabric.Handheld.Paired do
              receipt.durable_sample <= stream.cursor.next_sample,
          :ok <- Spool.ack(stream.spool, stream.name, stream.binding, receipt),
          {:ok, ledger, _} <- Credit.acknowledge(stream.ledger, stream.ledger_binding, receipt) do
-      checkpoint =
-        if operation != nil and operation == stream.checkpoint, do: nil, else: stream.checkpoint
-
-      gap = if stream.gap != nil and operation == stream.gap.id, do: nil, else: stream.gap
-      pending = Credit.stats(ledger).outstanding_frames > 0 or checkpoint != nil or gap != nil
-
-      progressed =
-        receipt.durable_sequence > stream.durable.durable_sequence or
-          receipt.durable_sample > stream.durable.durable_sample
-
-      deadline =
-        cond do
-          not pending -> nil
-          checkpoint != nil or gap != nil -> stream.transport_deadline
-          progressed -> System.monotonic_time(:millisecond) + 35_000
-          true -> stream.transport_deadline
-        end
-
-      {:ok,
-       %{
-         stream
-         | ledger: ledger,
-           durable: receipt,
-           checkpoint: checkpoint,
-           gap: gap,
-           transport_deadline: deadline
-       }}
+      {:ok, apply_durable_receipt(stream, receipt, ledger, operation)}
     else
       _ -> {:error, :uncovered_receipt}
+    end
+  end
+
+  defp correlates_receipt?(stream, reply) do
+    operation = reply["operation_id"]
+
+    operation == nil or operation == stream.checkpoint or
+      (stream.gap != nil and operation == stream.gap.id and
+         reply["fingerprint"] == stream.gap.fingerprint)
+  end
+
+  defp apply_durable_receipt(stream, receipt, ledger, operation) do
+    checkpoint =
+      if operation != nil and operation == stream.checkpoint, do: nil, else: stream.checkpoint
+
+    gap = if stream.gap != nil and operation == stream.gap.id, do: nil, else: stream.gap
+    pending = Credit.stats(ledger).outstanding_frames > 0 or checkpoint != nil or gap != nil
+
+    progressed =
+      receipt.durable_sequence > stream.durable.durable_sequence or
+        receipt.durable_sample > stream.durable.durable_sample
+
+    deadline = durable_deadline(stream, pending, checkpoint, gap, progressed)
+
+    %{
+      stream
+      | ledger: ledger,
+        durable: receipt,
+        checkpoint: checkpoint,
+        gap: gap,
+        transport_deadline: deadline
+    }
+  end
+
+  defp durable_deadline(stream, pending, checkpoint, gap, progressed) do
+    cond do
+      not pending -> nil
+      checkpoint != nil or gap != nil -> stream.transport_deadline
+      progressed -> System.monotonic_time(:millisecond) + 35_000
+      true -> stream.transport_deadline
     end
   end
 

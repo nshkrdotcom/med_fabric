@@ -4,6 +4,8 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
   use ExUnit.Case, async: false
   alias MedEx.{Receipt, Staged}
 
+  alias MedFabric.Exam.AcquisitionExpiry
+
   alias MedFabric.Exam.{
     AcquisitionIngress,
     AcquisitionManifest,
@@ -177,7 +179,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
       AcquisitionIngress.call(owner, {:frame, IntegrationFixtures.frame(1, 2)})
 
     assert {:ok, :ok} = Encounters.close(c.db, "encounter", "clinician")
-    assert :ok = MedFabric.Exam.AcquisitionExpiry.sweep_one(c, bind.id)
+    assert :ok = AcquisitionExpiry.sweep_one(c, bind.id)
     assert {:ok, digest} = AcquisitionManifest.run(c, bind.id)
 
     [[manifest]] =
@@ -198,7 +200,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     c = IntegrationFixtures.context(root)
     {bind, _, _, _} = IntegrationFixtures.browser(c)
     {:ok, :ok} = Encounters.close(c.db, "encounter", "clinician")
-    assert :ok = MedFabric.Exam.AcquisitionExpiry.sweep_one(c, bind.id)
+    assert :ok = AcquisitionExpiry.sweep_one(c, bind.id)
     assert {:ok, digest} = AcquisitionManifest.run(c, bind.id)
     {:ok, manifest} = AcquisitionManifest.promoted(c, "encounter", bind.id, "clinician", digest)
     assert manifest["streams"]["audio"] == %{"state" => "no_evidence"}

@@ -46,13 +46,7 @@ defmodule MedFabric.Exam.ClockObservations do
            Enum.find(facts, &(&1["type"] == "anchor" and &1["body"]["stream"] == name)),
          "fixture_acquisition_tick" <- a["method"],
          probes when probes != [] <-
-           for(
-             %{"type" => "probe", "body" => p} <- facts,
-             p["stream"] == name and p["host_generation"] == generation and
-               n(p["h1"]) <= n(p["h4"]) and n(p["d2"]) <= n(p["d3"]) and
-               n(p["h4"]) <= n(host_now) and n(host_now) - n(p["h4"]) <= 1_800_000_000,
-             do: p
-           ),
+           fresh_probes(facts, name, generation, host_now),
          %{domain_id: _, tick_rate: {tick, den}} <- spec.clock,
          true <- tick > 0 do
       gen = {generation, spec.boot_id}
@@ -110,6 +104,16 @@ defmodule MedFabric.Exam.ClockObservations do
     else
       _ -> unavailable(:missing_qualified_observations)
     end
+  end
+
+  defp fresh_probes(facts, name, generation, host_now) do
+    for(
+      %{"type" => "probe", "body" => p} <- facts,
+      p["stream"] == name and p["host_generation"] == generation and
+        n(p["h1"]) <= n(p["h4"]) and n(p["d2"]) <= n(p["d3"]) and
+        n(p["h4"]) <= n(host_now) and n(host_now) - n(p["h4"]) <= 1_800_000_000,
+      do: p
+    )
   end
 
   def restore(%{"state" => "bounded", "estimate" => e, "anchor" => a}) do

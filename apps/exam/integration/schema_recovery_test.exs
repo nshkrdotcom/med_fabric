@@ -45,13 +45,13 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     c = F.context(root)
 
     Postgrex.query!(
-      MedFabric.Store.Postgres.pool(c.db),
+      Postgres.pool(c.db),
       "CREATE TABLE retained_data (value text NOT NULL)",
       []
     )
 
     Postgrex.query!(
-      MedFabric.Store.Postgres.pool(c.db),
+      Postgres.pool(c.db),
       "INSERT INTO retained_data VALUES ('retain')",
       []
     )
@@ -61,13 +61,13 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     tables =
       "SELECT tablename FROM pg_tables WHERE schemaname=current_schema() ORDER BY tablename"
 
-    expected = Postgrex.query!(MedFabric.Store.Postgres.pool(c.db), tables, []).rows
+    expected = Postgrex.query!(Postgres.pool(c.db), tables, []).rows
 
     assert {:error, :incompatible_schema} = Postgres.migrate(c.db, @uuid)
-    assert Postgrex.query!(MedFabric.Store.Postgres.pool(c.db), tables, []).rows == expected
+    assert Postgrex.query!(Postgres.pool(c.db), tables, []).rows == expected
 
     assert Postgrex.query!(
-             MedFabric.Store.Postgres.pool(c.db),
+             Postgres.pool(c.db),
              "SELECT value FROM retained_data",
              []
            ).rows == [["retain"]]

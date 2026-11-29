@@ -247,13 +247,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     with {:ok, bind} <- resolve_bind(s, msg),
          true <- assertions_match?(msg, bind),
          {:ok, spec} <-
-           S.scoped(s.context.db, bind, fn tx, current ->
-             unless current.state == "capturing" and current.profile == "paired_exam",
-               do: S.abort(tx, :inactive)
-
-             {:ok, spec} = Serialization.stream_spec(current.descriptors["audio"])
-             spec
-           end),
+           monitor_source(s.context.db, bind),
          bind = %{bind | connection: S.nonce()},
          {:ok, token} <- PreviewGateway.register(s.context, bind, spec, self()) do
       reply("monitor_credit", %{"credit_frames" => 1, "credit_bytes" => 1968}, %{
@@ -586,35 +580,48 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       "connection" => bind.connection
     }
 
+  defp monitor_source(db, bind) do
+    S.scoped(db, bind, fn tx, current ->
+      unless current.state == "capturing" and current.profile == "paired_exam",
+        do: S.abort(tx, :inactive)
+
+      {:ok, spec} = Serialization.stream_spec(current.descriptors["audio"])
+      spec
+    end)
+  end
+
   defp reply(type, fields, s, scope \\ :stream) do
     # This check prevents deliberate submission to a known obsolete binding. A
     # reply already in flight remains historical truth; clients match incarnation.
     # Manifest sealing reacquires retired stream gates while proving quiescence,
     # so its acquisition-scoped reply relies on the current database binding.
-    active_stream =
-      scope == :acquisition or is_nil(s.binding) or is_nil(s.binding["stream"]) or
-        DeviceRootLock.current_connection?(
-          s.context.root_owner,
-          {s.bind.id, s.binding["stream"]},
-          s.binding["connection"]
-        )
-
-    if active_stream and
-         sample_request(:reply_authority, s, fn ->
-           db =
-             if(s.binding && s.binding["stream"],
-               do: Context.effects(s.context),
-               else: s.context.db
-             )
-
-           if scope == :acquisition or type == "admitted" or type == "stream_closed",
-             do: S.status_current?(db, s.bind),
-             else: S.current?(db, s.bind)
-         end) do
+    if active_stream?(scope, s) and
+         sample_request(:reply_authority, s, fn -> current_reply?(scope, type, s) end) do
       encode_reply(type, fields, s)
     else
       denied(s)
     end
+  end
+
+  defp active_stream?(:acquisition, _s), do: true
+
+  defp active_stream?(_, %{binding: %{"stream" => stream}} = s) when not is_nil(stream) do
+    DeviceRootLock.current_connection?(
+      s.context.root_owner,
+      {s.bind.id, stream},
+      s.binding["connection"]
+    )
+  end
+
+  defp active_stream?(_, _), do: true
+
+  defp current_reply?(scope, type, s) do
+    db =
+      if s.binding && s.binding["stream"], do: Context.effects(s.context), else: s.context.db
+
+    if scope == :acquisition or type in ["admitted", "stream_closed"],
+      do: S.status_current?(db, s.bind),
+      else: S.current?(db, s.bind)
   end
 
   defp encode_reply(type, fields, s) do
@@ -676,23 +683,27 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         durable_reply(state, receipt)
 
       {:error, {:not_committed, reason}} ->
-        field = if match?({:frame, _}, request), do: "transport_sha256", else: "fingerprint"
-
-        fields = %{
-          "binding" => s.binding,
-          "operation_id" => operation.id,
-          field => operation.fingerprint,
-          "reason" => inspect(reason, limit: 4, printable_limit: 128),
-          "retry" => false
-        }
-
-        case Control.encode("refused", fields) do
-          {:ok, bytes} -> {:stop, :normal, 1008, {:text, bytes}, s}
-          _ -> denied(s)
-        end
+        refuse_operation(s, operation, request, reason)
 
       _ ->
         recover_connection(s)
+    end
+  end
+
+  defp refuse_operation(s, operation, request, reason) do
+    field = if match?({:frame, _}, request), do: "transport_sha256", else: "fingerprint"
+
+    fields = %{
+      "binding" => s.binding,
+      "operation_id" => operation.id,
+      field => operation.fingerprint,
+      "reason" => inspect(reason, limit: 4, printable_limit: 128),
+      "retry" => false
+    }
+
+    case Control.encode("refused", fields) do
+      {:ok, bytes} -> {:stop, :normal, 1008, {:text, bytes}, s}
+      _ -> denied(s)
     end
   end
 end

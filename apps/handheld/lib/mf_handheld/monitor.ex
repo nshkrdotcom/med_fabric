@@ -32,42 +32,43 @@ defmodule MedFabric.Handheld.Monitor do
     :ets.delete(state.table, :monitor_wake)
 
     case :ets.take(state.table, :monitor_batch) do
-      [{:monitor_batch, at, batch}] ->
-        if System.monotonic_time(:millisecond) - at <= 200 do
-          {frames, state} =
-            Enum.map_reduce(batch, state, fn {_, raw, _, _}, current ->
-              case derive(raw, current) do
-                {:ok, encoded, trace} -> {encoded, append_trace(current, trace)}
-                :drop -> {nil, current}
-              end
-            end)
-
-          frames = Enum.reject(frames, &is_nil/1)
-
-          if frames != [] do
-            :ets.insert(state.table, {:latest, make_ref(), at, frames})
-
-            case :ets.lookup(state.table, :monitor_transport) do
-              [{:monitor_transport, pid}] ->
-                if :ets.insert_new(state.table, {:monitor_transport_wake, true}),
-                  do: send(pid, :monitor_ready)
-
-              _ ->
-                :ok
-            end
-          end
-
-          {:noreply, state}
-        else
-          {:noreply, state}
-        end
-
-      _ ->
-        {:noreply, state}
+      [{:monitor_batch, at, batch}] -> {:noreply, process_batch(state, at, batch)}
+      _ -> {:noreply, state}
     end
   end
 
   def handle_info(_, state), do: {:noreply, state}
+
+  defp process_batch(state, at, batch) do
+    if System.monotonic_time(:millisecond) - at <= 200 do
+      {frames, state} = Enum.map_reduce(batch, state, &encode_monitor_frame/2)
+      publish_latest(state.table, at, Enum.reject(frames, &is_nil/1))
+      state
+    else
+      state
+    end
+  end
+
+  defp encode_monitor_frame({_, raw, _, _}, state) do
+    case derive(raw, state) do
+      {:ok, encoded, trace} -> {encoded, append_trace(state, trace)}
+      :drop -> {nil, state}
+    end
+  end
+
+  defp publish_latest(_table, _at, []), do: :ok
+
+  defp publish_latest(table, at, frames) do
+    :ets.insert(table, {:latest, make_ref(), at, frames})
+
+    case :ets.lookup(table, :monitor_transport) do
+      [{:monitor_transport, pid}] ->
+        if :ets.insert_new(table, {:monitor_transport_wake, true}), do: send(pid, :monitor_ready)
+
+      _ ->
+        :ok
+    end
+  end
 
   defp derive(raw, state) do
     with {:ok, %{stream_number: 1, sample_count: 960, payload: payload} = frame} <-

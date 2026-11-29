@@ -138,9 +138,7 @@ defmodule MedFabric.Exam.PreviewGateway do
 
     s = if old, do: remove(s, old), else: s
 
-    if map_size(s.keys) < @cap and is_pid(owner) and Process.alive?(owner) and
-         spec.encoding == :s16le and spec.sample_rate == {48_000, 1} and
-         length(spec.channels) == 1 do
+    if map_size(s.keys) < @cap and eligible_source?(owner, spec) do
       token = make_ref()
       ref = Process.monitor(owner)
       expires = now() + 30_000
@@ -284,6 +282,11 @@ defmodule MedFabric.Exam.PreviewGateway do
     :ok
   end
 
+  defp eligible_source?(owner, spec) do
+    is_pid(owner) and Process.alive?(owner) and spec.encoding == :s16le and
+      spec.sample_rate == {48_000, 1} and length(spec.channels) == 1
+  end
+
   defp dispatch(s) do
     idle = Enum.find(s.workers, fn {_, w} -> is_nil(w.token) and not w.retired end)
     token = Enum.find(s.queue, &(not MapSet.member?(s.busy, &1)))
@@ -294,29 +297,29 @@ defmodule MedFabric.Exam.PreviewGateway do
       candidate = :ets.take(@latest, token)
       s = %{s | queue: List.delete(s.queue, token)}
 
-      case {:ets.lookup(@slots, token), candidate} do
-        {[row], [{^token, at, raw}]} ->
-          if now() - at <= 200 do
-            deadline = now() + 200
-            timer = Process.send_after(self(), {:feed_deadline, pid, token}, 200)
-            send(pid, {:feed, token, row, at, raw, deadline})
-
-            dispatch(%{
-              s
-              | busy: MapSet.put(s.busy, token),
-                workers: Map.put(s.workers, pid, %{w | token: token, timer: timer})
-            })
-          else
-            dispatch(s)
-          end
-
-        _ ->
-          dispatch(s)
-      end
+      dispatch_candidate(s, pid, w, token, :ets.lookup(@slots, token), candidate)
     else
       s
     end
   end
+
+  defp dispatch_candidate(s, pid, worker, token, [row], [{token, at, raw}]) do
+    if now() - at <= 200 do
+      deadline = now() + 200
+      timer = Process.send_after(self(), {:feed_deadline, pid, token}, 200)
+      send(pid, {:feed, token, row, at, raw, deadline})
+
+      dispatch(%{
+        s
+        | busy: MapSet.put(s.busy, token),
+          workers: Map.put(s.workers, pid, %{worker | token: token, timer: timer})
+      })
+    else
+      dispatch(s)
+    end
+  end
+
+  defp dispatch_candidate(s, _, _, _, _, _), do: dispatch(s)
 
   defp remove(s, token) do
     :ets.delete(@slots, token)
@@ -383,23 +386,25 @@ defmodule MedFabric.Exam.PreviewGateway do
       result =
         Postgres.transaction(
           Context.effects(context),
-          fn tx ->
-            s = AcquisitionSessions.snapshot!(tx, bind.id, :read)
-
-            unless s.state == "capturing" and s.generation == bind.generation and
-                     s.principal == bind.principal and
-                     s.lease_hash == AcquisitionSessions.hash(bind.lease),
-                   do: AcquisitionSessions.abort(tx, :preview_denied)
-
-            AcquisitionSessions.authorize_source!(tx, s, :read)
-            :ok
-          end,
+          fn tx -> verify_preview_authority!(tx, bind) end,
           timeout: max(1, deadline - now())
         )
 
       :ok = DeviceRootLock.preview_done(context.root_owner, token)
       if result == {:ok, :ok} and now() < deadline, do: :ok, else: {:error, :preview_denied}
     end
+  end
+
+  defp verify_preview_authority!(tx, bind) do
+    s = AcquisitionSessions.snapshot!(tx, bind.id, :read)
+
+    unless s.state == "capturing" and s.generation == bind.generation and
+             s.principal == bind.principal and
+             s.lease_hash == AcquisitionSessions.hash(bind.lease),
+           do: AcquisitionSessions.abort(tx, :preview_denied)
+
+    AcquisitionSessions.authorize_source!(tx, s, :read)
+    :ok
   end
 
   def capability(config, snapshot, actor, session) do
@@ -503,8 +508,10 @@ end
 
 defmodule MedFabric.Exam.PreviewSupervisor do
   @moduledoc false
+  alias MedFabric.Exam.PreviewGateway
+
   def start_link({context, config}) do
-    Supervisor.start_link(MedFabric.Exam.PreviewGateway.worker_children(context, config),
+    Supervisor.start_link(PreviewGateway.worker_children(context, config),
       strategy: :one_for_all
     )
   end

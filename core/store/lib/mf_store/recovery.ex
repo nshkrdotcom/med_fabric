@@ -2,12 +2,13 @@ defmodule MedFabric.Store.Recovery do
   @moduledoc "Checksummed current-revision recovery inventory. Missing later native facts never become an operator-approved absence."
   alias MedEx.{CanonicalJSON, Receipt}
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.Postgres
   @maximum_inventory 268_435_456
   @catalog_tables ~w(encounters acquisitions acquisition_sessions stream_attempts acquisition_facts acquisition_frozen_inputs device_commands measurement_events acquisition_manifests manual_evidence reviews observations outbox_deliveries delivery_attempts)
 
   def block(db, cut_point) when is_binary(cut_point) do
     if lsn?(cut_point) do
-      MedFabric.Store.Postgres.transaction(db, fn tx ->
+      Postgres.transaction(db, fn tx ->
         S.rows(tx, "SELECT singleton FROM deployment_identity WHERE singleton FOR UPDATE", [])
 
         S.rows(
@@ -25,7 +26,7 @@ defmodule MedFabric.Store.Recovery do
 
   @doc "Capture the complete quiesced authority catalog to preserve with a current DB/WAL backup; never a claim that an older backup is current."
   def inventory(db) do
-    MedFabric.Store.Postgres.transaction(db, fn tx ->
+    Postgres.transaction(db, fn tx ->
       [[uuid, revision, migration, state]] =
         S.rows(
           tx,
@@ -76,16 +77,8 @@ defmodule MedFabric.Store.Recovery do
 
   @doc "Read the explicit artifact identities needed by the host to obtain actual recovery proofs while admissions remain blocked."
   def artifact_catalog(db, mode \\ :blocked) do
-    MedFabric.Store.Postgres.transaction(db, fn tx ->
-      if mode == :blocked do
-        unless S.rows(
-                 tx,
-                 "SELECT recovery_state FROM deployment_identity WHERE singleton FOR SHARE",
-                 []
-               ) == [["blocked"]], do: S.abort(tx, :admissions_must_be_blocked)
-
-        require_quiesced!(tx)
-      end
+    Postgres.transaction(db, fn tx ->
+      require_catalog_mode!(tx, mode)
 
       bounded_catalog!(tx)
 
@@ -137,10 +130,22 @@ defmodule MedFabric.Store.Recovery do
     end)
   end
 
+  defp require_catalog_mode!(tx, :blocked) do
+    unless S.rows(
+             tx,
+             "SELECT recovery_state FROM deployment_identity WHERE singleton FOR SHARE",
+             []
+           ) == [["blocked"]], do: S.abort(tx, :admissions_must_be_blocked)
+
+    require_quiesced!(tx)
+  end
+
+  defp require_catalog_mode!(_, _), do: :ok
+
   @doc "Resume only the exact later authoritative catalog, with actual root-bound recovered journals and installed manifest bytes. No reconstruction from remote records."
   def reconcile(db, bytes, digest, proof) do
     with {:ok, inventory} <- inspect_inventory(bytes, digest), :ok <- root_proof(proof) do
-      MedFabric.Store.Postgres.transaction(db, fn tx ->
+      Postgres.transaction(db, fn tx ->
         reconcile_inventory(tx, inventory, digest, proof)
       end)
     end
@@ -238,21 +243,22 @@ defmodule MedFabric.Store.Recovery do
   end
 
   defp bounded_catalog!(tx) do
-    Enum.reduce(@catalog_tables, 0, fn table, total ->
-      [[count, bytes]] =
-        S.rows(
-          tx,
-          "SELECT count(*),COALESCE(sum(octet_length(row_to_json(t)::text)),0)::bigint FROM " <>
-            table <> " t",
-          []
-        )
+    _bytes =
+      Enum.reduce(@catalog_tables, 0, fn table, total ->
+        [[count, bytes]] =
+          S.rows(
+            tx,
+            "SELECT count(*),COALESCE(sum(octet_length(row_to_json(t)::text)),0)::bigint FROM " <>
+              table <> " t",
+            []
+          )
 
-      # SQL JSON includes all native values; charge additional canonical scalar
-      # wrappers and inventory envelopes before allocating the decoded catalog.
-      charge = total + bytes + count * 1024
-      unless charge <= @maximum_inventory, do: S.abort(tx, :inventory_capacity)
-      charge
-    end)
+        # SQL JSON includes all native values; charge additional canonical scalar
+        # wrappers and inventory envelopes before allocating the decoded catalog.
+        charge = total + bytes + count * 1024
+        unless charge <= @maximum_inventory, do: S.abort(tx, :inventory_capacity)
+        charge
+      end)
 
     :ok
   end
@@ -323,12 +329,16 @@ defmodule MedFabric.Store.Recovery do
     unless prefix.fence == fence and Receipt.exact_prefix?(receipt, prefix.receipt) and
              (state != "terminal" or (prefix.sealed and prefix.index_digest == digest)) and
              provenance[:scope] == :full_journal and provenance[:receipt] == prefix.receipt and
-             provenance[:root_owner] == proof.root_owner and
-             provenance[:root_token] == proof.root_token and provenance[:root] == proof.root,
+             same_root?(provenance, proof),
            do: S.abort(tx, :artifact_inventory_conflict)
   end
 
   defp verify_prefix!(tx, _, _), do: S.abort(tx, :artifact_inventory_conflict)
+
+  defp same_root?(provenance, proof) do
+    provenance[:root_owner] == proof.root_owner and
+      provenance[:root_token] == proof.root_token and provenance[:root] == proof.root
+  end
 
   defp lsn?(value),
     do: is_binary(value) and Regex.match?(~r/\A[0-9A-F]{1,8}\/[0-9A-F]{1,8}\z/, value)

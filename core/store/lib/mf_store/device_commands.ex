@@ -3,9 +3,10 @@ defmodule MedFabric.Store.DeviceCommands do
   alias MedEx.ControlInterlock
   alias MedFabric.Domain.Review
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.Postgres
 
   def request(db, enc, id, actor, gain) when gain in ["unity", "half"] do
-    MedFabric.Store.Postgres.transaction(
+    Postgres.transaction(
       db,
       fn tx ->
         S.writable!(tx)
@@ -53,24 +54,7 @@ defmodule MedFabric.Store.DeviceCommands do
 
         case ControlInterlock.request(state, command(request, fingerprint), watermarks) do
           {:ok, _, _} ->
-            unless S.rows(tx, "SELECT count(*) FROM device_commands WHERE acquisition_id=$1", [id]) <
-                     [[4096]],
-                   do: S.abort(tx, :command_capacity)
-
-            S.charge!(
-              tx,
-              id,
-              %{"request" => request, "result" => nil, "state" => "requested"},
-              :command
-            )
-
-            S.rows(
-              tx,
-              "INSERT INTO device_commands(id,acquisition_id,fingerprint,request,state,expires_at) VALUES($1,$2,$3,$4,'requested',clock_timestamp()+interval '30 seconds')",
-              [request["id"], id, fingerprint, request]
-            )
-
-            S.fact(tx, id, "command_requested", Map.put(request, "fingerprint", fingerprint))
+            insert_command!(tx, id, request, fingerprint)
 
           _ ->
             S.abort(tx, :invalid_command)
@@ -81,6 +65,27 @@ defmodule MedFabric.Store.DeviceCommands do
   end
 
   def request(_, _, _, _, _), do: {:error, :invalid_command}
+
+  defp insert_command!(tx, id, request, fingerprint) do
+    unless S.rows(tx, "SELECT count(*) FROM device_commands WHERE acquisition_id=$1", [id]) <
+             [[4096]],
+           do: S.abort(tx, :command_capacity)
+
+    S.charge!(
+      tx,
+      id,
+      %{"request" => request, "result" => nil, "state" => "requested"},
+      :command
+    )
+
+    S.rows(
+      tx,
+      "INSERT INTO device_commands(id,acquisition_id,fingerprint,request,state,expires_at) VALUES($1,$2,$3,$4,'requested',clock_timestamp()+interval '30 seconds')",
+      [request["id"], id, fingerprint, request]
+    )
+
+    S.fact(tx, id, "command_requested", Map.put(request, "fingerprint", fingerprint))
+  end
 
   def poll(db, bind, nonce) do
     S.scoped(db, bind, fn tx, s ->

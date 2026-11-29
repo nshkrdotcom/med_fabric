@@ -48,20 +48,7 @@ defmodule MedFabric.Preview.Feed do
     wall = System.system_time(:millisecond)
 
     for {^source, key, ticket} <- :ets.lookup(@sources, source) do
-      case :ets.lookup(@table, {:peer, key}) do
-        [{{:peer, ^key}, ^ticket, pid, grant}] ->
-          if Capability.source(grant) == source and Capability.current?(grant, now, wall) and
-               to_string(frame.source_epoch) == grant.claims["source_epoch"] and
-               feed_credit?(key, ticket) do
-            :ets.insert(@table, {{:frame, key, ticket}, now, source, grant.claims, frame})
-
-            if :ets.insert_new(@table, {{:wake, key, ticket}, true}),
-              do: send(pid, {:preview_ready, ticket})
-          end
-
-        _ ->
-          :ok
-      end
+      offer_peer(key, ticket, source, frame, now, wall)
     end
 
     :ok
@@ -70,6 +57,27 @@ defmodule MedFabric.Preview.Feed do
   end
 
   def offer(_, _), do: :ok
+
+  defp offer_peer(key, ticket, source, frame, now, wall) do
+    case :ets.lookup(@table, {:peer, key}) do
+      [{{:peer, ^key}, ^ticket, pid, grant}] ->
+        if Capability.source(grant) == source and Capability.current?(grant, now, wall) and
+             to_string(frame.source_epoch) == grant.claims["source_epoch"] and
+             feed_credit?(key, ticket) do
+          publish_frame(key, ticket, source, frame, now, pid, grant.claims)
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp publish_frame(key, ticket, source, frame, now, pid, claims) do
+    :ets.insert(@table, {{:frame, key, ticket}, now, source, claims, frame})
+
+    if :ets.insert_new(@table, {{:wake, key, ticket}, true}),
+      do: send(pid, {:preview_ready, ticket})
+  end
 
   def take(key, ticket) do
     # Clear before atomic take: a racing offer is included or leaves another wake.
@@ -159,45 +167,12 @@ defmodule MedFabric.Preview.Feed do
   def handle_call({:reserve, grant, create?}, _, state) do
     key = Capability.key(grant)
     source = Capability.source(grant)
-    existing = state.entries[key]
     count = Enum.count(state.entries, fn {_, entry} -> entry.source == source end)
 
-    cond do
-      not current?(grant) ->
-        {:reply, {:error, :expired}, state}
-
-      existing && existing.retiring ->
-        {:reply, {:error, :retiring}, state}
-
-      existing && existing.source != source && count >= state.config[:max_source_peers] ->
-        {:reply, {:error, :capacity}, state}
-
-      existing && is_pid(existing.pid) ->
-        {:reply, {:ok, existing.pid}, state}
-
-      existing ->
-        {:reply, {:error, :busy}, state}
-
-      not create? ->
-        {:reply, :absent, state}
-
-      map_size(state.entries) >= state.config[:max_peers] or
-          count >= state.config[:max_source_peers] ->
-        {:reply, {:error, :capacity}, state}
-
-      true ->
-        ticket = make_ref()
-
-        entry = %{
-          ticket: ticket,
-          pid: nil,
-          at: System.monotonic_time(:millisecond),
-          source: source,
-          media: :none,
-          retiring: false
-        }
-
-        {:reply, {:reserved, ticket}, %{state | entries: Map.put(state.entries, key, entry)}}
+    if current?(grant) do
+      reserve_entry(state, key, state.entries[key], source, count, create?)
+    else
+      {:reply, {:error, :expired}, state}
     end
   end
 
@@ -221,30 +196,7 @@ defmodule MedFabric.Preview.Feed do
   def handle_call({:update, key, ticket, pid, grant}, _, state) do
     case state.entries[key] do
       %{ticket: ^ticket} = entry ->
-        source = Capability.source(grant)
-
-        source_count =
-          Enum.count(state.entries, fn {other, item} -> other != key and item.source == source end)
-
-        if not entry.retiring and current?(grant) and Capability.key(grant) == key and
-             (entry.pid == nil or entry.pid == pid) and
-             source_count < state.config[:max_source_peers] do
-          :ets.delete_object(@sources, {entry.source, key, ticket})
-
-          case :ets.lookup(@table, {:peer, key}) do
-            [{_, ^ticket, ^pid, old}] when old.claims == grant.claims -> :ok
-            _ -> clear(key, ticket)
-          end
-
-          :ets.insert(@table, {{:peer, key}, ticket, pid, grant})
-          :ets.insert_new(@table, {{:rate, key, ticket}, :atomics.new(1, signed: false)})
-          :ets.insert(@sources, {source, key, ticket})
-
-          {:reply, :ok,
-           %{state | entries: Map.put(state.entries, key, %{entry | source: source})}}
-        else
-          {:reply, {:error, :source_or_grant_conflict}, state}
-        end
+        update_entry(state, key, entry, pid, grant)
 
       _ ->
         {:reply, {:error, :reservation_lost}, state}
@@ -314,6 +266,84 @@ defmodule MedFabric.Preview.Feed do
     {:noreply, next}
   end
 
+  defp reserve_entry(state, key, nil, source, count, create?) do
+    cond do
+      not create? ->
+        {:reply, :absent, state}
+
+      map_size(state.entries) >= state.config[:max_peers] or
+          count >= state.config[:max_source_peers] ->
+        {:reply, {:error, :capacity}, state}
+
+      true ->
+        reserve_new_entry(state, key, source)
+    end
+  end
+
+  defp reserve_entry(state, _key, %{retiring: true}, _source, _count, _create?),
+    do: {:reply, {:error, :retiring}, state}
+
+  defp reserve_entry(state, _key, entry, source, count, _create?) do
+    cond do
+      entry.source != source and count >= state.config[:max_source_peers] ->
+        {:reply, {:error, :capacity}, state}
+
+      is_pid(entry.pid) ->
+        {:reply, {:ok, entry.pid}, state}
+
+      true ->
+        {:reply, {:error, :busy}, state}
+    end
+  end
+
+  defp reserve_new_entry(state, key, source) do
+    ticket = make_ref()
+
+    entry = %{
+      ticket: ticket,
+      pid: nil,
+      at: System.monotonic_time(:millisecond),
+      source: source,
+      media: :none,
+      retiring: false
+    }
+
+    {:reply, {:reserved, ticket}, %{state | entries: Map.put(state.entries, key, entry)}}
+  end
+
+  defp update_entry(state, key, entry, pid, grant) do
+    source = Capability.source(grant)
+
+    source_count =
+      Enum.count(state.entries, fn {other, item} -> other != key and item.source == source end)
+
+    if valid_update?(entry, pid, key, grant) and source_count < state.config[:max_source_peers] do
+      replace_source(entry, key, pid, grant, source)
+      {:reply, :ok, %{state | entries: Map.put(state.entries, key, %{entry | source: source})}}
+    else
+      {:reply, {:error, :source_or_grant_conflict}, state}
+    end
+  end
+
+  defp valid_update?(entry, pid, key, grant) do
+    not entry.retiring and current?(grant) and Capability.key(grant) == key and
+      (is_nil(entry.pid) or entry.pid == pid)
+  end
+
+  defp replace_source(entry, key, pid, grant, source) do
+    ticket = entry.ticket
+    :ets.delete_object(@sources, {entry.source, key, ticket})
+
+    case :ets.lookup(@table, {:peer, key}) do
+      [{_, ^ticket, ^pid, old}] when old.claims == grant.claims -> :ok
+      _ -> clear(key, ticket)
+    end
+
+    :ets.insert(@table, {{:peer, key}, ticket, pid, grant})
+    :ets.insert_new(@table, {{:rate, key, ticket}, :atomics.new(1, signed: false)})
+    :ets.insert(@sources, {source, key, ticket})
+  end
+
   defp remove(state, key, ticket) do
     case state.entries[key] do
       %{ticket: ^ticket, media: :active} = entry ->
@@ -341,11 +371,7 @@ defmodule MedFabric.Preview.Feed do
           _ -> :ok
         end
 
-        refs =
-          Map.reject(state.refs, fn {ref, pair} ->
-            if pair == {key, ticket}, do: Process.demonitor(ref, [:flush])
-            pair == {key, ticket}
-          end)
+        refs = Map.reject(state.refs, &release_ref(&1, {key, ticket}))
 
         %{state | entries: Map.delete(state.entries, key), refs: refs}
 
@@ -353,6 +379,13 @@ defmodule MedFabric.Preview.Feed do
         state
     end
   end
+
+  defp release_ref({ref, pair}, pair) do
+    Process.demonitor(ref, [:flush])
+    true
+  end
+
+  defp release_ref(_, _), do: false
 
   defp current?(grant),
     do:

@@ -1,6 +1,7 @@
 defmodule MedFabric.Store.DeviceSessions do
   @moduledoc "Explicit database operations for enrolled device credentials and encounter grants."
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.Postgres
 
   def enroll(db, id, token) when is_binary(token) and byte_size(token) in 32..4096 do
     S.rows(
@@ -29,7 +30,7 @@ defmodule MedFabric.Store.DeviceSessions do
       when profile in ["paired_exam", "plx_spot_check"] and is_binary(site) and
              byte_size(site) in 1..100 do
     with {:ok, ids} <- S.control_ids(db, enc) do
-      MedFabric.Store.Postgres.transaction(
+      Postgres.transaction(
         db,
         fn tx ->
           S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
@@ -64,7 +65,7 @@ defmodule MedFabric.Store.DeviceSessions do
 
   def revoke(db, enc, device, profile, actor) do
     with {:ok, ids} <- S.control_ids(db, enc) do
-      MedFabric.Store.Postgres.transaction(
+      Postgres.transaction(
         db,
         fn tx ->
           S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)

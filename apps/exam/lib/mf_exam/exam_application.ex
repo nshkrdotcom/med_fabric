@@ -8,7 +8,8 @@ defmodule MedFabric.Exam.Application do
     AcquisitionManifest,
     ClockObservations,
     DeliveryWorker,
-    LogPrivacy
+    LogPrivacy,
+    PreviewGateway
   }
 
   alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres}
@@ -98,7 +99,7 @@ defmodule MedFabric.Exam.Application do
 
   def background(context \\ Exam.context(), sidecar \\ Application.get_env(:mf_exam, :sidecar)) do
     preview =
-      if is_nil(sidecar), do: [], else: MedFabric.Exam.PreviewGateway.children(context, sidecar)
+      if is_nil(sidecar), do: [], else: PreviewGateway.children(context, sidecar)
 
     Supervisor.start_link(
       [

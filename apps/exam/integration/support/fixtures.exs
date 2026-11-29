@@ -1,6 +1,7 @@
 defmodule MedFabric.Exam.IntegrationFixtures do
   import ExUnit.Callbacks
   alias MedEx.Wire.FrameV1
+  alias MedFabric.Exam.AcquisitionManifest
   alias MedFabric.Exam.ClockObservations
   alias MedFabric.Store.AcquisitionSessions
   alias MedFabric.Store.DeviceSessions
@@ -188,9 +189,9 @@ defmodule MedFabric.Exam.IntegrationFixtures do
 
   def finalize(context, bind, final \\ %{}) do
     {:ok, %{phase: "settlement_pending"}} =
-      MedFabric.Exam.AcquisitionManifest.finish(context, bind, final)
+      AcquisitionManifest.finish(context, bind, final)
 
-    {:ok, digest} = MedFabric.Exam.AcquisitionManifest.run(context, bind.id)
+    {:ok, digest} = AcquisitionManifest.run(context, bind.id)
     digest
   end
 end

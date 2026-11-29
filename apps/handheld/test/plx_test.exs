@@ -1,8 +1,8 @@
 defmodule MedFabric.Handheld.PLXAdapterTest do
   use ExUnit.Case, async: true
-  alias MedFabric.Handheld.Wire, as: Control
   alias MedFabric.Handheld.PLXAdapter, as: PLX
   alias MedFabric.Handheld.PLXPeripheral
+  alias MedFabric.Handheld.Wire, as: Control
 
   test "zero is finite, absent optional values and NaN stay distinct" do
     bytes = <<0, 0, 0, 0xFF, 0x07>>

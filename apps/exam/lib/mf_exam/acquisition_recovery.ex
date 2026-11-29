@@ -21,52 +21,51 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     Enum.reduce_while(catalog.acquisitions, :ok, fn acquisition, :ok ->
       result =
         Enum.reduce_while(Enum.sort(acquisition.descriptors), :ok, fn {name, descriptor}, :ok ->
-          entries =
-            Enum.filter(
-              catalog.attempts,
-              &(&1.acquisition == acquisition.id and &1.stream == name)
-            )
-
-          with :ok <- AcquisitionIngress.acquire_gate(context, acquisition.id, name),
-               {:ok, spec} <- Serialization.stream_spec(descriptor) do
-            result =
-              if acquisition.state in ["capturing", "settlement_pending"] do
-                with {:ok, attempts} <-
-                       AcquisitionSessions.settlement(
-                         Context.effects(context),
-                         acquisition.id,
-                         fn tx, _ -> AcquisitionSessions.attempts(tx, acquisition.id, name) end
-                       ),
-                     {:ok, _} <-
-                       AcquisitionIngress.recover_previous(
-                         context,
-                         acquisition.id,
-                         name,
-                         spec,
-                         attempts
-                       ),
-                     do: :ok
-              else
-                case prefixes(context, entries) do
-                  {:ok, _} -> :ok
-                  error -> error
-                end
-              end
-
-            if result == :ok do
-              DeviceRootLock.release(context.root_owner, {acquisition.id, name})
-              {:cont, :ok}
-            else
-              DeviceRootLock.poison(context.root_owner, {acquisition.id, name})
-              {:halt, result}
-            end
-          else
-            error -> {:halt, error}
-          end
+          reconcile_startup_stream(context, acquisition, name, descriptor, catalog.attempts)
         end)
 
       if result == :ok, do: {:cont, :ok}, else: {:halt, result}
     end)
+  end
+
+  defp reconcile_startup_stream(context, acquisition, name, descriptor, attempts) do
+    id = acquisition.id
+    entries = Enum.filter(attempts, &(&1.acquisition == id and &1.stream == name))
+
+    with :ok <- AcquisitionIngress.acquire_gate(context, id, name),
+         {:ok, spec} <- Serialization.stream_spec(descriptor) do
+      result = startup_stream_prefix(context, acquisition, name, spec, entries)
+      finish_startup_gate(context.root_owner, {id, name}, result)
+    else
+      error -> {:halt, error}
+    end
+  end
+
+  defp startup_stream_prefix(context, %{id: id, state: state}, name, spec, _entries)
+       when state in ["capturing", "settlement_pending"] do
+    with {:ok, attempts} <-
+           AcquisitionSessions.settlement(Context.effects(context), id, fn tx, _ ->
+             AcquisitionSessions.attempts(tx, id, name)
+           end),
+         {:ok, _} <- AcquisitionIngress.recover_previous(context, id, name, spec, attempts),
+         do: :ok
+  end
+
+  defp startup_stream_prefix(context, _acquisition, _name, _spec, entries) do
+    case prefixes(context, entries) do
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+
+  defp finish_startup_gate(owner, key, :ok) do
+    DeviceRootLock.release(owner, key)
+    {:cont, :ok}
+  end
+
+  defp finish_startup_gate(owner, key, result) do
+    DeviceRootLock.poison(owner, key)
+    {:halt, result}
   end
 
   @doc "Capture a quiesced authority inventory only after every artifact agrees with its current durable SQL projection."
@@ -198,16 +197,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
         namespace_stream(path, file, acquisition, catalog)
 
       Regex.match?(~r/\A[0-9a-f]{64}\.manifest\.mej1\z/, file) ->
-        digest = binary_part(file, 0, 64)
-        promoted = Enum.find(catalog.manifests, &(&1.acquisition == acquisition.id))
-        frozen = Enum.find(catalog.frozen, &(&1.acquisition == acquisition.id))
-
-        cond do
-          promoted && promoted.digest == digest -> {:cont, :ok}
-          promoted -> {:halt, {:error, :unaccounted_manifest}}
-          frozen -> validate_candidate(context, path, file, acquisition, frozen)
-          true -> {:halt, {:error, :unaccounted_manifest}}
-        end
+        namespace_manifest(context, path, file, acquisition, catalog)
 
       Regex.match?(~r/\A[0-9a-f]{64}\.manifest\.mej1\.tmp-[A-Za-z0-9_-]{1,96}\z/, file) and
           Enum.any?(catalog.frozen, &(&1.acquisition == acquisition.id)) ->
@@ -218,6 +208,19 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
       true ->
         {:halt, {:error, :unaccounted_acquisition_artifacts}}
+    end
+  end
+
+  defp namespace_manifest(context, path, file, acquisition, catalog) do
+    digest = binary_part(file, 0, 64)
+    promoted = Enum.find(catalog.manifests, &(&1.acquisition == acquisition.id))
+    frozen = Enum.find(catalog.frozen, &(&1.acquisition == acquisition.id))
+
+    cond do
+      promoted && promoted.digest == digest -> {:cont, :ok}
+      promoted -> {:halt, {:error, :unaccounted_manifest}}
+      frozen -> validate_candidate(context, path, file, acquisition, frozen)
+      true -> {:halt, {:error, :unaccounted_manifest}}
     end
   end
 
@@ -282,11 +285,16 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
       found = Enum.sort_by(proof.prefixes, & &1.fence)
 
       if length(expected) == length(found) and
-           Enum.all?(Enum.zip(expected, found), fn {a, p} ->
-             a.fence == p.fence and Receipt.exact_prefix?(a.receipt, p.receipt) and
-               (a.state != "terminal" or (p.sealed and a.index_digest == p.index_digest))
-           end), do: :ok, else: {:error, :artifact_catalog_changed}
+           Enum.all?(Enum.zip(expected, found), &same_projected_prefix?/1),
+         do: :ok,
+         else: {:error, :artifact_catalog_changed}
     end
+  end
+
+  defp same_projected_prefix?({attempt, prefix}) do
+    attempt.fence == prefix.fence and Receipt.exact_prefix?(attempt.receipt, prefix.receipt) and
+      (attempt.state != "terminal" or
+         (prefix.sealed and attempt.index_digest == prefix.index_digest))
   end
 
   defp catalog_proof(context, catalog, root, token, fun) do
@@ -333,21 +341,29 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
         :ok
 
       {:ok, %{type: :directory}} ->
-        with :ok <- DeviceRootLock.trusted_path(dir),
-             {:ok, files} <- File.ls(dir),
-             true <- length(files) <= 120_000 do
-          Enum.reduce_while(files, :ok, fn name, :ok ->
-            case File.lstat(Path.join(dir, name)) do
-              {:ok, %{type: :regular, size: size}} when size <= 67_108_864 -> {:cont, :ok}
-              _ -> {:halt, {:error, :untrusted_preparation}}
-            end
-          end)
-        else
-          _ -> {:error, :untrusted_preparation}
-        end
+        validate_unpublished_directory(dir)
 
       _ ->
         {:error, :untrusted_preparation}
+    end
+  end
+
+  defp validate_unpublished_directory(dir) do
+    with :ok <- DeviceRootLock.trusted_path(dir),
+         {:ok, files} <- File.ls(dir),
+         true <- length(files) <= 120_000 do
+      Enum.reduce_while(files, :ok, fn name, :ok ->
+        validate_unpublished_file(Path.join(dir, name))
+      end)
+    else
+      _ -> {:error, :untrusted_preparation}
+    end
+  end
+
+  defp validate_unpublished_file(path) do
+    case File.lstat(path) do
+      {:ok, %{type: :regular, size: size}} when size <= 67_108_864 -> {:cont, :ok}
+      _ -> {:halt, {:error, :untrusted_preparation}}
     end
   end
 
@@ -371,8 +387,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
                  root_owner: context.root_owner,
                  timeout: 30_000
                ),
-             :ok <- unpublished_preparation(dir),
-             do: :ok
+             do: unpublished_preparation(dir)
 
       if result == :ok, do: {:cont, {:ok, found}}, else: {:halt, result}
     else

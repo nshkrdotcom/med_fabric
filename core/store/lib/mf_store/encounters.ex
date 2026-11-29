@@ -1,12 +1,13 @@
 defmodule MedFabric.Store.Encounters do
   @moduledoc "Membership, browser session and independently optional export configuration."
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.Postgres
 
   def open(
         db,
         %{"exam" => id, "patient_actor" => patient, "clinician_actor" => clinician} = entry
       ) do
-    MedFabric.Store.Postgres.transaction(db, fn tx ->
+    Postgres.transaction(db, fn tx ->
       case S.rows(
              tx,
              "INSERT INTO encounters(id,patient_actor,clinician_actor) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET id=EXCLUDED.id WHERE encounters.patient_actor=$2 AND encounters.clinician_actor=$3 AND encounters.closed_at IS NULL RETURNING id",
@@ -75,7 +76,7 @@ defmodule MedFabric.Store.Encounters do
 
   def close(db, enc, actor) do
     with {:ok, ids} <- S.control_ids(db, enc) do
-      MedFabric.Store.Postgres.transaction(
+      Postgres.transaction(
         db,
         fn tx ->
           S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
