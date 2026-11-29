@@ -388,7 +388,7 @@ fi
 # Resumed diagnostics get fresh worktrees too. Restore their dependencies
 # rather than relying on caches from a previous checkout.
 run_at 1800 "$sdk" mix setup
-if ((start <= 3)); then run_at 1800 "$fabric" mix setup; fi
+run_at 1800 "$fabric" mix setup
 if ((start >= 2)); then phase_end; fi
 if ((start <= 1)); then
   for environment in dev test prod; do
