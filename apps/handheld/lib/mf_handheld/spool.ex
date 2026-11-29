@@ -954,7 +954,7 @@ defmodule MedFabric.Handheld.Spool do
        )
        when map_size(proof) == 4 do
     with {:ok, host_previous} <- Receipt.parse(previous),
-         :ok <- if(is_nil(local), do: :ok, else: Receipt.observe(local, host_previous)) do
+         :ok <- prior_compatible(local, host_previous) do
       Receipt.handoff(host_previous, receipt, %{
         previous: previous,
         successor: successor,
@@ -967,6 +967,24 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp verify_handoff(_, _, _), do: {:error, :unverified_handoff}
+
+  defp prior_compatible(nil, _), do: :ok
+
+  defp prior_compatible(local, host_previous) do
+    if local.fence == host_previous.fence and local.journal_id == host_previous.journal_id do
+      Receipt.observe(local, host_previous)
+    else
+      if local.stream_id == host_previous.stream_id and
+           local.descriptor_ref == host_previous.descriptor_ref and
+           local.source_epoch == host_previous.source_epoch and
+           host_previous.durable_sequence >= local.durable_sequence and
+           host_previous.durable_sample >= local.durable_sample do
+        :ok
+      else
+        {:error, :unverified_handoff}
+      end
+    end
+  end
 
   defp covered(stream, receipt) do
     initial = %{stream.cursor | next_sequence: 0, next_sample: 0}
