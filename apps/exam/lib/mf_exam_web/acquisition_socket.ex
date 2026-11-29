@@ -235,7 +235,12 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         else: reply("durable", fields, next)
     else
       {:error, reason}
-      when reason in [:ingress_outcome_unknown, :readmission_required, :effect_in_flight] ->
+      when reason in [
+             :control_busy,
+             :ingress_outcome_unknown,
+             :readmission_required,
+             :effect_in_flight
+           ] ->
         recover_connection(s)
 
       _ ->
