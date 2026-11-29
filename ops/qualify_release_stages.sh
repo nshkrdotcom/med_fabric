@@ -188,6 +188,7 @@ PY
         export "MF_CORE_DATABASE_URL_$suffix" "MF_CORE_DEPLOYMENT_UUID_$suffix"
       done
       export MF_CORE_FHIR_URL="$FHIR_BASE_URL" MF_QUALIFICATION_CORE_REFS="$run/core-refs.json"
+      run_at 300 "$fabric/core/interop" env MIX_ENV=test mix deps.get --check-locked
       run_at 120 "$fabric/core/interop" env MIX_ENV=test mix run --no-start -e '
         Code.require_file("../../ops/lab_fhir.exs")
         {:ok, _} = Application.ensure_all_started(:req)
