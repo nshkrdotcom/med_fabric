@@ -6,8 +6,7 @@ root = Path.join(cfg["spool_root"], cfg["acquisition"])
 
 if cfg["local_monitor_fault"] == "startup" do
   # Commands are no longer optional media state. Disabled preview is the no-process lane.
-  cfg = Map.put(cfg, "preview", false)
-  File.write!(opts[:config], JSON.encode!(cfg))
+  false = cfg["preview"]
 end
 
 session = Task.async(fn -> MedFabric.Handheld.CLI.main(args) end)

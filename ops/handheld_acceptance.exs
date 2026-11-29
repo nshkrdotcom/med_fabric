@@ -1726,7 +1726,8 @@ defmodule MedFabric.HandheldAcceptance do
       {next, _} =
         paired_case!(current, "local-monitor-" <> fault, %{
           "seconds" => if(fault == "stop", do: 30, else: 6),
-          "local_monitor_fault" => fault
+          "local_monitor_fault" => fault,
+          "preview" => fault != "startup"
         })
 
       next
