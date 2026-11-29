@@ -1136,26 +1136,11 @@ defmodule MedFabric.HandheldAcceptance do
     if cfg["local_monitor_fault"] == "stop", do: stop_monitor_fault!(lab, cfg, child)
     if name == "spool-capacity", do: exhaust_source_quota!(lab, cfg, child)
 
-    {lab, concurrent} =
-      if name == "baseline" do
-        {lab, concurrent} = command_and_stall!(lab, cfg, child)
-        outage!(lab, fn -> Process.sleep(10_000) end)
-        {lab, concurrent}
-      else
-        {lab, nil}
-      end
-
+    {lab, concurrent} = paired_baseline!(lab, name, cfg, child)
     {lab, staged} = apply_paired_fault!(lab, armed, fault, cfg, child)
 
     ProcessLab.await_success!(child, 180_000)
-
-    if concurrent do
-      {other_cfg, other_child} = concurrent
-      ProcessLab.await_success!(other_child, 180_000)
-      {root, digest, manifest} = manifest!(lab, other_cfg)
-      result = Oracle.verify!(lab.dir, other_cfg, root, manifest)
-      scenario("concurrent-encounter", Map.put(result, :manifest_digest, digest))
-    end
+    verify_concurrent_encounter!(lab, concurrent)
 
     cfg = record_stop_cutoffs!(lab, cfg)
     {root, digest, manifest} = manifest!(lab, cfg)
@@ -1229,6 +1214,23 @@ defmodule MedFabric.HandheldAcceptance do
     {lab, result}
   end
 
+  defp paired_baseline!(lab, "baseline", cfg, child) do
+    {lab, concurrent} = command_and_stall!(lab, cfg, child)
+    outage!(lab, fn -> Process.sleep(10_000) end)
+    {lab, concurrent}
+  end
+
+  defp paired_baseline!(lab, _name, _cfg, _child), do: {lab, nil}
+
+  defp verify_concurrent_encounter!(_lab, nil), do: :ok
+
+  defp verify_concurrent_encounter!(lab, {cfg, child}) do
+    ProcessLab.await_success!(child, 180_000)
+    {root, digest, manifest} = manifest!(lab, cfg)
+    result = Oracle.verify!(lab.dir, cfg, root, manifest)
+    scenario("concurrent-encounter", Map.put(result, :manifest_digest, digest))
+  end
+
   defp exhaust_source_quota!(lab, cfg, child) do
     id = cfg["acquisition"]
 
@@ -1248,16 +1250,7 @@ defmodule MedFabric.HandheldAcceptance do
 
     outage!(lab, fn ->
       ProcessLab.wait!(
-        fn ->
-          case File.read(source) do
-            {:ok, bytes} ->
-              state = JSON.decode!(bytes)
-              state["done"] == true and state["interruption"] == "spool_full"
-
-            _ ->
-              false
-          end
-        end,
+        fn -> source_quota_exhausted?(source) end,
         18_000,
         child,
         "actual bounded audio quota exhaustion"
@@ -1269,6 +1262,17 @@ defmodule MedFabric.HandheldAcceptance do
       audio_quota_bytes: cfg["spool_limits"]["audio"],
       failure_mechanism: "real_network_outage_with_declared_per_stream_quota"
     })
+  end
+
+  defp source_quota_exhausted?(source) do
+    case File.read(source) do
+      {:ok, bytes} ->
+        state = JSON.decode!(bytes)
+        state["done"] == true and state["interruption"] == "spool_full"
+
+      _ ->
+        false
+    end
   end
 
   defp stop_monitor_fault!(lab, cfg, child) do

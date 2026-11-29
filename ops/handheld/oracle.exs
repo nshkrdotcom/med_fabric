@@ -180,33 +180,7 @@ defmodule MedFabric.Acceptance.Oracle do
       File.stream!(Path.join(root, "monitor-truth.jsonl"))
       |> Enum.reduce(
         {0, 0, 0, 0, :crypto.hash_init(:sha256), :crypto.hash_init(:sha256)},
-        fn line, {edge, checked, before, after_change, raw, expected} ->
-          record = JSON.decode!(line)
-          first = record["first"]
-          count = record["count"]
-          last = first + count
-
-          check!(
-            first >= edge and count > 0 and last <= cfg["seconds"] * 48_000,
-            "Monitor trace overlaps, duplicates or exceeds the source"
-          )
-
-          check!(
-            last <= changed or first >= changed,
-            "Monitor trace crosses a committed gain boundary"
-          )
-
-          divisor = if first >= changed, do: 2, else: 1
-          pcm = samples(first, last, 1, 2, cfg["seed"], 1, [], divisor)
-          expected_digest = sha(pcm)
-          check!(record["sha256"] == expected_digest, "Monitor sample digest differs")
-          before = before + if(divisor == 1, do: count, else: 0)
-          after_change = after_change + if(divisor == 2, do: count, else: 0)
-
-          {last, checked + count, before, after_change,
-           :crypto.hash_update(raw, Base.decode16!(record["sha256"], case: :mixed)),
-           :crypto.hash_update(expected, Base.decode16!(expected_digest, case: :mixed))}
-        end
+        &monitor_record!(&1, &2, cfg, changed)
       )
 
     check!(
@@ -221,6 +195,34 @@ defmodule MedFabric.Acceptance.Oracle do
       monitor_trace_digest: Base.encode16(:crypto.hash_final(raw), case: :lower),
       monitor_oracle_trace_digest: Base.encode16(:crypto.hash_final(expected), case: :lower)
     }
+  end
+
+  defp monitor_record!(line, {edge, checked, before, after_change, raw, expected}, cfg, changed) do
+    record = JSON.decode!(line)
+    first = record["first"]
+    count = record["count"]
+    last = first + count
+
+    check!(
+      first >= edge and count > 0 and last <= cfg["seconds"] * 48_000,
+      "Monitor trace overlaps, duplicates or exceeds the source"
+    )
+
+    check!(
+      last <= changed or first >= changed,
+      "Monitor trace crosses a committed gain boundary"
+    )
+
+    divisor = if first >= changed, do: 2, else: 1
+    pcm = samples(first, last, 1, 2, cfg["seed"], 1, [], divisor)
+    expected_digest = sha(pcm)
+    check!(record["sha256"] == expected_digest, "Monitor sample digest differs")
+    before = before + if(divisor == 1, do: count, else: 0)
+    after_change = after_change + if(divisor == 2, do: count, else: 0)
+
+    {last, checked + count, before, after_change,
+     :crypto.hash_update(raw, Base.decode16!(record["sha256"], case: :mixed)),
+     :crypto.hash_update(expected, Base.decode16!(expected_digest, case: :mixed))}
   end
 
   # Exact rational interval evaluation, not the production clock estimator.
@@ -355,31 +357,30 @@ defmodule MedFabric.Acceptance.Oracle do
     check!(size in 45..262_440, "Invalid independent batch size")
     bytes = File.read!(path)
     body_size = byte_size(bytes) - 32
-    <<body::binary-size(body_size), digest::binary-size(32)>> = bytes
+    <<body::binary-size(^body_size), digest::binary-size(32)>> = bytes
     check!(:crypto.hash(:sha256, body) == digest, "Corrupt independent spool batch")
 
-    case body do
-      <<"MBQ1", count::unsigned-big-32, rest::binary>> when count in 1..64 ->
-        entries = independent_entries!(rest, count, descriptor, [], 0)
-
-        Enum.reduce(entries, nil, fn entry, previous ->
-          if previous do
-            check!(
-              previous.kind == :frame and entry.kind == :frame and previous.config == entry.config and
-                previous.ending == entry.first,
-              "Invalid independent batch continuity/configuration"
-            )
-          end
-
-          entry
-        end)
-
-        entries
-
-      _ ->
-        raise "Invalid independent batch framing"
-    end
+    entries = decode_batch_body!(body, descriptor)
+    assert_batch_continuity!(entries)
+    entries
   end
+
+  defp decode_batch_body!(<<"MBQ1", count::unsigned-big-32, rest::binary>>, descriptor)
+       when count in 1..64, do: independent_entries!(rest, count, descriptor, [], 0)
+
+  defp decode_batch_body!(_, _), do: raise("Invalid independent batch framing")
+
+  defp assert_batch_continuity!([previous, entry | tail]) do
+    check!(
+      previous.kind == :frame and entry.kind == :frame and previous.config == entry.config and
+        previous.ending == entry.first,
+      "Invalid independent batch continuity/configuration"
+    )
+
+    assert_batch_continuity!([entry | tail])
+  end
+
+  defp assert_batch_continuity!(_), do: :ok
 
   defp independent_entries!(<<>>, 0, _, entries, _), do: Enum.reverse(entries)
 
@@ -392,7 +393,7 @@ defmodule MedFabric.Acceptance.Oracle do
        )
        when count > 0 and length in 1..65_584 and byte_size(rest) >= length and
               total + length <= 262_144 do
-    <<record::binary-size(length), remaining::binary>> = rest
+    <<record::binary-size(^length), remaining::binary>> = rest
     entry = independent_record!(record, descriptor)
     independent_entries!(remaining, count - 1, descriptor, [entry | entries], total + length)
   end
@@ -405,31 +406,18 @@ defmodule MedFabric.Acceptance.Oracle do
            size::unsigned-big-32, 0::32, payload::binary>>,
          descriptor
        ) do
-    width =
-      case descriptor["encoding"] do
-        "s16le" -> 2
-        "s24le" -> 3
-        "s32le" -> 4
-        _ -> raise "Unsupported independent native frame encoding"
-      end
-
-    expected_handle =
-      case descriptor["stream_id"] do
-        "audio" -> 1
-        "ecg" -> 2
-        _ -> raise "Invalid independent source stream"
-      end
-
     check!(
-      handle == expected_handle and epoch == integer(descriptor["source_epoch"]) and
-        config < 0xFFFFFFFF and
-        count > 0 and count <= integer(descriptor["capabilities"]["max_frame_samples"]) and
-        size == byte_size(payload) and size == count * width * length(descriptor["channels"]) and
-        size <= 65_536 and
-        size <= integer(descriptor["capabilities"]["max_payload_bytes"]) and
-        sequence < 0xFFFFFFFFFFFFFFFF and sample + count <= 0xFFFFFFFFFFFFFFFF,
+      handle == source_handle!(descriptor["stream_id"]) and
+        epoch == integer(descriptor["source_epoch"]) and config < 0xFFFFFFFF,
       "Invalid independent source frame"
     )
+
+    check!(
+      sequence < 0xFFFFFFFFFFFFFFFF and sample + count <= 0xFFFFFFFFFFFFFFFF,
+      "Invalid independent source frame"
+    )
+
+    check_frame_payload!(descriptor, count, size, byte_size(payload))
 
     %{
       first: {sequence, sample},
@@ -470,6 +458,27 @@ defmodule MedFabric.Acceptance.Oracle do
     )
 
     %{first: first, ending: ending, kind: :gap, config: nil}
+  end
+
+  defp source_handle!("audio"), do: 1
+  defp source_handle!("ecg"), do: 2
+  defp source_handle!(_), do: raise("Invalid independent source stream")
+
+  defp sample_width!("s16le"), do: 2
+  defp sample_width!("s24le"), do: 3
+  defp sample_width!("s32le"), do: 4
+  defp sample_width!(_), do: raise("Unsupported independent native frame encoding")
+
+  defp check_frame_payload!(descriptor, count, size, actual_size) do
+    width = sample_width!(descriptor["encoding"])
+    caps = descriptor["capabilities"]
+
+    check!(
+      count > 0 and count <= integer(caps["max_frame_samples"]) and
+        size == actual_size and size == count * width * length(descriptor["channels"]) and
+        size <= 65_536 and size <= integer(caps["max_payload_bytes"]),
+      "Invalid independent source frame"
+    )
   end
 
   defp independent_tail!(records, cursor, visited) do

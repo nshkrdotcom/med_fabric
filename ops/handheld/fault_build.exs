@@ -73,8 +73,7 @@ defmodule MedFabric.Qualification.FaultBuild do
   end
 
   defp rewrite({{:., _, [{:__aliases__, _, [:StreamWriter]}, :start_link]}, _, [opts]}, counts) do
-    {quote(do: MedFabric.Qualification.FaultBuild.start_writer(unquote(opts))),
-     add(counts, :start_writer)}
+    {quote(do: unquote(__MODULE__).start_writer(unquote(opts))), add(counts, :start_writer)}
   end
 
   defp rewrite({{:., _, [{:__aliases__, _, [:StreamWriter]}, :checkpoint]}, _, args}, counts) do
@@ -84,7 +83,7 @@ defmodule MedFabric.Qualification.FaultBuild do
 
     tree =
       quote do
-        MedFabric.Qualification.FaultBuild.checkpoint(
+        unquote(__MODULE__).checkpoint(
           unquote(tx),
           unquote(state),
           unquote(writer),
@@ -109,7 +108,7 @@ defmodule MedFabric.Qualification.FaultBuild do
     prefix =
       quote(
         do:
-          MedFabric.Qualification.FaultBuild.hit(
+          unquote(__MODULE__).hit(
             "staged_before_checkpoint",
             elem(unquote(state).key, 1)
           )
@@ -126,9 +125,7 @@ defmodule MedFabric.Qualification.FaultBuild do
     state = Macro.var(:s, nil)
 
     prefix =
-      quote(
-        do: MedFabric.Qualification.FaultBuild.hit("writer_stall", elem(unquote(state).key, 1))
-      )
+      quote(do: unquote(__MODULE__).hit("writer_stall", elem(unquote(state).key, 1)))
 
     clauses = Keyword.update!(clauses, :do, &block(prefix, &1))
     {{:defp, meta, [signature, clauses]}, add(counts, :stall)}
@@ -137,7 +134,7 @@ defmodule MedFabric.Qualification.FaultBuild do
   defp rewrite({:<-, meta, [left, {:install, _, [_, id, _, _]} = call]}, counts) do
     wrapped =
       quote do
-        MedFabric.Qualification.FaultBuild.after_result(
+        unquote(__MODULE__).after_result(
           fn -> unquote(call) end,
           "manifest_install",
           "all",
@@ -151,7 +148,7 @@ defmodule MedFabric.Qualification.FaultBuild do
   defp rewrite({{:., _, [{:__aliases__, _, [:S]}, :promote]}, _, [_, id, _]} = call, counts) do
     wrapped =
       quote do
-        MedFabric.Qualification.FaultBuild.after_result(
+        unquote(__MODULE__).after_result(
           fn -> unquote(call) end,
           "db_completion",
           "all",
@@ -165,7 +162,7 @@ defmodule MedFabric.Qualification.FaultBuild do
   defp rewrite({{:., _, [{:__aliases__, _, [:MeasurementEvents]}, :put]}, _, _} = call, counts) do
     wrapped =
       quote do
-        MedFabric.Qualification.FaultBuild.after_result(
+        unquote(__MODULE__).after_result(
           fn -> unquote(call) end,
           "measurement_commit",
           "all",
