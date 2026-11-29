@@ -30,8 +30,8 @@ exam_project=${exam_project:-$fabric/apps/exam}
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/med-fabric-browser.XXXXXXXX")"
 export MF_EXAM_ID="exam-$(openssl rand -hex 8)"
-export MF_LAB=1
-export MF_DEPLOYMENT_UUID="$(node -e 'console.log(require("node:crypto").randomUUID())')"
+unset MF_EXAM_CONFIG
+deployment_uuid="$(node -e 'console.log(require("node:crypto").randomUUID())')"
 export MF_HTTP_PORT="${MF_HTTP_PORT:-14000}"
 # Match the exact Origin enforced by the browser acquisition socket.
 export MF_PUBLIC_ORIGIN="http://127.0.0.1:$MF_HTTP_PORT"
@@ -39,8 +39,7 @@ export MF_PATIENT_ACCESS_KEY="$(openssl rand -hex 24)"
 export MF_CLINICIAN_ACCESS_KEY="$(openssl rand -hex 24)"
 export MF_PATIENT_ACTOR="patient"
 export MF_CLINICIAN_ACTOR="clinician"
-export MF_SECRET_KEY_BASE="$(openssl rand -hex 48)"
-export MF_ARTIFACT_DIR="$work/acquisitions"
+cookie_secret="$(openssl rand -hex 48)"
 export MF_BROWSER_EVIDENCE="$work/browser-evidence.json"
 export MF_SERVICE_STATE="$work/services"
 
@@ -113,27 +112,38 @@ export MF_ENCOUNTERS_FILE="$work/refs.json"
 if [[ -n "$installed_consumers" ]]; then
   elixir ops/detached_artifacts.exs installed "$installed_consumers/artifacts.json" \
     "$exam_project" exam "$work/exam-installed.json"
-  (cd "$exam_project" && env -u MF_LAB MIX_ENV=prod mix run --no-start "$fabric/ops/seed_exam.exs")
+  (cd "$exam_project" && MIX_ENV=prod mix run --no-start "$fabric/ops/seed_exam.exs")
 else
   for mix_env in dev test; do
-    (cd "$exam_project" && env -u MF_LAB MIX_ENV="$mix_env" mix deps.get)
+    (cd "$exam_project" && MIX_ENV="$mix_env" mix deps.get)
   done
-  (cd "$exam_project" && env -u MF_LAB mix run --no-start "$fabric/ops/seed_exam.exs")
+  (cd "$exam_project" && mix run --no-start "$fabric/ops/seed_exam.exs")
 fi
 
 # Native transition checks share the browser verifier's isolated services.
 # Core projects have their own dependency/build roots outside the exam overlay.
 for package in core/store core/interop; do
   (cd "$package" && env -u MIX_EXS -u MIX_DEPS_PATH -u MIX_BUILD_PATH -u MIX_BUILD_ROOT -u MIX_LOCKFILE \
-    -u MIX_ENV -u MF_LAB mix test integration)
+    -u MIX_ENV mix test integration)
 done
-(cd apps/exam && env -u MF_LAB mix test integration)
+(cd apps/exam && mix test integration)
 
 if [[ "$mode" == "--release" ]]; then
-  (cd "$exam_project" && export MIX_ENV=prod && unset MF_LAB &&
+  (cd "$exam_project" && export MIX_ENV=prod &&
     mix release mf_exam --path "$work/release") >"$work/release.log" 2>&1 ||
     { cat "$work/release.log" >&2; exit 1; }
 fi
+
+# Only the Exam child receives this file selector. Tooling and integration
+# tests continue to use their own disposable service inputs.
+printf '%s\n' "$DATABASE_URL" > "$work/database.credential"
+printf '%s\n' "$cookie_secret" > "$work/cookie.credential"
+jq -n --arg root "$work" --arg uuid "$deployment_uuid" \
+  --arg origin "$MF_PUBLIC_ORIGIN" --arg port "$MF_HTTP_PORT" \
+  '{deployment_uuid: $uuid, encounters_file: ($root + "/refs.json"),
+    artifact_dir: ($root + "/acquisitions"), public_origin: $origin, http_port: $port,
+    database_url_file: ($root + "/database.credential"),
+    secret_key_base_file: ($root + "/cookie.credential")}' > "$work/exam.json"
 
 start_exam() {
   local attempt probe=0
@@ -146,9 +156,9 @@ start_exam() {
   fi
 
   if [[ "$mode" == "--release" ]]; then
-    (cd "$work" && exec "$work/release/bin/mf_exam" start) >>"$work/exam.log" 2>&1 &
+    (cd "$work" && exec env MF_EXAM_CONFIG="$work/exam.json" "$work/release/bin/mf_exam" start) >>"$work/exam.log" 2>&1 &
   else
-    (cd "$exam_project" && exec mix run --no-halt) >>"$work/exam.log" 2>&1 &
+    (cd "$exam_project" && exec env MF_EXAM_CONFIG="$work/exam.json" mix run --no-halt) >>"$work/exam.log" 2>&1 &
   fi
   pid=$!
   for ((attempt=0; attempt<120; attempt++)); do

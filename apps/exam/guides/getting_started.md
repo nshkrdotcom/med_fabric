@@ -8,8 +8,10 @@ restores of the same deployment; independent deployments need different UUIDs.
 
 ## Installed configuration
 
-The startup reader uses `/etc/med_fabric/exam.json` outside Mix tests. Credential
-files contain one trimmed value. Protect configuration, credentials, device
+Exam reads `/etc/med_fabric/exam.json` at startup. Set `MF_EXAM_CONFIG` to
+the path of a different deployment file when needed. Put settings in the JSON
+file and secrets in the credential files it references. Each credential file
+contains one trimmed value. Protect configuration, credentials, device
 keys and artifact files with the service account's permissions.
 
 ```json
@@ -62,13 +64,6 @@ The ordinary HTTP listener binds loopback. The exact encounter URL includes
 session, after which requests use the current encounter membership, role and
 session. The public proxy path also checks current identity; a retained cookie
 alone cannot authorize a replaced actor.
-
-For controlled local launchers, `MF_LAB=1` enables the same host tree with
-`MF_DEPLOYMENT_UUID`, `MF_ENCOUNTERS_FILE`, `MF_ARTIFACT_DIR`, `DATABASE_URL` and
-`MF_SECRET_KEY_BASE`. Device TLS and Preview have the corresponding `MF_DEVICE_*`
-and `MF_PREVIEW_*` inputs shown in `config/runtime.exs`. The file configuration
-is the complete installed configuration when present. Do not store secrets in
-source control, command output or qualification reports.
 
 ## Local checkout
 

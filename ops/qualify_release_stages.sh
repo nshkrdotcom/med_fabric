@@ -251,7 +251,7 @@ phase_begin host-preflight
 # connections only inside their private callbacks.
 unset DATABASE_URL FHIR_BASE_URL PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER \
   PGPASSWORD PGPASSFILE PGSERVICE PGSERVICEFILE PGOPTIONS \
-  MF_SERVICE_STATE MF_ARTIFACT_DIR MF_DEPLOYMENT_UUID \
+  MF_SERVICE_STATE MF_EXAM_CONFIG MF_PREVIEW_CONFIG \
   MF_CORE_DATABASE_URL_A MF_CORE_DATABASE_URL_B \
   MIX_ENV MIX_TARGET MIX_EXS MIX_BUILD_PATH MIX_BUILD_ROOT MIX_DEPS_PATH MIX_LOCKFILE
 [[ ! -e /etc/med_fabric/exam.json && ! -L /etc/med_fabric/exam.json ]] || fail 'Use an isolated qualification host without production Exam configuration'

@@ -299,7 +299,7 @@ defmodule MedFabric.HandheldAcceptance do
       System.get_env()
       |> Enum.reject(fn {key, _} ->
         String.starts_with?(key, "PG") or
-          key in ~w(SSLKEYLOGFILE MIX_ENV MIX_EXS MIX_TARGET MIX_BUILD_PATH MIX_BUILD_ROOT MIX_DEPS_PATH MIX_LOCKFILE DATABASE_URL MF_LAB)
+          key in ~w(SSLKEYLOGFILE MIX_ENV MIX_EXS MIX_TARGET MIX_BUILD_PATH MIX_BUILD_ROOT MIX_DEPS_PATH MIX_LOCKFILE DATABASE_URL MF_EXAM_CONFIG MF_PREVIEW_CONFIG)
       end)
       |> Map.new()
       |> Map.merge(%{
@@ -735,7 +735,7 @@ defmodule MedFabric.HandheldAcceptance do
     {files, dirs} =
       case role do
         "exam" ->
-          {~w(server.json encounters.json cert.pem key.pem device.credential secondary.credential preview.credential),
+          {~w(server.json exam.json encounters.json exam-database.credential exam-cookie.credential cert.pem key.pem device.credential secondary.credential preview.credential),
            ~w(artifact qualification)}
 
         "preview" ->
@@ -773,58 +773,20 @@ defmodule MedFabric.HandheldAcceptance do
         Map.reject(env, fn {key, _} ->
           String.starts_with?(key, ["PG", "DATABASE_", "FHIR_"]) or
             (String.starts_with?(key, "MF_") and
-               not (role == "preview" and
-                      key in [
-                        "MF_PREVIEW_CREDENTIAL_FILE",
-                        "MF_PREVIEW_PORT",
-                        "MF_PREVIEW_CONFIG"
-                      ]))
+               not (role == "preview" and key == "MF_PREVIEW_CONFIG"))
         end)
   end
 
   defp installed_exam_env(%{installed_consumers: installed} = lab, "exam", env)
-       when not is_nil(installed) do
-    # The composed application's bootstrap reapplies its packaged config.
-    # Supply the complete disposable deployment through that public runtime
-    # boundary before Mix and the application evaluate either config entry.
-    values = %{
-      "MF_LAB" => "1",
-      "MF_DEPLOYMENT_UUID" => lab.cfg["deployment_uuid"],
-      "MF_ENCOUNTERS_FILE" => at(lab, "encounters.json"),
-      "DATABASE_URL" => lab.cfg["database_url"],
-      "MF_ARTIFACT_DIR" => lab.cfg["artifact_dir"],
-      "MF_SECRET_KEY_BASE" => lab.cfg["cookie_secret"],
-      "MF_HTTP_PORT" => to_string(lab.cfg["http_port"]),
-      "MF_DEVICE_TLS_PORT" => to_string(lab.cfg["tls_port"]),
-      "MF_DEVICE_TLS_CERTFILE" => lab.cfg["cert"],
-      "MF_DEVICE_TLS_KEYFILE" => lab.cfg["key"],
-      "MF_DEVICE_BIND_IP" => "127.0.0.1",
-      "MF_PUBLIC_ORIGIN" => "http://localhost:#{lab.cfg["http_port"]}"
-    }
-
-    values =
-      if lab.cfg["preview_url"],
-        do:
-          Map.merge(values, %{
-            "MF_PREVIEW_URL" => lab.cfg["preview_url"],
-            "MF_PREVIEW_CREDENTIAL_FILE" => lab.cfg["preview_credential_file"]
-          }),
-        else: values
-
-    Map.merge(env, values)
-  end
+       when not is_nil(installed),
+       do: Map.put(env, "MF_EXAM_CONFIG", at(lab, "exam.json"))
 
   defp installed_exam_env(_, _, env), do: env
 
   defp start_preview!(lab) do
     cfg = Map.put(lab.cfg, "preview_url", "http://127.0.0.1:#{lab.cfg["preview_port"]}")
 
-    env =
-      Map.merge(lab.env, %{
-        "MF_PREVIEW_CONFIG" => at(lab, "preview.json"),
-        "MF_PREVIEW_CREDENTIAL_FILE" => cfg["preview_credential_file"],
-        "MF_PREVIEW_PORT" => to_string(cfg["preview_port"])
-      })
+    env = Map.put(lab.env, "MF_PREVIEW_CONFIG", at(lab, "preview.json"))
 
     preview =
       isolate!(
@@ -875,8 +837,34 @@ defmodule MedFabric.HandheldAcceptance do
     lab |> start_server!() |> login!()
   end
 
+  defp write_exam_config!(lab) do
+    cfg = lab.cfg
+    database = at(lab, "exam-database.credential")
+    cookie = at(lab, "exam-cookie.credential")
+
+    for {path, value} <- [{database, cfg["database_url"]}, {cookie, cfg["cookie_secret"]}] do
+      File.write!(path, value)
+      File.chmod!(path, 0o600)
+    end
+
+    save(at(lab, "exam.json"), %{
+      deployment_uuid: cfg["deployment_uuid"],
+      encounters_file: at(lab, "encounters.json"),
+      database_url_file: database,
+      secret_key_base_file: cookie,
+      artifact_dir: cfg["artifact_dir"],
+      http_port: cfg["http_port"],
+      device_tls_port: cfg["tls_port"],
+      device_tls_certfile: cfg["cert"],
+      device_tls_keyfile: cfg["key"],
+      preview_url: cfg["preview_url"],
+      preview_credential_file: cfg["preview_credential_file"]
+    })
+  end
+
   defp start_server!(lab) do
     save(at(lab, "encounters.json"), lab.cfg["encounters"])
+    write_exam_config!(lab)
 
     server =
       isolate!(

@@ -4,7 +4,6 @@ umask 077
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 lab="${MF_DEV_LAB:-$repo_root/_build/handheld-demo}"
-preview_port="${MF_PREVIEW_PORT:-4090}"
 
 die() {
   printf 'error: %s\n' "$*" >&2
@@ -49,14 +48,12 @@ ensure_prepared() {
     (cd "$repo_root" && elixir ops/handheld_demo.exs prepare --run-dir "$lab")
   fi
 
-  local cred="$lab/preview.credential"
-  if [[ ! -s "$cred" ]]; then
-    openssl rand -hex 32 > "$cred"
-    chmod 600 "$cred"
-  fi
+  local port cred
+  port="$(jq -er .port "$lab/preview.json")"
+  cred="$(jq -er .credential_file "$lab/preview.json")"
 
   local tmp="$lab/server.json.tmp"
-  jq --arg url "http://127.0.0.1:${preview_port}" --arg cred "$cred" \
+  jq --arg url "http://127.0.0.1:$port" --arg cred "$cred" \
     '. + {preview_url: $url, preview_credential_file: $cred}' \
     "$lab/server.json" > "$tmp"
   mv "$tmp" "$lab/server.json"
@@ -115,13 +112,10 @@ EOF
 
 cmd_preview() {
   require_tools
-  [[ -f "$lab/preview.credential" ]] || die "Dev lab not prepared. Run: ./ops/dev.sh up"
-  [[ -f "$lab/preview.json" ]] || die "Preview settings missing; use a fresh revision-2 dev lab."
+  [[ -f "$lab/preview.json" ]] || die "Preview settings missing. Run: ./ops/dev.sh up"
   cd "$repo_root/apps/preview"
   exec env \
     MF_PREVIEW_CONFIG="$lab/preview.json" \
-    MF_PREVIEW_PORT="$preview_port" \
-    MF_PREVIEW_CREDENTIAL_FILE="$lab/preview.credential" \
     mix run --no-halt
 }
 
@@ -182,7 +176,7 @@ cmd_status() {
 
   echo "Dev lab:    $lab"
   echo "PostgreSQL: $pg_state"
-  echo "Preview:    http://127.0.0.1:${preview_port}"
+  echo "Preview:    http://127.0.0.1:$(jq -er .port "$lab/preview.json")"
   echo "Review URL: $(print_url)"
 }
 

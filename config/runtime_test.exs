@@ -5,11 +5,7 @@ defmodule MedFabric.RuntimeConfigTest do
   use ExUnit.Case, async: false
 
   @root Path.expand("..", __DIR__)
-  @env ~w(MF_LAB MF_PREVIEW_CONFIG MF_PREVIEW_PORT MF_PREVIEW_URL
-          MF_PREVIEW_CREDENTIAL_FILE MF_ENCOUNTERS_FILE MF_HTTP_PORT MF_PUBLIC_ORIGIN
-          MF_PROXY_SECRET MF_TURN_URLS MF_TURN_SECRET MF_RELAY_ONLY MF_DEVICE_TLS_CERTFILE
-          MF_DEVICE_TLS_KEYFILE MF_DEVICE_BIND_IP MF_DEVICE_TLS_PORT MF_ARTIFACT_DIR
-          MF_SECRET_KEY_BASE MF_DEPLOYMENT_UUID DATABASE_URL)
+  @env ~w(MF_EXAM_CONFIG MF_PREVIEW_CONFIG)
 
   setup do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
@@ -20,8 +16,6 @@ defmodule MedFabric.RuntimeConfigTest do
     Enum.each(@env, &System.delete_env/1)
     credential = Path.join(dir, "preview.credential")
     File.write!(credential, "synthetic-preview-test-credential\n")
-    System.put_env("MF_PREVIEW_CREDENTIAL_FILE", credential)
-    System.put_env("MF_PREVIEW_PORT", "4090")
     config = Path.join(dir, "preview.json")
 
     File.write!(
@@ -44,7 +38,7 @@ defmodule MedFabric.RuntimeConfigTest do
       File.rm_rf!(dir)
     end)
 
-    %{credential: credential, root: dir}
+    %{credential: credential, root: dir, preview: config}
   end
 
   test "Preview accepts its bounded loopback port and trims the credential" do
@@ -59,19 +53,27 @@ defmodule MedFabric.RuntimeConfigTest do
     assert_raise RuntimeError, ~r/Unreadable Preview credential/, fn -> read("preview") end
   end
 
-  test "Preview refuses out-of-range environment ports" do
-    for port <- ["0", "-1", "65536"] do
-      System.put_env("MF_PREVIEW_PORT", port)
+  test "Preview refuses out-of-range configured ports", c do
+    for port <- [0, -1, 65536] do
+      update_config(c.preview, "port", port)
       assert_raise RuntimeError, ~r/Invalid Preview port/, fn -> read("preview") end
     end
   end
 
   test "Exam refuses an empty Preview signing credential", c do
-    exam_env(c)
-    System.put_env("MF_PREVIEW_URL", "http://127.0.0.1:4090")
+    {config, _} = exam_config(c)
+    update_config(config, "preview_url", "http://127.0.0.1:4090")
 
     File.write!(c.credential, String.duplicate("p", 32))
-    assert read("exam")[:mf_exam][:sidecar][:url] == "http://127.0.0.1:4090"
+
+    assert %{url: "http://127.0.0.1:4090", feed_workers: 4, signal_workers: 2} =
+             read("exam")[:mf_exam][:sidecar]
+
+    update_config(config, "preview_feed_workers", 8)
+    assert read("exam")[:mf_exam][:sidecar][:feed_workers] == 8
+    update_config(config, "preview_feed_workers", 9)
+    assert_raise RuntimeError, "Invalid Exam resource budget", fn -> read("exam") end
+    update_config(config, "preview_feed_workers", 4)
 
     File.write!(c.credential, "\n")
 
@@ -81,7 +83,7 @@ defmodule MedFabric.RuntimeConfigTest do
   end
 
   test "Exam startup configuration refusals cannot print encounter credentials or bodies", c do
-    path = exam_env(c)
+    {_, path} = exam_config(c)
     sentinel = "synthetic-clinical-config-secret-c4d804e1"
 
     for value <- [
@@ -102,33 +104,33 @@ defmodule MedFabric.RuntimeConfigTest do
   end
 
   test "Exam malformed deployment values report fixed categories before host startup", c do
-    exam_env(c)
+    {config, _} = exam_config(c)
     sentinel = "synthetic-startup-credential-3742802a"
 
     for {key, value, message} <- [
-          {"MF_ENCOUNTERS_FILE", Path.join(c.root, sentinel), "Invalid encounter configuration"},
-          {"MF_HTTP_PORT", sentinel, "Invalid Exam HTTP port"},
-          {"MF_PUBLIC_ORIGIN", "http://[#{sentinel}", "Invalid Exam public origin"},
-          {"MF_PREVIEW_URL", "http://[#{sentinel}", "Invalid Preview feed URL"}
+          {"encounters_file", Path.join(c.root, sentinel), "Invalid encounter configuration"},
+          {"http_port", sentinel, "Invalid Exam HTTP port"},
+          {"public_origin", "http://[#{sentinel}", "Invalid Exam public origin"},
+          {"preview_url", "http://[#{sentinel}", "Invalid Preview feed URL"}
         ] do
-      old = System.get_env(key)
-      System.put_env(key, value)
+      before = File.read!(config)
+      update_config(config, key, value)
       error = assert_raise RuntimeError, message, fn -> read("exam") end
       refute Exception.message(error) =~ sentinel
-      if old, do: System.put_env(key, old), else: System.delete_env(key)
+      File.write!(config, before)
     end
 
-    System.put_env("MF_DEVICE_TLS_CERTFILE", Path.join(c.root, "certificate"))
-    System.put_env("MF_DEVICE_TLS_KEYFILE", Path.join(c.root, "key"))
-    System.put_env("MF_DEVICE_BIND_IP", sentinel)
+    update_config(config, "device_tls_certfile", Path.join(c.root, "certificate"))
+    update_config(config, "device_tls_keyfile", Path.join(c.root, "key"))
+    update_config(config, "device_bind_ip", sentinel)
 
     assert_raise RuntimeError, "Invalid Exam device bind address", fn -> read("exam") end
-    System.put_env("MF_DEVICE_BIND_IP", "127.0.0.1")
-    System.put_env("MF_DEVICE_TLS_PORT", sentinel)
+    update_config(config, "device_bind_ip", "127.0.0.1")
+    update_config(config, "device_tls_port", sentinel)
     assert_raise RuntimeError, "Invalid Exam device TLS port", fn -> read("exam") end
   end
 
-  defp exam_env(c) do
+  defp exam_config(c) do
     encounters = Path.join(c.root, "encounters.json")
 
     File.write!(
@@ -147,16 +149,31 @@ defmodule MedFabric.RuntimeConfigTest do
       ])
     )
 
-    System.put_env(%{
-      "MF_LAB" => "1",
-      "MF_ENCOUNTERS_FILE" => encounters,
-      "MF_ARTIFACT_DIR" => c.root,
-      "MF_DEPLOYMENT_UUID" => "129485fb-78f2-4bb1-9731-4fa6506c570b",
-      "MF_SECRET_KEY_BASE" => String.duplicate("s", 64),
-      "DATABASE_URL" => "postgres://synthetic:synthetic@localhost/synthetic"
-    })
+    database = Path.join(c.root, "database.credential")
+    secret = Path.join(c.root, "cookie.credential")
+    File.write!(database, "postgres://synthetic:synthetic@localhost/synthetic")
+    File.write!(secret, String.duplicate("s", 64))
+    config = Path.join(c.root, "exam.json")
 
-    encounters
+    File.write!(
+      config,
+      JSON.encode!(%{
+        "encounters_file" => encounters,
+        "artifact_dir" => c.root,
+        "deployment_uuid" => "129485fb-78f2-4bb1-9731-4fa6506c570b",
+        "secret_key_base_file" => secret,
+        "database_url_file" => database,
+        "preview_credential_file" => c.credential
+      })
+    )
+
+    System.put_env("MF_EXAM_CONFIG", config)
+    {config, encounters}
+  end
+
+  defp update_config(path, key, value) do
+    config = path |> File.read!() |> JSON.decode!()
+    File.write!(path, JSON.encode!(Map.put(config, key, value)))
   end
 
   defp read(app) do

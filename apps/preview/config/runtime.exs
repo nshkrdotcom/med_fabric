@@ -23,7 +23,7 @@ if config_env() != :test do
   unless Enum.all?(Map.keys(config), &(&1 in allowed)),
     do: raise("Unknown Preview configuration setting")
 
-  credential = System.get_env("MF_PREVIEW_CREDENTIAL_FILE") || config["credential_file"]
+  credential = config["credential_file"]
 
   unless is_binary(credential) and Path.type(credential) == :absolute,
     do: raise("Invalid Preview credential path")
@@ -34,17 +34,7 @@ if config_env() != :test do
       _ -> raise "Unreadable Preview credential"
     end
 
-  port =
-    case System.get_env("MF_PREVIEW_PORT") do
-      nil ->
-        config["port"]
-
-      value ->
-        case Integer.parse(value) do
-          {number, ""} when number in 1..65_535 -> number
-          _ -> raise "Invalid Preview port"
-        end
-    end
+  port = config["port"]
 
   unless is_integer(port) and port in 1..65_535, do: raise("Invalid Preview port")
 

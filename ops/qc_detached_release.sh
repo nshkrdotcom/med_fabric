@@ -79,12 +79,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-unset MF_LAB
+unset MF_EXAM_CONFIG MF_PREVIEW_CONFIG
 unset MIX_BUILD_PATH MIX_BUILD_ROOT MIX_DEPS_PATH MIX_LOCKFILE
 unset MIX_EXS MIX_TARGET
-unset MF_PUBLIC_ORIGIN MF_RELAY_ONLY MF_TURN_URLS MF_TURN_SECRET
-unset MF_PROXY_SECRET MF_PREVIEW_URL MF_PREVIEW_CREDENTIAL_FILE MF_PREVIEW_CONFIG
-unset MF_DEVICE_BIND_IP DATABASE_URL FHIR_BASE_URL
+unset DATABASE_URL FHIR_BASE_URL
 unset PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER
 unset PGPASSWORD PGPASSFILE PGSERVICE PGSERVICEFILE
 
@@ -175,14 +173,14 @@ done
 preview_port=$(jq -er .preview_port "$cfg")
 node_suffix=$(openssl rand -hex 6)
 preview_cookie=$(openssl rand -hex 24)
+jq --arg credential "$lab/preview-role/credential" \
+    '.credential_file = $credential' "$lab/preview.json" > "$lab/preview-release-config.json"
 
 (
     cd "$lab"
 
     exec env -i PATH="$PATH" ERL_FLAGS="${ERL_FLAGS:-}" LC_ALL=C.UTF-8 \
         MF_PREVIEW_CONFIG="$lab/preview-role/preview.json" \
-        MF_PREVIEW_CREDENTIAL_FILE="$lab/preview-role/credential" \
-        MF_PREVIEW_PORT="$preview_port" \
         RELEASE_TMP="$lab/preview-role/runtime" \
         RELEASE_NODE="mf_preview_qc_$node_suffix" \
         RELEASE_COOKIE="$preview_cookie" \
@@ -191,7 +189,7 @@ preview_cookie=$(openssl rand -hex 24)
         --tmpfs "$lab" --dir "$lab/preview-role" \
         --ro-bind "$lab/preview-release" "$lab/preview-role/release" \
         --ro-bind "$lab/preview.credential" "$lab/preview-role/credential" \
-        --ro-bind "$lab/preview.json" "$lab/preview-role/preview.json" \
+        --ro-bind "$lab/preview-release-config.json" "$lab/preview-role/preview.json" \
         --dir "$lab/preview-role/runtime" \
         --tmpfs "$lab/preview-role/runtime" \
         --chdir "$lab/preview-role" -- /bin/sh -ec '
@@ -231,22 +229,19 @@ await_denial "$preview_pid" \
 
 echo 'Preview release ready and isolated'
 
-export MF_LAB=1
-export MF_DEPLOYMENT_UUID="$(jq -er .deployment_uuid "$cfg")"
-export MF_QC_SERVER_JSON="$cfg"
-export MF_ENCOUNTERS_FILE="$lab/encounters.json"
+jq -e .encounters "$cfg" > "$lab/encounters.json"
+jq -er .database_url "$cfg" > "$lab/exam-database.credential"
+jq -er .cookie_secret "$cfg" > "$lab/exam-cookie.credential"
+jq -e --arg lab "$lab" --arg preview "http://127.0.0.1:$preview_port" '
+    {deployment_uuid, artifact_dir, http_port, device_tls_port: .tls_port,
+     device_tls_certfile: .cert, device_tls_keyfile: .key,
+     encounters_file: ($lab + "/encounters.json"),
+     database_url_file: ($lab + "/exam-database.credential"),
+     secret_key_base_file: ($lab + "/exam-cookie.credential"),
+     preview_url: $preview, preview_credential_file: ($lab + "/preview.credential")}
+' "$cfg" > "$lab/exam.json"
+http_port=$(jq -er .http_port "$cfg")
 
-jq -e .encounters "$cfg" > "$MF_ENCOUNTERS_FILE"
-
-export DATABASE_URL="$(jq -er .database_url "$cfg")"
-export MF_ARTIFACT_DIR="$(jq -er .artifact_dir "$cfg")"
-export MF_SECRET_KEY_BASE="$(jq -er .cookie_secret "$cfg")"
-export MF_HTTP_PORT="$(jq -er .http_port "$cfg")"
-export MF_DEVICE_TLS_PORT="$(jq -er .tls_port "$cfg")"
-export MF_DEVICE_TLS_CERTFILE="$(jq -er .cert "$cfg")"
-export MF_DEVICE_TLS_KEYFILE="$(jq -er .key "$cfg")"
-export MF_PREVIEW_URL="http://127.0.0.1:$preview_port"
-export MF_PREVIEW_CREDENTIAL_FILE="$lab/preview.credential"
 export RELEASE_NODE="mf_exam_qc_$node_suffix"
 export RELEASE_DISTRIBUTION=sname
 export RELEASE_COOKIE="$(openssl rand -hex 24)"
@@ -255,19 +250,20 @@ exam=$(jq -er '.encounters[0].exam' "$cfg")
 
 (
     cd "$lab"
-    exec ./exam-release/bin/mf_exam start
+    exec env MF_EXAM_CONFIG="$lab/exam.json" ./exam-release/bin/mf_exam start
 ) >"$lab/logs/exam-release.log" 2>&1 &
 
 exam_pid=$!
 
 await_denial "$exam_pid" \
-    "http://127.0.0.1:$MF_HTTP_PORT/encounters/$exam" \
+    "http://127.0.0.1:$http_port/encounters/$exam" \
     "$lab/logs/exam-release.log"
 
 (
     cd "$lab"
 
-    timeout 30 ./exam-release/bin/mf_exam rpc '
+    MF_EXAM_CONFIG="$lab/exam.json" MF_QC_SERVER_JSON="$cfg" \
+        timeout 30 ./exam-release/bin/mf_exam rpc '
         alias MedFabric.Store.DeviceSessions
         db = MedFabric.Exam.context().db
 
@@ -354,12 +350,12 @@ echo 'Starting detached Handheld acquisition'
 )
 
 artifact_name=$(printf '%s' "$acquisition" | openssl dgst -sha256 -r)
-artifact="$MF_ARTIFACT_DIR/acquisitions-v3/${artifact_name%% *}"
+artifact="$(jq -er .artifact_dir "$cfg")/acquisitions-v3/${artifact_name%% *}"
 
 client_digest=$(jq -er .manifest_digest \
     "$lab/spool/$acquisition/result.json")
 
-database_digest=$(psql "$DATABASE_URL" -XAt \
+database_digest=$(psql "$(jq -er .database_url "$cfg")" -XAt \
     -v ON_ERROR_STOP=1 -v acquisition="$acquisition" <<'SQL'
 SELECT digest FROM acquisition_manifests WHERE acquisition_id = :'acquisition';
 SQL

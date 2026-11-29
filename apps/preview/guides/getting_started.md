@@ -6,7 +6,8 @@ archive checksums recorded for qualification. Preview is built directly from
 `apps/preview` using Mix and compiles the pinned native codec through its direct
 provider dependency.
 
-Create `/etc/med_fabric/preview.json` (or explicitly set `MF_PREVIEW_CONFIG`):
+Create `/etc/med_fabric/preview.json`. Set `MF_PREVIEW_CONFIG` to the path of
+a different deployment file when needed.
 
 ```json
 {
@@ -24,9 +25,8 @@ Create `/etc/med_fabric/preview.json` (or explicitly set `MF_PREVIEW_CONFIG`):
 The credential is a protected absolute file with a 32–4,096-byte secret, also
 configured on Exam's private relay. `trusted_clock: true` is an operator
 assertion backed by verified same-host time or an established bounded relative
-clock error. Without it the service refuses to boot. `MF_PREVIEW_PORT` and
-`MF_PREVIEW_CREDENTIAL_FILE` explicitly override the corresponding file values;
-blank or malformed values fail. The listener is loopback only. A remote sidecar
+clock error. Without it the service refuses to boot. Configure the listener
+port and credential path in the JSON file. The listener is loopback only. A remote sidecar
 requires an explicitly secured private transport deployment, not an open
 listener configuration.
 
