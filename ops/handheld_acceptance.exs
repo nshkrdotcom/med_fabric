@@ -1130,7 +1130,6 @@ defmodule MedFabric.HandheldAcceptance do
     ProcessLab.await_success!(child, 180_000)
     verify_concurrent_encounter!(lab, concurrent)
 
-    cfg = record_stop_cutoffs!(lab, cfg)
     {root, digest, manifest} = manifest!(lab, cfg)
 
     result =
@@ -1342,25 +1341,6 @@ defmodule MedFabric.HandheldAcceptance do
       {lab |> start_server!() |> login!(), staged}
     end
   end
-
-  defp record_stop_cutoffs!(lab, %{"local_monitor_fault" => "stop"} = cfg) do
-    cutoffs =
-      Map.new(~w(audio ecg), fn stream ->
-        state = read(at(lab, "spool/#{cfg["acquisition"]}/#{stream}/source.json"))
-        rate = if stream == "audio", do: 48_000, else: 250
-
-        check!(
-          state["done"] and state["sample"] > 0 and state["sample"] < cfg["seconds"] * rate,
-          "Operator stop did not terminate #{stream} early"
-        )
-
-        {stream, state["sample"]}
-      end)
-
-    Map.put(cfg, "restart_cutoffs", cutoffs)
-  end
-
-  defp record_stop_cutoffs!(_, cfg), do: cfg
 
   defp verify_baseline!(lab, cfg, manifest, result) do
     checks = Map.values(result.clock_holdouts)

@@ -8,6 +8,14 @@ defmodule MedFabric.Acceptance.Oracle do
   def check!(_other, message), do: raise(message)
 
   def verify!(directory, cfg, root, manifest) do
+    if cfg["local_monitor_fault"] == "stop" do
+      check!(
+        manifest["disposition"] == "interrupted" and
+          Enum.any?(manifest["facts"], &(&1["type"] == "operator_stop")),
+        "Missing operator stop in the interrupted recording"
+      )
+    end
+
     checks =
       for {name, stream} <- manifest["streams"], into: %{} do
         {name, stream!(directory, cfg, root, name, stream)}
@@ -50,7 +58,7 @@ defmodule MedFabric.Acceptance.Oracle do
 
     [num, den] = Enum.map(desc["sample_rate"], &integer/1)
 
-    check_sample_count!(cfg, name, edge, num, den)
+    check_sample_count!(directory, cfg, name, index, edge, num, den)
     raw = hash_hex(raw)
 
     expected =
@@ -128,7 +136,29 @@ defmodule MedFabric.Acceptance.Oracle do
     end
   end
 
-  defp check_sample_count!(cfg, name, edge, num, den) do
+  defp check_sample_count!(
+         directory,
+         %{"local_monitor_fault" => "stop"} = cfg,
+         name,
+         index,
+         edge,
+         num,
+         den
+       ) do
+    spool = Path.join([directory, "spool", cfg["acquisition"], name])
+    source = read(Path.join(spool, "source.json"))
+    acknowledged = read(Path.join(spool, "ack.json"))["receipt"]["durable_sample"] |> integer()
+    produced = source["sample"]
+
+    check!(
+      index["terminal"] == "interrupted" and source["done"] == true and
+        acknowledged > 0 and acknowledged <= edge and edge <= produced and
+        produced < div(cfg["seconds"] * num, den) and retained_cutoff!(spool) == produced,
+      "Operator stop lost acknowledged or retained #{name} samples"
+    )
+  end
+
+  defp check_sample_count!(_directory, cfg, name, _index, edge, num, den) do
     cond do
       cfg["restart_cutoffs"] ->
         check!(edge == cfg["restart_cutoffs"][name], "Restart cutoff differs")
@@ -307,6 +337,10 @@ defmodule MedFabric.Acceptance.Oracle do
         else: %{}
 
     check!(produced["done"] != true, "Restart fixture already completed")
+    retained_cutoff!(root)
+  end
+
+  defp retained_cutoff!(root) do
     descriptor = read(Path.join(root, "descriptor.json"))
     ack_path = Path.join(root, "ack.json")
     durable = if File.exists?(ack_path), do: read(ack_path)["receipt"], else: %{}
