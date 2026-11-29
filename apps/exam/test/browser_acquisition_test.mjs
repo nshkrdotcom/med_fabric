@@ -123,7 +123,7 @@ test("malformed Unicode is rejected in strict JSON and receipt identity strings"
   assert.throws(()=>parseReceipt({...zero,journal_id:"\ud800"}),/invalid_receipt/);
 });
 
-const wireBytes=await readFile(process.env.FABRIC_WIRE_VECTORS||fileURLToPath(new URL("../../../build_support/acquisition_vectors_v3.json",import.meta.url)));
+const wireBytes=await readFile(process.env.FABRIC_WIRE_VECTORS||fileURLToPath(new URL("./fixtures/acquisition_vectors_v3.json",import.meta.url)));
 assert.equal(createHash("sha256").update(wireBytes).digest("hex"),"261cd30d8746a949f12dd858495bc728ff8156ee216704e8e94d384613513bae");
 for(const vector of JSON.parse(wireBytes).cases.filter(v=>v.browser))test("shared v3 host reply: "+vector.id,()=>{
   const a=acquisition();

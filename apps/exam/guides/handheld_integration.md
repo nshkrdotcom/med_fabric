@@ -85,7 +85,7 @@ connected socket or a running process.
 
 ## Wire ownership and finalization
 
-`build_support/acquisition_v3.json` defines both directional field inventories;
+`apps/exam/test/fixtures/acquisition_v3.json` defines both directional field inventories;
 `acquisition_vectors_v3.json` supplies shared canonical and rejection cases.
 Exam and Handheld each use a small role-specific codec. Source requests cannot
 encode host replies, unknown keys and duplicate JSON fields are rejected, and

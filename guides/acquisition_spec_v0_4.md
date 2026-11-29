@@ -120,7 +120,7 @@ checkout and cannot borrow reserved control capacity.
 
 ## 5. Wire credit and control cadence
 
-The sole wire specification is `build_support/acquisition_v3.json`, with shared
+The sole wire specification is `apps/exam/test/fixtures/acquisition_v3.json`, with shared
 role/vector fixtures and small directional codecs in Exam and Handheld. Browser
 JavaScript tests use the same fixture corpus. No full SDK RPC implementation is
 copied into each role.

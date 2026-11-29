@@ -196,7 +196,7 @@ are retained. Media does not create clinical evidence or authorize review.
 ## 4. Sources, wire and optional media
 
 Fabric now owns directional host/source acquisition codecs, with one normative
-inventory and shared vectors in `build_support/acquisition_v3.json` and
+inventory and shared vectors in `apps/exam/test/fixtures/acquisition_v3.json` and
 `acquisition_vectors_v3.json`. There is no SDK Fabric RPC vocabulary or new
 common public runtime package. Durable frame replies, sparse event replies,
 terminal close replies and asynchronous finalization phases are distinct.

@@ -1,7 +1,7 @@
 defmodule MedFabric.Handheld.WireTest do
   use ExUnit.Case, async: true
   alias MedFabric.Handheld.Wire
-  @vectors Path.expand("../../../build_support/acquisition_vectors_v3.json", __DIR__)
+  @vectors Path.expand("../../exam/test/fixtures/acquisition_vectors_v3.json", __DIR__)
   @sha "261cd30d8746a949f12dd858495bc728ff8156ee216704e8e94d384613513bae"
 
   test "current shared vectors keep source encoding and host decoding directional" do
@@ -35,7 +35,7 @@ defmodule MedFabric.Handheld.WireTest do
 
   test "codec inventory is the declared current Fabric schema" do
     schema =
-      File.read!(Path.expand("../../../build_support/acquisition_v3.json", __DIR__))
+      File.read!(Path.expand("../../exam/test/fixtures/acquisition_v3.json", __DIR__))
       |> JSON.decode!()
 
     assert Enum.sort(Map.keys(Wire.specification().source)) ==
