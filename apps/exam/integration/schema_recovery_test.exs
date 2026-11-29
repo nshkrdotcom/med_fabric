@@ -6,7 +6,6 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
   alias MedFabric.Domain.Evidence
   alias MedFabric.Domain.Review
   alias MedFabric.Exam.AcquisitionIngress
-  alias MedFabric.Exam.AcquisitionManifest
   alias MedFabric.Exam.AcquisitionRecovery
   alias MedFabric.Exam.IntegrationFixtures, as: F
   alias MedFabric.Interop.FhirClient
@@ -157,7 +156,9 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
              })
 
     {:ok, %{root: owned_root, token: token}} =
-      GenServer.call(c.root_owner, {:med_ex_root_ownership, c.artifact_dir})
+      F.run_owned(fn ->
+        GenServer.call(c.root_owner, {:med_ex_root_ownership, c.artifact_dir})
+      end)
 
     proof = %{
       root: owned_root,
@@ -167,13 +168,13 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
       manifests: %{}
     }
 
-    assert {:ok, ^digest} = Recovery.reconcile(c.db, bytes, digest, proof)
+    assert {:ok, ^digest} = F.run_owned(fn -> Recovery.reconcile(c.db, bytes, digest, proof) end)
     {:ok, body} = Evidence.pulse_rate(76, DateTime.utc_now(), "clinician")
     assert {:ok, _} = Records.put_manual(c.db, "encounter", "post_cutpoint", "clinician", body)
     assert {:ok, :ok} = Recovery.block(c.db, cut)
 
     assert {:error, :missing_or_changed_post_cut_point_facts} =
-             Recovery.reconcile(c.db, bytes, digest, proof)
+             F.run_owned(fn -> Recovery.reconcile(c.db, bytes, digest, proof) end)
 
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
   end
@@ -186,16 +187,16 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     {:ok, _} = AcquisitionIngress.call(writer, {:frame, F.frame()})
     {:ok, _} = AcquisitionIngress.call(writer, :checkpoint)
     {:ok, _} = AcquisitionIngress.call(writer, {:finish, "1", "2", nil})
-    _digest = F.finalize(c, bind)
+    assert {:ok, _digest} = F.finalize(c, bind)
     [[cut]] = AcquisitionSessions.rows(c.db, "SELECT pg_current_wal_lsn()::text", [])
     {:ok, :ok} = Recovery.block(c.db, cut)
-    assert {:ok, inventory} = AcquisitionRecovery.inventory(c)
-    assert {:ok, _} = AcquisitionRecovery.reconcile(c, inventory.bytes, inventory.digest)
+    assert {:ok, inventory} = inventory(c)
+    assert {:ok, _} = reconcile(c, inventory.bytes, inventory.digest)
     {:ok, :ok} = Recovery.block(c.db, cut)
     File.mkdir_p!(Path.join([root, "acquisitions-v3", String.duplicate("a", 64)]))
 
     assert {:error, :unaccounted_acquisition_artifacts} =
-             AcquisitionRecovery.reconcile(c, inventory.bytes, inventory.digest)
+             reconcile(c, inventory.bytes, inventory.digest)
 
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
   end
@@ -250,14 +251,14 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
       Deliveries.record_attempt_outcome(c.db, claim, {:unknown, :response_lost})
 
     {:ok, :ok} = Recovery.block(c.db, cut)
-    {:ok, later} = AcquisitionRecovery.inventory(c)
+    {:ok, later} = inventory(c)
 
     schema = "older_test_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     AcquisitionSessions.rows(c.db, "CREATE SCHEMA " <> schema, [])
 
     on_exit(fn ->
       {:ok, cleanup} = Postgres.start_link(url: System.fetch_env!("DATABASE_URL"))
-      AcquisitionSessions.rows(cleanup, "DROP SCHEMA " <> schema <> " CASCADE", [])
+      Postgrex.query!(Postgres.pool(cleanup), "DROP SCHEMA " <> schema <> " CASCADE", [])
       GenServer.stop(cleanup)
     end)
 
@@ -281,9 +282,17 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     {:ok, :ok} = Recovery.block(old, cut)
 
     assert {:error, :missing_or_changed_post_cut_point_facts} =
-             AcquisitionRecovery.reconcile(%{c | db: old}, later.bytes, later.digest)
+             reconcile(%{c | db: old}, later.bytes, later.digest)
 
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(old)
     assert [[0]] = AcquisitionSessions.rows(old, "SELECT count(*) FROM observations", [])
+  end
+
+  defp inventory(context) do
+    F.run_owned(fn -> AcquisitionRecovery.inventory(context) end)
+  end
+
+  defp reconcile(context, bytes, digest) do
+    F.run_owned(fn -> AcquisitionRecovery.reconcile(context, bytes, digest) end)
   end
 end

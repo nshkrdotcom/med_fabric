@@ -56,7 +56,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
 
     assert {:ok, %{phase: "settlement_pending"}} = AcquisitionManifest.finish(c, bind, %{})
     assert {:ok, %{phase: "settlement_pending"}} = AcquisitionManifest.finish(c, bind, %{})
-    assert {:ok, digest} = AcquisitionManifest.run(c, bind.id)
+    assert {:ok, digest} = IntegrationFixtures.run_finalization(c, bind.id)
 
     assert {:ok, %{phase: "sealed", digest: ^digest, disposition: "finished"}} =
              AcquisitionManifest.finish(c, bind, %{})
@@ -77,29 +77,23 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     assert manifest["schema"] == "medfabric.acquisition-manifest.v3"
     [segment] = manifest["streams"]["audio"]["index"]["segments"]
 
-    assert {:ok, ^spec, _, <<1::little-16, -2::little-signed-16>>} =
-             AcquisitionWorkflow.segment(
-               c,
-               "encounter",
-               bind.id,
-               "clinician",
-               digest,
-               "audio",
-               segment["first_sample"],
-               segment["sha256"]
-             )
+    read_segment = fn actor ->
+      IntegrationFixtures.run_owned(fn ->
+        AcquisitionWorkflow.segment(
+          c,
+          "encounter",
+          bind.id,
+          actor,
+          digest,
+          "audio",
+          segment["first_sample"],
+          segment["sha256"]
+        )
+      end)
+    end
 
-    assert {:error, _} =
-             AcquisitionWorkflow.segment(
-               c,
-               "encounter",
-               bind.id,
-               "patient",
-               digest,
-               "audio",
-               segment["first_sample"],
-               segment["sha256"]
-             )
+    assert {:ok, ^spec, _, <<1::little-16, -2::little-signed-16>>} = read_segment.("clinician")
+    assert {:error, _} = read_segment.("patient")
 
     File.write!(
       Path.join(
@@ -109,17 +103,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
       <<0, 0, 0, 0>>
     )
 
-    assert {:error, _} =
-             AcquisitionWorkflow.segment(
-               c,
-               "encounter",
-               bind.id,
-               "clinician",
-               digest,
-               "audio",
-               segment["first_sample"],
-               segment["sha256"]
-             )
+    assert {:error, _} = read_segment.("clinician")
   end
 
   test "a test-only SQL projection fault preserves actual D for a fresh authenticated handoff", %{
@@ -180,7 +164,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
 
     assert {:ok, :ok} = Encounters.close(c.db, "encounter", "clinician")
     assert :ok = AcquisitionExpiry.sweep_one(c, bind.id)
-    assert {:ok, digest} = AcquisitionManifest.run(c, bind.id)
+    assert {:ok, digest} = IntegrationFixtures.run_finalization(c, bind.id)
 
     [[manifest]] =
       S.rows(c.db, "SELECT body FROM acquisition_manifests WHERE acquisition_id=$1", [bind.id])
@@ -192,7 +176,9 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     assert Enum.any?(manifest["facts"], &(&1["body"]["trailing_loss"] == "unknown"))
 
     assert {:ok, _} =
-             AcquisitionManifest.verify_review(c, "encounter", bind.id, "clinician", digest)
+             IntegrationFixtures.run_owned(fn ->
+               AcquisitionManifest.verify_review(c, "encounter", bind.id, "clinician", digest)
+             end)
   end
 
   test "an expired source with no physical evidence has explicit absence and no fabricated terminal",
@@ -201,7 +187,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     {bind, _, _, _} = IntegrationFixtures.browser(c)
     {:ok, :ok} = Encounters.close(c.db, "encounter", "clinician")
     assert :ok = AcquisitionExpiry.sweep_one(c, bind.id)
-    assert {:ok, digest} = AcquisitionManifest.run(c, bind.id)
+    assert {:ok, digest} = IntegrationFixtures.run_finalization(c, bind.id)
     {:ok, manifest} = AcquisitionManifest.promoted(c, "encounter", bind.id, "clinician", digest)
     assert manifest["streams"]["audio"] == %{"state" => "no_evidence"}
 
@@ -255,7 +241,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
                [bind.id]
              )
 
-    assert {:ok, _} = AcquisitionManifest.run(c, bind.id)
+    assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
   end
 
   test "pre-freeze resource refusal is bounded and reports unavailable settlement", %{
@@ -325,7 +311,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     assert {:ok, :ok} =
              S.retry_verification(c.db, "encounter", bind.id, "clinician", frozen.digest)
 
-    assert {:ok, _} = AcquisitionManifest.run(c, bind.id)
+    assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
 
     assert S.rows(c.db, "SELECT digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [
              bind.id

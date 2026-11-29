@@ -191,7 +191,13 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     {:ok, %{phase: "settlement_pending"}} =
       AcquisitionManifest.finish(context, bind, final)
 
-    {:ok, digest} = AcquisitionManifest.run(context, bind.id)
-    digest
+    run_finalization(context, bind.id)
   end
+
+  def run_finalization(context, acquisition),
+    do: run_owned(fn -> AcquisitionManifest.run(context, acquisition) end)
+
+  # The root lock tracks filesystem consumers, which must exit normally.
+  # ExUnit shuts down its test process with :shutdown.
+  def run_owned(operation), do: operation |> Task.async() |> Task.await(10_000)
 end
