@@ -420,6 +420,7 @@ if ((start <= 2)); then
   done
   if ((start == 2)); then
     run_at 900 "$sdk" env MIX_ENV=test elixir build_support/run_project_qc.exs compile
+    for project in core/med_core core/med_capture; do run_at 600 "$sdk/$project" env MIX_ENV=test elixir "$sdk/build_support/run_project_qc.exs" compile; done
   fi
   run_at 600 "$sdk" env MIX_ENV=test mix run --no-start --no-compile build_support/check_architecture.exs
   phase_end
