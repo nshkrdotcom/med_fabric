@@ -449,7 +449,7 @@ if ((start <= 4)); then
     for lock in "$fabric"/apps/*/mix.lock "$fabric"/core/*/mix.lock "$fabric/mix.lock" "$fabric/tools/maintainer/mix.lock" "$sdk/tools/maintainer/mix.lock"; do registry_locks+=(--registry-lock "$lock"); done
     # Reuse the builder's exact synchronization implementation, without its
     # public sync command repeating the complete SDK quality matrix.
-    run_at 1800 "$sdk" build_support/check_consumers.sh --registry --prepared-packages "${registry_locks[@]}" --evidence "$candidates/sync-registry" -- build_support/prepare_candidates.sh _sync "$candidates"
+    run_at 1800 "$sdk" build_support/check_consumers.sh --registry --prepared-packages "${registry_locks[@]}" --evidence "$candidates/sync-registry" -- "$sdk/build_support/prepare_candidates.sh" _sync "$candidates"
   fi
   if [[ -n $(git -C "$fabric" status --porcelain) ]]; then
     banner "Candidate locks changed. Review $run/med_fabric.patch and rerun with --candidates $candidates."
