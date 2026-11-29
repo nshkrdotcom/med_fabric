@@ -36,8 +36,8 @@ run_at() {
     printf '%q ' "$@"
     printf '\n'
   } >> "$log"
-  (cd "$directory"; timeout --signal=TERM --kill-after=30s "${seconds}s" "$@") >> "$log" 2>&1 || status=$?
-  printf '[%s] stage=%s exit=%s\n' "$(date -u +%FT%TZ)" "$stage" "$status" >> "$log"
+  (cd "$directory" && timeout --signal=TERM --kill-after=30s "${seconds}s" "$@") >> "$log" 2>&1 || status=$?
+  printf '[%s] stage=%s exit=%s\n' "$(date -u +%FT%TZ)" "$(failure_stage)" "$status" >> "$log"
   if ((status)); then
     banner "FAIL stage=$(failure_stage) exit=$status; command and output: $log"
     printf 'Failing command: ' >&3; printf '%q ' "$@" >&3; printf '\n' >&3
@@ -50,6 +50,15 @@ phase_end() { printf 'PASS\n' > "$run/$stage.status"; banner "PASS  $stage"; }
 
 clean() {
   [[ -z $(git -C "$1" status --porcelain) ]] || fail "Review and commit source or lock changes before rerunning: $1"
+}
+check_candidate_revisions() {
+  local manifest="$candidates/candidate-inputs.json"
+  [[ -f "$manifest" && ! -L "$manifest" ]] || fail 'Use --from candidates to build the six release archives before resuming slow.'
+  jq -e --arg sdk "$(git -C "$sdk" rev-parse HEAD)" --arg fabric "$(git -C "$fabric" rev-parse HEAD)" '
+    .schema == "medfabric.detached_inputs.v2" and .registry == "candidate" and
+    (.packages | keys == ["med_ex","med_ex_opus","med_ex_rtc","mf_exam","mf_handheld","mf_preview"] and
+      all(to_entries[]; .value.source_revision == (if .key | startswith("med_ex") then $sdk else $fabric end)))
+  ' "$manifest" >/dev/null || fail 'Candidate manifest must match both current release commits. Rebuild with --from candidates and omit --candidates.'
 }
 select_sources() {
   [[ ! -e "$fabric/.mix_sources.json" && ! -L "$fabric/.mix_sources.json" ]] || fail 'Unexpected source selector in the qualification worktree'
@@ -111,7 +120,6 @@ if [[ $internal == __* ]]; then
       start=$(cat "$run/start-index")
       manifest="$candidates/candidate-inputs.json"
       if ((start <= 4)); then
-        phase_begin candidates
         run_at 1200 "$sdk" bash "$sdk/qualification/check_installed.sh" "$run/sdk-installed" "$manifest"
         # Validate actual artifacts emitted by the installed standalone consumer.
         run_at 120 "$sdk" python3 "$sdk/qualification/verify_outputs.py" "$run/sdk-installed/output"
@@ -267,6 +275,9 @@ candidates=$(realpath -m -- "${candidates:-$run/candidates}")
 case "$candidates/" in "$run/worktrees/"*) fail 'Candidate evidence must be outside worktrees';; esac
 printf '%s\n' "$candidates" > "$run/candidates-path"
 clean "$sdk"; clean "$fabric"
+if ! $preflight && { ((start > 4)) || [[ -e "$candidates/candidate-inputs.json" ]]; }; then
+  check_candidate_revisions
+fi
 
 for command in git sha256sum timeout openssl npm node erl elixir python3; do
   command -v "$command" >> "$log" ||
@@ -391,9 +402,9 @@ run_at 1800 "$sdk" mix setup
 if ((start <= 3)); then
   run_at 1800 "$fabric" mix setup
 else
-  run_at 600 "$fabric" bash -c 'mix deps.get && mix deps.compile'
+  run_at 600 "$fabric" mix setup --project . --locked
 fi
-if ((start >= 2)); then phase_end; fi
+if ((start >= 2 && start <= 4)); then phase_end; fi
 if ((start <= 1)); then
   for environment in dev test prod; do
     for project in "${sdk_apps[@]}"; do run_at 900 "$sdk/$project" env MIX_ENV="$environment" elixir "$sdk/build_support/run_project_qc.exs" compile; done
@@ -442,11 +453,10 @@ if ((start <= 3)); then
   phase_end
 fi
 clear_sources
-if ((start <= 4)); then phase_begin candidates; else phase_begin diagnostic-setup; fi
+if ((start <= 4)); then phase_begin candidates; fi
 clean "$sdk"; clean "$fabric"
 # Detached worktrees start without Weld outputs, including when archives were retained.
 run_at 1800 "$sdk" build_support/prepare_qualification.sh "$run/sdk-prepared"
-if ((start > 4)); then phase_end; fi
 if ((start <= 4)); then
   if [[ ! -f "$candidates/upstream.json" ]]; then
     [[ ! -e "$candidates" && ! -L "$candidates" ]] || fail 'New candidate directory must not exist without a verified upstream record'
@@ -468,18 +478,8 @@ if ((start <= 4)); then
     run_at 2400 "$sdk" build_support/prepare_candidates.sh build "$candidates"
   fi
 fi
-[[ -f "$candidates/candidate-inputs.json" && ! -L "$candidates/candidate-inputs.json" ]] || fail 'A complete actual six-archive candidate manifest is required'
-stage=candidates
-run_at 30 "$sdk" python3 - "$candidates/candidate-inputs.json" "$sdk" "$fabric" <<'PY'
-import json,subprocess,sys
-from pathlib import Path
-manifest,sdk,fabric=map(Path,sys.argv[1:]); value=json.loads(manifest.read_text())
-assert value['schema']=='medfabric.detached_inputs.v2' and value['registry']=='candidate'
-assert set(value['packages'])=={'med_ex','med_ex_opus','med_ex_rtc','mf_exam','mf_handheld','mf_preview'}
-for name,p in value['packages'].items():
- repo=sdk if name.startswith('med_ex') else fabric
- assert p['source_revision']==subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip(),name
-PY
+check_candidate_revisions
+if ((start > 4)); then phase_end; fi
 # One live signed registry covers installed S9 and every final native/soak gate.
 run_at 36000 "$sdk" build_support/check_consumers.sh --registry --registry-manifest "$candidates/candidate-inputs.json" --evidence "$run/installed-registry" -- bash "$self" __registry "$run"
 clean "$sdk"; clean "$fabric"
