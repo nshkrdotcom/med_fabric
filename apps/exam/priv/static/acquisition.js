@@ -85,6 +85,22 @@ export function handoff(previous,next,binding) {
       previous.durable_sequence !== next.durable_sequence || previous.durable_sample !== next.durable_sample) receiptError("unverified_handoff");
   return next;
 }
+function verifyOpenHandoff(local, receipt, proof) {
+  const ancestors = Object.hasOwn(proof,"ancestors") ? proof.ancestors : [];
+  if (proof.asserted_by !== "authenticated_host" || !Array.isArray(ancestors) || ancestors.length >= 32 ||
+      Object.keys(proof).some(key => !["asserted_by","previous","imported","successor","ancestors"].includes(key))) receiptError("unverified_handoff");
+  const binding = {authority:"authenticated_host", authenticated:true, quiescent:true};
+  let previous = parseReceipt(proof.previous,true);
+  handoff(previous,receipt,{...binding,previous,successor:proof.successor,imported:proof.imported});
+  for (const ancestor of ancestors) parseReceipt(ancestor,true);
+  if (!local) return;
+  for (const parent of ancestors) {
+    if (local.fence === previous.fence) break;
+    handoff(parent,previous,{...binding,previous:parent,successor:previous,imported:parent});
+    previous = parent;
+  }
+  observe(local,previous);
+}
 function receiptError(code) { throw Object.assign(new Error(code),{code}); }
 export function parseReceipt(value, durable = false) {
   try {
@@ -209,12 +225,11 @@ export class BrowserAcquisition {
       ["connection","fence","journal_id"].some(key=>!this.identifier(candidateBinding[key])))throw new Error("Wrong stream authority");
     const receipt=parseReceipt(opened.receipt,true);
     if(receipt.descriptor_ref!==this.descriptor.descriptor_ref||receipt.source_epoch!==String(this.epoch)||receipt.stream_id!=="audio"||receipt.fence!==candidateBinding.fence||receipt.journal_id!==candidateBinding.journal_id)throw new Error("Wrong admitted receipt");
-    if(previous&&previous.fence!==receipt.fence){
-      const h=opened.handoff;
-      if(!h||h.asserted_by!=="authenticated_host")throw new Error("Missing verified handoff");
-      observe(previous,parseReceipt(h.previous,true));
-      handoff(h.previous,receipt,{authority:"authenticated_host",authenticated:true,quiescent:true,previous:h.previous,successor:h.successor,imported:h.imported});
-    }else if(previous)observe(previous,receipt);
+    if (opened.handoff && (!previous || previous.fence !== receipt.fence)) {
+      verifyOpenHandoff(previous, receipt, opened.handoff);
+    } else if (previous) {
+      observe(previous, receipt);
+    }
     if(this.terminal&&(opened.type!=="stream_closed"||opened.terminal!==this.terminal.terminal||!exactPrefix(receipt,this.terminal.receipt)))throw new Error("Terminal proof changed");
     if(opened.type==="stream_closed")this.verifyTerminal(opened,receipt);
     this.cover(receipt);

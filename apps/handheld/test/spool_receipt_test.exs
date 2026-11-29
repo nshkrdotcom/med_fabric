@@ -2,7 +2,7 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
   use ExUnit.Case, async: true
   alias MedEx.Receipt
   alias MedEx.Wire.FrameV1
-  alias MedFabric.Handheld.{Paired, Spool}
+  alias MedFabric.Handheld.{Paired, Spool, Wire}
   alias MedFabric.Handheld.Spool.{Batch, Plan}
 
   setup do
@@ -193,6 +193,60 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
 
     assert {:error, :stale_binding} =
              Spool.ack(c.spool, "audio", initial["binding"], receipt(c.spec, 3, 3, 5))
+  end
+
+  test "missed opens require verified journal ancestry back to the stored ACK", c do
+    for n <- 0..2, do: put(c, n, n)
+    local = receipt(c.spec, 0, 0, 1)
+    assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, reply(local, 1, "old"))
+    persisted = File.read!(Path.join([c.root, "audio", "ack.json"]))
+    imported = receipt(c.spec, 2, 2, 3)
+
+    [first_missed, second_missed, current] =
+      for id <- ~w(b c d) do
+        %{
+          imported
+          | "fence" => id,
+            "journal_id" => "j-" <> id,
+            "journal_generation" => "1",
+            "journal_digest" => MedEx.Serialization.sha256(id)
+        }
+      end
+
+    handoff = %{
+      "previous" => second_missed,
+      "successor" => current,
+      "imported" => second_missed,
+      "asserted_by" => "authenticated_host"
+    }
+
+    fresh = reply(current, 4, "online")
+
+    for invalid <- [
+          handoff,
+          Map.put(handoff, "ancestors", [first_missed]),
+          Map.put(handoff, "ancestors", [
+            first_missed,
+            %{local | "journal_digest" => String.duplicate("f", 64)}
+          ]),
+          Map.put(handoff, "ancestors", [%{first_missed | "durable_sample" => "1"}, imported]),
+          Map.put(handoff, "ancestors", [%{first_missed | "journal_generation" => "2"}, imported]),
+          Map.put(handoff, "imported", first_missed)
+          |> Map.put("ancestors", [first_missed, imported])
+        ] do
+      assert {:error, _} =
+               Spool.activate(c.spool, "audio", c.spec, Map.put(fresh, "handoff", invalid))
+
+      assert File.read!(Path.join([c.root, "audio", "ack.json"])) == persisted
+      assert {:ok, _} = Spool.get(c.spool, "audio", {0, 0})
+    end
+
+    valid = Map.put(handoff, "ancestors", [first_missed, imported])
+    message = fresh |> Map.put("handoff", valid) |> Map.put("schema", "medfabric.acquisition.v3")
+    assert {:ok, decoded} = Wire.decode(JSON.encode!(message))
+    assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, decoded)
+    assert :absent = Spool.get(c.spool, "audio", {1, 1})
+    assert {:ok, _} = Spool.get(c.spool, "audio", {2, 2})
   end
 
   test "restart recovers synchronized tail and an ACK persisted before record deletion", c do

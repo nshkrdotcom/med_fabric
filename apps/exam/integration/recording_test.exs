@@ -9,6 +9,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
   alias MedFabric.Exam.{
     AcquisitionIngress,
     AcquisitionManifest,
+    AcquisitionWire,
     AcquisitionWorkflow,
     Context,
     IntegrationFixtures
@@ -337,7 +338,34 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     refute old.fence == current.fence
     assert proof["previous"] == Receipt.to_map(old)
 
+    assert :ok = AcquisitionIngress.call(successor, :retire)
+    {:ok, latest} = S.admit(c.db, principal, hello)
+
+    assert {:ok, owner, %{receipt: opened, handoff: proof}} =
+             AcquisitionIngress.open(c, latest, "audio", spec.descriptor_ref)
+
+    assert proof["ancestors"] == [Receipt.to_map(old)]
+    assert proof["previous"] == Receipt.to_map(current)
+    assert proof["successor"] == Receipt.to_map(opened)
+
+    binding = %{
+      "acquisition" => latest.id,
+      "profile" => "browser_microphone",
+      "generation" => to_string(latest.generation),
+      "connection" => latest.connection,
+      "stream" => "audio",
+      "fence" => opened.fence,
+      "journal_id" => opened.journal_id
+    }
+
+    assert {:ok, _} =
+             AcquisitionWire.encode("durable", %{
+               "binding" => binding,
+               "handoff" => proof,
+               "receipt" => Receipt.to_map(opened)
+             })
+
     assert {:ok, %{terminal: true}} =
-             AcquisitionIngress.call(successor, {:finish, "0", "0", "source_interrupted"})
+             AcquisitionIngress.call(owner, {:finish, "0", "0", "source_interrupted"})
   end
 end

@@ -497,30 +497,36 @@ defmodule MedFabric.Exam.AcquisitionIngress do
          {:ok, opts} <- prepare_successor(opts, prior),
          {:ok, %{writer: writer, receipt: receipt}} <-
            open_writer(context, bind, attempt.fence, opts) do
-      handoff =
-        if prior do
-          :ok =
-            Receipt.handoff(prior.receipt, receipt, %{
-              authority: :verified_storage,
-              authenticated: true,
-              quiescent: true,
-              previous: prior.receipt,
-              successor: receipt,
-              imported: prior
-            })
-
-          %{
-            "previous" => Receipt.to_map(prior.receipt),
-            "successor" => Receipt.to_map(receipt),
-            "imported" => Receipt.to_map(prior.receipt),
-            "asserted_by" => "authenticated_host"
-          }
-        end
-
-      {:ok, %{receipt: receipt, handoff: handoff, terminal: false}, writer}
+      {:ok, %{receipt: receipt, handoff: handoff(prior, receipt), terminal: false}, writer}
     else
       false -> {:error, :readmission_required}
       error -> error
+    end
+  end
+
+  defp handoff(nil, _), do: nil
+
+  defp handoff(prior, receipt) do
+    :ok =
+      Receipt.handoff(prior.receipt, receipt, %{
+        authority: :verified_storage,
+        authenticated: true,
+        quiescent: true,
+        previous: prior.receipt,
+        successor: receipt,
+        imported: prior
+      })
+
+    proof = %{
+      "previous" => Receipt.to_map(prior.receipt),
+      "successor" => Receipt.to_map(receipt),
+      "imported" => Receipt.to_map(prior.receipt),
+      "asserted_by" => "authenticated_host"
+    }
+
+    case prior.provenance.ancestor_receipts do
+      [] -> proof
+      ancestors -> Map.put(proof, "ancestors", Enum.map(ancestors, &Receipt.to_map/1))
     end
   end
 

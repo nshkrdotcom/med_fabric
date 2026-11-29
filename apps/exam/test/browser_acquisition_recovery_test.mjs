@@ -58,6 +58,7 @@ class Clock {
 function harness(options = {}) {
   const clock = new Clock();
   const statuses = [], sockets = [], posts = [], requests = [], frames = [], hashes = [], mediaReady = [];
+  const ancestors = [];
   const effects = {frames: [], gaps: [], terminals: 0, seals: 0};
   let receipt, volatile = [], terminal = null, currentBinding, serial = 0, client, finalPolls = 0;
   const faults = (options.faults || []).map(fault => ({...fault, used: false}));
@@ -85,7 +86,7 @@ function harness(options = {}) {
     const item = {socket, msg, ...(binary ? {bytes} : {})};
     requests.push(item);
     if (binary) frames.push(item);
-    const fault = faults.find(f => !f.used && f.type === msg.type);
+    const fault = faults.find(f => !f.used && f.type === msg.type && (!f.socket || f.socket === socket.number));
     if (fault) fault.used = true;
     if (fault?.action === "dropBefore") { socket.drop(); return; }
     if (fault?.action === "hold") return;
@@ -107,7 +108,9 @@ function harness(options = {}) {
       currentBinding = {...currentBinding, connection: "stream-" + socket.number, stream: "audio", fence: receipt.fence, journal_id: receipt.journal_id};
       result = {...result, type: terminal ? "stream_closed" : "durable", binding: currentBinding, receipt: clone(receipt),
         credit_frames: terminal?0:(options.creditFrames || 28), credit_bytes: terminal?0:(options.creditBytes || 262144),
-        ...(terminal || {}), ...(previous && !terminal ? {handoff: {asserted_by: "authenticated_host", previous, successor: clone(receipt), imported: previous}} : {})};
+        ...(terminal || {}), ...(previous && !terminal ? {handoff: {asserted_by: "authenticated_host", previous, successor: clone(receipt), imported: previous,
+          ...(ancestors.length ? {ancestors: [...ancestors]} : {})}} : {})};
+      if (previous && !terminal) ancestors.unshift(previous);
     } else if (binary) {
       volatile.push({kind: "frame", bytes, sequence: String(BigInt(sequence) + 1n), sample: String(BigInt(first) + BigInt(header.getUint32(36)))});
       if(fault?.action === "dropAfter")socket.drop();
@@ -262,6 +265,20 @@ test("fresh refusal retires the entire binding and replays retained bytes after 
   assert.equal(h.sockets[0].readyState,3);assert.equal(h.a.pending.get("0").buffer,buffer);assert.equal(h.a.inflight,1);
   await h.clock.advance(250);await h.clock.result(h.a.finish());
   assert.equal(h.posts.length,2);assert.equal(h.effects.frames.length,1);assert.deepEqual(h.frames[0].bytes,h.frames[1].bytes);
+});
+
+test("two missed open replies replay pending audio through verified journal ancestry", async () => {
+  const h = harness({faults: [
+    {type: "frame", action: "refuse"},
+    {type: "open_stream", socket: 2, action: "dropAfter"},
+    {type: "open_stream", socket: 3, action: "dropAfter"}
+  ]});
+  await h.start();
+  h.emit();
+  await h.clock.flush();
+  await h.clock.result(h.a.finish());
+  assert.equal(h.sockets.length, 4);
+  assert.deepEqual(h.effects.frames, [h.frames[0].bytes]);
 });
 
 for(const phase of ["checkpoint","gap","finish_stream","finish_acquisition"])for(const action of ["dropBefore","dropAfter"])test(`current recovery ${phase} ${action}`,async()=>{

@@ -86,7 +86,9 @@ terminal fact with its receipt, status and optional reason, not an index digest.
 Activation parses before field access, checks exact identity and monotonic
 progression, then independently proves local coverage. A changed fence requires
 an authenticated host handoff of the actual previous receipt, successor and
-imported prefix. The device verifies the assertion and its retained coverage;
+imported prefix. When earlier open replies were lost, the host also supplies
+verified ancestor receipts, newest first. The device checks each intervening
+identity-only journal back to its stored ACK. The device verifies the assertion and its retained coverage;
 it does not claim to have read the host's filesystem.
 
 Before reclaiming, reverify each complete relevant batch and synchronize the

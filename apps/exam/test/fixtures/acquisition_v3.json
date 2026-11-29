@@ -49,6 +49,12 @@
     "durable_sequence",
     "durable_sample"
   ],
+  "handoff": {
+    "required": ["asserted_by", "previous", "successor", "imported"],
+    "optional": ["ancestors"],
+    "asserted_by": "authenticated_host",
+    "ancestors": "Verified imported journal tail receipts before previous, ordered from its parent to the oldest, with at most 31 entries."
+  },
   "binding_fields": [
     "acquisition",
     "profile",

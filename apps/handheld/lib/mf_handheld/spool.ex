@@ -951,39 +951,50 @@ defmodule MedFabric.Handheld.Spool do
            "imported" => imported,
            "asserted_by" => "authenticated_host"
          } = proof
-       )
-       when map_size(proof) == 4 do
-    with {:ok, host_previous} <- Receipt.parse(previous),
-         :ok <- prior_compatible(local, host_previous) do
-      Receipt.handoff(host_previous, receipt, %{
-        previous: previous,
-        successor: successor,
-        imported: imported,
-        authenticated: true,
-        quiescent: true,
-        authority: :authenticated_host
-      })
+       ) do
+    ancestors = Map.get(proof, "ancestors", [])
+
+    with true <- Map.keys(proof) -- ~w(asserted_by imported previous successor ancestors) == [],
+         true <-
+           is_list(ancestors) and
+             length(ancestors) < MedEx.RecordingLimits.maximum().predecessor_depth,
+         {:ok, host_previous} <- Receipt.parse(previous),
+         :ok <-
+           Receipt.handoff(host_previous, receipt, host_assertion(previous, successor, imported)) do
+      verify_ancestors(local, host_previous, ancestors)
+    else
+      false -> {:error, :unverified_handoff}
+      error -> error
     end
   end
 
   defp verify_handoff(_, _, _), do: {:error, :unverified_handoff}
 
-  defp prior_compatible(nil, _), do: :ok
+  defp verify_ancestors(nil, _, _), do: :ok
 
-  defp prior_compatible(local, host_previous) do
-    if local.fence == host_previous.fence and local.journal_id == host_previous.journal_id do
-      Receipt.observe(local, host_previous)
-    else
-      if local.stream_id == host_previous.stream_id and
-           local.descriptor_ref == host_previous.descriptor_ref and
-           local.source_epoch == host_previous.source_epoch and
-           host_previous.durable_sequence >= local.durable_sequence and
-           host_previous.durable_sample >= local.durable_sample do
-        :ok
-      else
-        {:error, :unverified_handoff}
-      end
+  defp verify_ancestors(%{fence: fence} = local, %{fence: fence} = previous, _),
+    do: Receipt.observe(local, previous)
+
+  defp verify_ancestors(local, previous, [parent | rest]) do
+    # A source that missed the open reply could not write to that journal.
+    # Its imported tail must therefore still be its generation-one receipt.
+    with {:ok, parent} <- Receipt.parse(parent),
+         :ok <- Receipt.handoff(parent, previous, host_assertion(parent, previous, parent)) do
+      verify_ancestors(local, parent, rest)
     end
+  end
+
+  defp verify_ancestors(_, _, []), do: {:error, :unverified_handoff}
+
+  defp host_assertion(previous, successor, imported) do
+    %{
+      previous: previous,
+      successor: successor,
+      imported: imported,
+      authenticated: true,
+      quiescent: true,
+      authority: :authenticated_host
+    }
   end
 
   defp covered(stream, receipt) do

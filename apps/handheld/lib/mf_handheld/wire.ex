@@ -203,9 +203,15 @@ defmodule MedFabric.Handheld.Wire do
     do: is_map(value) and bounded?(value, 0)
 
   defp field?({"handoff", value}) when is_map(value) do
-    Enum.sort(Map.keys(value)) == ~w(asserted_by imported previous successor) and
-      value["asserted_by"] == "authenticated_host" and
-      Enum.all?(~w(previous successor imported), &match?({:ok, _}, Receipt.parse(value[&1])))
+    ancestors = Map.get(value, "ancestors", [])
+
+    Map.keys(value) -- ~w(asserted_by imported previous successor ancestors) == [] and
+      value["asserted_by"] == "authenticated_host" and is_list(ancestors) and
+      length(ancestors) < MedEx.RecordingLimits.maximum().predecessor_depth and
+      Enum.all?(
+        [value["previous"], value["successor"], value["imported"] | ancestors],
+        &match?({:ok, _}, Receipt.parse(&1))
+      )
   end
 
   defp field?({"handoff", _}), do: false

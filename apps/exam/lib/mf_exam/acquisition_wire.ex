@@ -213,9 +213,16 @@ defmodule MedFabric.Exam.AcquisitionWire do
       is_map(value) and map_size(value) in 1..3 and
         Enum.all?(value, fn {k, v} -> k in ~w(audio ecg monitor) and v in 1..3 end)
 
-  defp field?({"handoff", value}) when is_map(value) and map_size(value) == 4 do
-    value["asserted_by"] == "authenticated_host" and
-      Enum.all?(~w(previous successor imported), &match?({:ok, _}, Receipt.parse(value[&1])))
+  defp field?({"handoff", value}) when is_map(value) do
+    ancestors = Map.get(value, "ancestors", [])
+
+    Map.keys(value) -- ~w(asserted_by imported previous successor ancestors) == [] and
+      value["asserted_by"] == "authenticated_host" and is_list(ancestors) and
+      length(ancestors) < MedEx.RecordingLimits.maximum().predecessor_depth and
+      Enum.all?(
+        [value["previous"], value["successor"], value["imported"] | ancestors],
+        &match?({:ok, _}, Receipt.parse(&1))
+      )
   end
 
   defp field?({"handoff", _}), do: false
