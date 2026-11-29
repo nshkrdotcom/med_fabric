@@ -381,14 +381,14 @@ fabric_apps=(core/domain core/store core/interop apps/exam apps/handheld apps/pr
 if ((start <= 3)); then select_sources; fi
 if ((start <= 1)); then
   phase_begin dependencies
-elif ((start <= 3 || start == 5)); then
+else
   phase_begin diagnostic-setup
 fi
 # Resumed diagnostics get fresh worktrees too. Restore their dependencies
 # rather than relying on caches from a previous checkout.
-if ((start <= 3 || start == 5)); then run_at 1800 "$sdk" mix setup; fi
+run_at 1800 "$sdk" mix setup
 if ((start <= 3)); then run_at 1800 "$fabric" mix setup; fi
-if ((start == 2 || start == 3 || start == 5)); then phase_end; fi
+if ((start >= 2)); then phase_end; fi
 if ((start <= 1)); then
   for environment in dev test prod; do
     for project in "${sdk_apps[@]}"; do run_at 900 "$sdk/$project" env MIX_ENV="$environment" elixir "$sdk/build_support/run_project_qc.exs" compile; done
@@ -436,15 +436,15 @@ if ((start <= 3)); then
   phase_end
 fi
 clear_sources
+if ((start <= 4)); then phase_begin candidates; else phase_begin diagnostic-setup; fi
+clean "$sdk"; clean "$fabric"
+# Detached worktrees start without Weld outputs, including when archives were retained.
+run_at 1800 "$sdk" build_support/prepare_qualification.sh "$run/sdk-prepared"
+if ((start > 4)); then phase_end; fi
 if ((start <= 4)); then
-  phase_begin candidates
-  clean "$sdk"; clean "$fabric"
   if [[ ! -f "$candidates/upstream.json" ]]; then
     [[ ! -e "$candidates" && ! -L "$candidates" ]] || fail 'New candidate directory must not exist without a verified upstream record'
     mkdir -m 0700 -- "$candidates" "$candidates/archives" "$candidates/before-locks"
-    # Real MedEx candidate Weld FIRST. This reuses the existing preparation
-    # implementation after the already completed progressive source phases.
-    run_at 1800 "$sdk" build_support/prepare_qualification.sh "$candidates/sdk-prepared"
     registry_locks=()
     for lock in "$fabric"/apps/*/mix.lock "$fabric"/core/*/mix.lock "$fabric/mix.lock" "$fabric/tools/maintainer/mix.lock" "$sdk/tools/maintainer/mix.lock"; do registry_locks+=(--registry-lock "$lock"); done
     # Reuse the builder's exact synchronization implementation, without its
