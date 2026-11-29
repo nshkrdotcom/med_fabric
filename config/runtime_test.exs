@@ -54,7 +54,7 @@ defmodule MedFabric.RuntimeConfigTest do
   end
 
   test "Preview refuses out-of-range configured ports", c do
-    for port <- [0, -1, 65536] do
+    for port <- [0, -1, 65_536] do
       update_config(c.preview, "port", port)
       assert_raise RuntimeError, ~r/Invalid Preview port/, fn -> read("preview") end
     end
