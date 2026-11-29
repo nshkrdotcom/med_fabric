@@ -381,6 +381,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       )
     else
       {:error, :control_busy} -> recover_connection(s)
+      {:error, {:database_busy, _}} -> recover_connection(s)
       _ -> denied(s)
     end
   end
@@ -621,6 +622,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       encode_reply(type, fields, s)
     else
       {:error, :control_busy} -> recover_connection(s)
+      {:error, {:database_busy, _}} -> recover_connection(s)
       _ -> denied(s)
     end
   end
