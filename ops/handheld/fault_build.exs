@@ -14,8 +14,9 @@ defmodule MedFabric.Qualification.FaultBuild do
     directory = Path.expand(directory)
     %{type: :directory, mode: mode} = File.lstat!(directory)
     if Bitwise.band(mode, 0o077) != 0, do: raise("Private fault-build directory required")
-    :ets.new(@table, [:named_table, :public, :set])
+    table = :ets.new(@table, [:named_table, :public, :set])
     :ets.insert(@table, {:directory, directory})
+    :ets.give_away(table, spawn(fn -> Process.sleep(:infinity) end), :ok)
 
     modules = [
       {MedFabric.Exam.AcquisitionIngress, %{start_writer: 1, checkpoint: 1, stage: 1, stall: 1}},
