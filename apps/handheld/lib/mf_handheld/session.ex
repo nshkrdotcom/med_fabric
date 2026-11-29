@@ -676,21 +676,34 @@ defmodule MedFabric.Handheld.Session do
     end
   end
 
-  defp monitor_feed(config, admission, hub) do
-    with {:ok, socket} <- Transport.connect(config, "monitor") do
-      try do
-        with {:ok, %{"type" => "monitor_credit", "binding" => binding}} <-
-               Transport.request(socket, "open_monitor", %{
+  defp monitor_feed(config, admission, hub, attempt \\ 1) do
+    with :ok <- current_control(hub, admission["binding"]),
+         {:ok, socket} <- Transport.connect(config, "monitor") do
+      result =
+        try do
+          case Transport.request(socket, "open_monitor", %{
                  "binding" => admission["binding"],
                  "lease" => admission["lease"],
                  "acquisition" => admission["binding"]["acquisition"],
                  "generation" => admission["binding"]["generation"]
                }) do
-          :ets.insert(hub, {:monitor_transport, self()})
-          send_latest(socket, binding, admission["binding"], hub, nil)
+            {:ok, %{"type" => "monitor_credit", "binding" => binding}} ->
+              :ets.insert(hub, {:monitor_transport, self()})
+              send_latest(socket, binding, admission["binding"], hub, nil)
+
+            {:error, reason} when reason in [:disconnected, :timeout] and attempt < 4 ->
+              :retry
+
+            _ ->
+              :ok
+          end
+        after
+          Transport.close(socket)
         end
-      after
-        Transport.close(socket)
+
+      if result == :retry do
+        Process.sleep(25 * attempt)
+        monitor_feed(config, admission, hub, attempt + 1)
       end
     end
   catch
