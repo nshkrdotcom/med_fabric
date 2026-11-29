@@ -461,14 +461,19 @@ defmodule MedFabric.Handheld.Session do
 
       try do
         tasks =
-          for {name, {_, spec}} <- sources do
+          for {{name, {_, spec}}, index} <- Enum.with_index(sources) do
             Task.Supervisor.async_nolink(uploads, fn ->
+              if index > 0, do: Process.sleep(50 * index)
               Paired.upload(config, spool[name], admission, name, spec)
             end)
           end
 
-        if config["preview"] == true,
-          do: Task.Supervisor.start_child(uploads, fn -> monitor_feed(config, admission, hub) end)
+        if config["preview"] == true do
+          Task.Supervisor.start_child(uploads, fn ->
+            Process.sleep(50 * map_size(sources))
+            monitor_feed(config, admission, hub)
+          end)
+        end
 
         with :ok <- control(config, socket, monitor, hub, tasks, admission, 0),
              {:ok, state} <-

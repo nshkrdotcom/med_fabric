@@ -241,10 +241,14 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:error, reason}
       when reason in [
              :control_busy,
+             :prior_effect_not_quiescent,
              :ingress_outcome_unknown,
              :readmission_required,
              :effect_in_flight
            ] ->
+        recover_connection(s)
+
+      {:error, {:database_busy, _}} ->
         recover_connection(s)
 
       _ ->
