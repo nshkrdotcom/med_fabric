@@ -46,7 +46,7 @@ defmodule MedFabric.Handheld.Wire do
     with false <- Map.has_key?(fields, "schema") or Map.has_key?(fields, "type"),
          :ok <- shape(message, @source),
          :ok <- source(message),
-         raw = CanonicalJSON.encode(message),
+         raw = JSON.encode!(message, &encode_json/2),
          true <- byte_size(raw) <= 16_384 do
       {:ok, raw}
     else
@@ -59,7 +59,8 @@ defmodule MedFabric.Handheld.Wire do
 
   def decode(raw, allowed \\ Map.keys(@host))
   def decode(raw, allowed) when is_binary(raw) and byte_size(raw) <= 16_384 do
-    with {:ok, %{"schema" => @schema, "type" => type} = message} <- CanonicalJSON.decode(raw),
+    with {:ok, %{"schema" => @schema, "type" => type} = message} <- JSON.decode(raw),
+         true <- JSON.encode!(message, &encode_json/2) == raw,
          true <- type in allowed,
          :ok <- shape(message, @host),
          :ok <- reply(message) do
@@ -71,6 +72,14 @@ defmodule MedFabric.Handheld.Wire do
     _ -> {:error, :invalid_message}
   end
   def decode(_, _), do: {:error, :message_limit}
+
+  # Acquisition messages allow bounded JSON integers alongside MEJ1 values.
+  defp encode_json(value, encoder) when is_map(value),
+    do: :json.encode_key_value_list(Enum.sort(value), encoder)
+
+  defp encode_json(value, encoder) when is_list(value), do: JSON.protocol_encode(value, encoder)
+  defp encode_json(value, _) when is_integer(value), do: Integer.to_string(value)
+  defp encode_json(value, _), do: CanonicalJSON.encode(value)
 
   defp shape(message, role) do
     with {required, allowed} <- role[message["type"]],

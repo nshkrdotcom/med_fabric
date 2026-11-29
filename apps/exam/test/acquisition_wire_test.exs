@@ -14,10 +14,11 @@ defmodule MedFabric.Exam.AcquisitionWireTest do
           if message=vector["message"],do: Wire.encode(message["type"],Map.drop(message,["schema","type"])),else: {:error,:raw_only_vector}
       end
       if vector["valid"] do
-        assert {:ok,value}=result,vector["id"]
+        assert match?({:ok, _}, result), vector["id"]
+        {:ok, value} = result
         if vector["sender"]=="host",do: assert(value==vector["raw"],vector["id"])
       else
-        assert {:error,_}=result,vector["id"]
+        assert match?({:error, _}, result), vector["id"]
       end
     end
   end

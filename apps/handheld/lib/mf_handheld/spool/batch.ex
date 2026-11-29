@@ -19,7 +19,7 @@ defmodule MedFabric.Handheld.Spool.Batch do
 
   def decode(bytes) when is_binary(bytes) and byte_size(bytes) in 45..@max_file do
     body_size = byte_size(bytes) - 32
-    <<body::binary-size(body_size), digest::binary-size(32)>> = bytes
+    <<body::binary-size(^body_size), digest::binary-size(32)>> = bytes
     with true <- :crypto.hash(:sha256, body) == digest,
          <<"MBQ1", count::unsigned-big-32, records::binary>> <- body,
          true <- count in 1..@max_records,
@@ -35,7 +35,7 @@ defmodule MedFabric.Handheld.Spool.Batch do
     do: {:ok, Enum.reverse(entries)}
   defp records(<<size::unsigned-big-32, rest::binary>>, count, offset, total, entries)
        when count > 0 and size in 1..@max_record and byte_size(rest) >= size and total + size <= @max_body do
-    <<raw::binary-size(size), tail::binary>> = rest
+    <<raw::binary-size(^size), tail::binary>> = rest
     records(tail, count - 1, offset + 4 + size, total + size,
       [%{raw: raw, offset: offset + 4, length: size} | entries])
   end

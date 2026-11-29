@@ -127,6 +127,10 @@ defmodule MedFabric.Preview.FeedTest do
   test "one request slot per viewer and finite global budget are released exactly once", %{
     config: _config
   } do
+    # A prior test can intentionally quarantine a request until restart.
+    :ok = Supervisor.terminate_child(MedFabric.Preview.Supervisor, Feed)
+    assert {:ok, _} = Supervisor.restart_child(MedFabric.Preview.Supervisor, Feed)
+
     token = make_ref()
     key = {"budget", "viewer", "session"}
     assert Feed.enter(key, token)

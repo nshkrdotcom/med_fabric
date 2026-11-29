@@ -1035,7 +1035,15 @@ defmodule MedFabric.Store.AcquisitionSessions do
     end, :urgent)
   end
 
-  def recovery_ids(db), do: for [id] <- rows(db, "SELECT a.id FROM acquisitions a JOIN acquisition_sessions s USING(id) WHERE a.state IN ('settlement_pending','finalizing') ORDER BY a.created_at LIMIT 64", []), do: id
+  def recovery_ids(db) do
+    for [id] <-
+          rows(
+            db,
+            "SELECT a.id FROM acquisitions a JOIN acquisition_sessions s USING(id) WHERE a.state IN ('settlement_pending','finalizing') ORDER BY a.created_at LIMIT 64",
+            []
+          ),
+        do: id
+  end
 
   def phase(db, id) do
     case rows(db, "SELECT state FROM acquisitions WHERE id=$1", [id]) do

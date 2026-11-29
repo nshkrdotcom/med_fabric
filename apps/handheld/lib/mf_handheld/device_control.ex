@@ -242,29 +242,33 @@ defmodule MedFabric.Handheld.DeviceControl do
   end
 
   defp internal_result(result) do
-    outcome =
-      case result["status"] do
-        "applied" -> :applied
-        "rejected" -> :rejected
-        "outcome_unknown" -> :outcome_unknown
-      end
-
-    first = result["application"]["first_sample"]
-
-    %{
+    identity = %{
       id: result["id"],
       fingerprint: result["fingerprint"],
       boot_id: result["boot"],
       target: result["target"],
-      generation: String.to_integer(result["generation"]),
-      outcome: outcome,
-      epoch: String.to_integer(result["epoch"]),
-      reason: result["reason"],
-      application: %{
-        observed_at: String.to_integer(result["application"]["observed_at"]),
-        first_sample: if(first == "unknown", do: :unknown, else: String.to_integer(first))
-      }
+      generation: String.to_integer(result["generation"])
     }
+
+    case result["status"] do
+      "applied" ->
+        first = result["application"]["first_sample"]
+
+        Map.merge(identity, %{
+          outcome: :applied,
+          epoch: String.to_integer(result["epoch"]),
+          application: %{
+            observed_at: String.to_integer(result["application"]["observed_at"]),
+            first_sample: if(first == "unknown", do: :unknown, else: String.to_integer(first))
+          }
+        })
+
+      "rejected" ->
+        Map.merge(identity, %{outcome: :rejected, reason: result["reason"]})
+
+      "outcome_unknown" ->
+        Map.put(identity, :outcome, :outcome_unknown)
+    end
   end
 
   defp current_authority?(state, authority) do

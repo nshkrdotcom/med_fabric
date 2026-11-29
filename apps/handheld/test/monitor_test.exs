@@ -9,7 +9,7 @@ defmodule MedFabric.Handheld.MonitorTest do
     File.chmod!(root, 0o700)
     on_exit(fn -> File.rm_rf!(root) end)
     table = :ets.new(:control_test, [:set, :public])
-    :ets.insert(table, {:authority, binding(), System.monotonic_time(:millisecond) + 30_000})
+    :ets.insert(table, {:authority, control_binding(), System.monotonic_time(:millisecond) + 30_000})
     {_, spec} = Paired.sources(%{"acquisition" => "acq", "device" => "device", "boot" => "boot", "seed" => 1})["audio"]
     {:ok, root: root, table: table, spec: spec}
   end
@@ -54,6 +54,8 @@ defmodule MedFabric.Handheld.MonitorTest do
     assert_receive {:med_ex_monitor, ^ticket, %{"status" => "rejected"} = result}, 1_000
     assert result["application"]["first_sample"] == "unknown"
     assert :sys.get_state(control).ledger["epoch"] == "0"
+    assert {:ok, query} = DeviceControl.control(control, c.table, :readback, command(), authority(5_000))
+    assert_receive {:med_ex_monitor, ^query, ^result}
   end
 
   test "capacity blocks new commands but exact cached readback remains available at 4096", c do
@@ -115,8 +117,8 @@ defmodule MedFabric.Handheld.MonitorTest do
   end
 
   defp command, do: %{"id" => "command", "fingerprint" => String.duplicate("a", 64), "boot" => "boot", "target" => "handheld_monitor", "generation" => "1", "expected_epoch" => "0", "gain" => "half", "op" => "set_monitor_gain"}
-  defp authority(ms), do: %{nonce: "nonce", generation: "1", boot: "boot", binding: binding(), deadline: System.monotonic_time(:millisecond) + ms}
-  defp binding, do: %{"acquisition" => "acq", "profile" => "paired_exam", "generation" => "1", "connection" => "control"}
+  defp authority(ms), do: %{nonce: "nonce", generation: "1", boot: "boot", binding: control_binding(), deadline: System.monotonic_time(:millisecond) + ms}
+  defp control_binding, do: %{"acquisition" => "acq", "profile" => "paired_exam", "generation" => "1", "connection" => "control"}
   defp frame(q, sample) do
     {:ok, raw} = FrameV1.encode(%FrameV1{stream_number: 1, source_epoch: 0, config_epoch: 0, sequence: q, first_sample: sample, sample_count: 960, payload: :binary.copy(<<4, 0>>, 960)})
     {q, raw, q + 1, sample + 960}

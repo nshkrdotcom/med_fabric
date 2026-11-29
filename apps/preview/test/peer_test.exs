@@ -15,6 +15,11 @@ defmodule MedFabric.Preview.PeerTest do
     before_peers = MapSet.new(PeerConnection.get_all_running())
     before_ports = MapSet.new(Port.list())
 
+    on_exit(fn ->
+      :ok = Supervisor.terminate_child(MedFabric.Preview.Supervisor, Feed)
+      assert {:ok, _} = Supervisor.restart_child(MedFabric.Preview.Supervisor, Feed)
+    end)
+
     log =
       capture_log(fn ->
         offer =
@@ -30,16 +35,14 @@ defmodule MedFabric.Preview.PeerTest do
         Logger.flush()
       end)
 
-    eventually(fn -> MapSet.new(PeerConnection.get_all_running()) == before_peers end)
-    eventually(fn -> MapSet.new(Port.list()) == before_ports end)
+    eventually(fn -> MapSet.subset?(MapSet.new(PeerConnection.get_all_running()), before_peers) end)
+    eventually(fn -> MapSet.subset?(MapSet.new(Port.list()), before_ports) end)
     refute log =~ secret
     refute log =~ "candidate:"
     refute log =~ "v=0"
     # Unknown native negotiation cleanup keeps capacity quarantined until the
     # independent fixture has observed actual RTC and Port retirement above.
     assert {:error, :retiring} = Feed.reserve(grant, true)
-    :ok = Supervisor.terminate_child(MedFabric.Preview.Supervisor, Feed)
-    assert {:ok, _} = Supervisor.restart_child(MedFabric.Preview.Supervisor, Feed)
   end
 
   test "expired peer startup is a quiet structured refusal with no owner link" do

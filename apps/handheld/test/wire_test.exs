@@ -19,10 +19,11 @@ defmodule MedFabric.Handheld.WireTest do
           end
       end
       if vector["valid"] do
-        assert {:ok, value} = result, vector["id"]
+        assert match?({:ok, _}, result), vector["id"]
+        {:ok, value} = result
         if vector["sender"] == "source", do: assert(value == vector["raw"], vector["id"])
       else
-        assert {:error, _} = result, vector["id"]
+        assert match?({:error, _}, result), vector["id"]
       end
     end
   end
@@ -46,9 +47,9 @@ defmodule MedFabric.Handheld.WireTest do
 
   test "typed optional reply fields cannot fall through generic bounded JSON" do
     cases = File.read!(System.get_env("FABRIC_WIRE_VECTORS") || @vectors) |> JSON.decode!() |> Map.fetch!("cases")
-    admitted = Enum.find(cases, &(&1["id"] == "host_admitted"))["message"]
+    admitted = Enum.find(cases, &(&1["id"] == "host_admitted"))["raw"]
     for {field, value} <- [{"descriptors", nil}, {"descriptors", []}, {"handoff", nil}, {"handoff", "unchecked"}] do
-      raw = admitted |> Map.put(field, value) |> MedEx.CanonicalJSON.encode()
+      raw = String.replace(admitted, ~s("lease":), JSON.encode!(field) <> ":" <> JSON.encode!(value) <> ~s(,"lease":))
       assert {:error, _} = Wire.decode(raw)
     end
   end

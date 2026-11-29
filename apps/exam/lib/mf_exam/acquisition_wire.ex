@@ -124,9 +124,17 @@ defmodule MedFabric.Exam.AcquisitionWire do
   def encode(_, _), do: {:error, :invalid_message}
 
   defp encode_message(message) do
-    bytes = CanonicalJSON.encode(message)
+    bytes = JSON.encode!(message, &encode_json/2)
     if byte_size(bytes) <= @max_json, do: {:ok, bytes}, else: {:error, :message_limit}
   end
+
+  # Acquisition messages allow bounded JSON integers alongside MEJ1 values.
+  defp encode_json(value, encoder) when is_map(value),
+    do: :json.encode_key_value_list(Enum.sort(value), encoder)
+
+  defp encode_json(value, encoder) when is_list(value), do: JSON.protocol_encode(value, encoder)
+  defp encode_json(value, _) when is_integer(value), do: Integer.to_string(value)
+  defp encode_json(value, _), do: CanonicalJSON.encode(value)
 
   defp validate(%{"type" => type} = message,inventory) do
     case Map.fetch(inventory, type) do
