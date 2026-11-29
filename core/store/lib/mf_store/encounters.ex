@@ -50,14 +50,25 @@ defmodule MedFabric.Store.Encounters do
     end)
   end
 
-  def session_authorized?(db, id, enc, actor, role, access \\ :mutate),
-    do:
-      match?(
-        {:ok, :ok},
-        S.encounter_scope(db, enc, fn tx ->
-          S.authorize_browser!(tx, id, enc, actor, role, access, :share)
-        end)
-      )
+  def session_authorized?(db, id, enc, actor, role, access \\ :mutate) do
+    session_authorized_attempt?(db, id, enc, actor, role, access, 1)
+  end
+
+  defp session_authorized_attempt?(db, id, enc, actor, role, access, attempt) do
+    case S.encounter_scope(db, enc, fn tx ->
+           S.authorize_browser!(tx, id, enc, actor, role, access, :share)
+         end) do
+      {:ok, :ok} ->
+        true
+
+      {:error, :control_busy} when attempt < 4 ->
+        Process.sleep(20 * attempt)
+        session_authorized_attempt?(db, id, enc, actor, role, access, attempt + 1)
+
+      _ ->
+        false
+    end
+  end
 
   def authority_remaining(db, id, enc, actor, role) do
     S.encounter_scope(db, enc, fn tx ->
