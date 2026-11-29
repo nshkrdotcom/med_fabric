@@ -156,6 +156,10 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         next
       )
     else
+      {:error, :control_busy} ->
+        DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
+        recover_connection(s)
+
       _ ->
         DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
         denied(s)
@@ -263,6 +267,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
           preview_token: token
       })
     else
+      {:error, :control_busy} -> recover_connection(s)
       _ -> denied(s)
     end
   end
@@ -349,6 +354,9 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:error, :inventory_pending} ->
         reply("inventory_pending", %{}, s)
 
+      {:error, :control_busy} ->
+        recover_connection(s)
+
       _ ->
         denied(s)
     end
@@ -368,6 +376,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         s
       )
     else
+      {:error, :control_busy} -> recover_connection(s)
       _ -> denied(s)
     end
   end
@@ -376,6 +385,9 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     case MeasurementEvents.put(s.context.db, s.bind, msg["event"]) do
       {:ok, result} ->
         reply("durable", %{"event_id" => result.event_id, "fingerprint" => result.fingerprint}, s)
+
+      {:error, :control_busy} ->
+        recover_connection(s)
 
       _ ->
         denied(s)
@@ -387,6 +399,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
     case DeviceCommands.result(s.context.db, s.bind, result) do
       {:ok, :ok} -> reply("result_saved", %{}, s)
+      {:error, :control_busy} -> recover_connection(s)
       _ -> denied(s)
     end
   end
