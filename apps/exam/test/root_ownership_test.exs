@@ -1,7 +1,9 @@
 defmodule MedFabric.Exam.RootOwnershipTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
-  alias MedFabric.Exam.{DeviceRootLock, EffectiveUID}
+  alias MedFabric.Exam.{AcquisitionWire, DeviceRootLock, EffectiveUID}
+  alias MedFabric.ExamWeb.AcquisitionSocket
+  alias MedFabric.Store.Postgres
   @uuid "00000000-0000-4000-8000-000000000002"
 
   setup do
@@ -96,6 +98,60 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     assert {:ok, token} = GenServer.call(owner, {:control_permit, ["a", "b"], :ordinary})
     assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["b"], :ordinary})
     assert :ok = GenServer.call(owner, {:control_returned, token})
+  end
+
+  test "busy control permits close clock and status requests for reconciliation", %{root: root} do
+    owner =
+      start_supervised!(
+        {DeviceRootLock, name: __MODULE__.Owner, root: root, deployment_uuid: @uuid}
+      )
+
+    {:ok, permit} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
+
+    binding = %{
+      "acquisition" => "a",
+      "profile" => "paired_exam",
+      "generation" => "1",
+      "connection" => "c"
+    }
+
+    state = %{
+      context: %{db: %Postgres{root_owner: owner, pool: nil, lane: :control}},
+      principal: %{kind: :device},
+      bind: %{id: "a"},
+      binding: binding,
+      operation_id: nil,
+      probe: {"probe-id", "audio", 0}
+    }
+
+    for {type, fields} <- [
+          {"probe", %{"stream" => "audio"}},
+          {"probe_reply", %{"id" => "probe-id", "d2" => "1", "d3" => "2"}},
+          {"anchor",
+           %{
+             "stream" => "audio",
+             "method" => "fixture_acquisition_tick",
+             "sample_index" => "0",
+             "tick" => "1",
+             "error_us" => "2"
+           }},
+          {"status", %{}}
+        ] do
+      raw =
+        fields
+        |> Map.merge(%{
+          "schema" => AcquisitionWire.schema(),
+          "operation_id" => "op",
+          "binding" => binding,
+          "type" => type
+        })
+        |> JSON.encode!()
+
+      assert {:stop, :normal, {1011, "reconcile_required"}, _} =
+               AcquisitionSocket.handle_in({raw, [opcode: :text]}, state)
+    end
+
+    :ok = GenServer.call(owner, {:control_returned, permit})
   end
 
   test "death cannot return a checkout permit or an effect gate", %{root: root} do

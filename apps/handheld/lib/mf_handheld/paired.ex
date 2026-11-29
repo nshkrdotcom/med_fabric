@@ -336,40 +336,50 @@ defmodule MedFabric.Handheld.Paired do
   end
 
   def upload(config, spool, admission, name, spec, attempt \\ 1) do
-    with {:ok, socket} <- Transport.connect(config, "stream") do
-      try do
-        fields = %{
-          "binding" => admission["binding"],
-          "lease" => admission["lease"],
-          "acquisition" => admission["binding"]["acquisition"],
-          "generation" => admission["binding"]["generation"],
-          "stream" => name,
-          "descriptor_ref" => spec.descriptor_ref,
-          "max_credit_frames" => admission["credit_frames"],
-          "max_credit_bytes" => admission["credit_bytes"]
-        }
+    control = %{hub: config["hub"], control_binding: admission["binding"]}
 
-        case Transport.request(socket, "open_stream", fields) do
-          {:ok, reply} ->
+    with :ok <- authority(control),
+         {:ok, socket} <- Transport.connect(config, "stream") do
+      result =
+        try do
+          with :ok <- authority(control),
+               {:ok, reply} <- open_stream(socket, admission, name, spec),
+               :ok <- authority(control) do
             open_and_stream(socket, config, spool, admission, name, spec, reply)
-
-          {:error, :denied} ->
-            {:error, :denied}
-
-          _ when attempt < 4 ->
-            Process.sleep(25 * attempt)
-            :retry
-
-          error ->
-            error
+          end
+        after
+          Transport.close(socket)
         end
-      after
-        Transport.close(socket)
+
+      case result do
+        {:open_failed, reason} when reason in [:disconnected, :timeout] and attempt < 4 ->
+          Process.sleep(25 * attempt)
+          upload(config, spool, admission, name, spec, attempt + 1)
+
+        {:open_failed, reason} ->
+          {:error, reason}
+
+        result ->
+          result
       end
-      |> case do
-        :retry -> upload(config, spool, admission, name, spec, attempt + 1)
-        result -> result
-      end
+    end
+  end
+
+  defp open_stream(socket, admission, name, spec) do
+    fields = %{
+      "binding" => admission["binding"],
+      "lease" => admission["lease"],
+      "acquisition" => admission["binding"]["acquisition"],
+      "generation" => admission["binding"]["generation"],
+      "stream" => name,
+      "descriptor_ref" => spec.descriptor_ref,
+      "max_credit_frames" => admission["credit_frames"],
+      "max_credit_bytes" => admission["credit_bytes"]
+    }
+
+    case Transport.request(socket, "open_stream", fields) do
+      {:error, reason} -> {:open_failed, reason}
+      reply -> reply
     end
   end
 

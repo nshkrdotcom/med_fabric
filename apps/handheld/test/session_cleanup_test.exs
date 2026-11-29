@@ -115,6 +115,18 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     end
   end
 
+  test "a paired stream open with expired or superseded authority never starts transport" do
+    hub = :ets.new(:stream_authority, [:set])
+    config = %{"hub" => hub}
+    admission = %{"binding" => %{"connection" => "old"}}
+    now = System.monotonic_time(:millisecond)
+
+    for {connection, deadline} <- [{"old", now}, {"successor", now + 30_000}] do
+      :ets.insert(hub, {:authority, %{"connection" => connection}, deadline})
+      assert {:error, :authority_expired} = Paired.upload(config, nil, admission, "audio", %{})
+    end
+  end
+
   test "actual source descriptors preflight through current SDK limits and bounded wire envelopes" do
     config = %{
       "device" => "device",

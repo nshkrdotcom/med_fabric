@@ -407,13 +407,10 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   defp dispatch("probe", msg, %{principal: %{kind: :device}} = s, _) do
     id = S.nonce()
 
-    if S.current?(s.context.db, s.bind),
-      do:
-        reply("probe", %{"id" => id, "stream" => msg["stream"]}, %{
-          s
-          | probe: {id, msg["stream"], ClockObservations.now()}
-        }),
-      else: denied(s)
+    reply("probe", %{"id" => id, "stream" => msg["stream"]}, %{
+      s
+      | probe: {id, msg["stream"], ClockObservations.now()}
+    })
   end
 
   defp dispatch("probe_reply", msg, %{probe: {id, name, h1}} = s, _) do
@@ -476,6 +473,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   defp save_fact(s, type, body) do
     case S.record_fact(s.context.db, s.bind, type, body) do
       {:ok, :ok} -> reply("recorded", %{}, %{s | probe: nil})
+      {:error, :control_busy} -> recover_connection(s)
       _ -> denied(s)
     end
   end
@@ -613,11 +611,13 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     # reply already in flight remains historical truth; clients match incarnation.
     # Manifest sealing reacquires retired stream gates while proving quiescence,
     # so its acquisition-scoped reply relies on the current database binding.
-    if active_stream?(scope, s) and
-         sample_request(:reply_authority, s, fn -> current_reply?(scope, type, s) end) do
+    with true <- active_stream?(scope, s),
+         {:ok, :current} <-
+           sample_request(:reply_authority, s, fn -> reply_authority(scope, type, s) end) do
       encode_reply(type, fields, s)
     else
-      denied(s)
+      {:error, :control_busy} -> recover_connection(s)
+      _ -> denied(s)
     end
   end
 
@@ -633,13 +633,13 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp active_stream?(_, _), do: true
 
-  defp current_reply?(scope, type, s) do
+  defp reply_authority(scope, type, s) do
     db =
       if s.binding && s.binding["stream"], do: Context.effects(s.context), else: s.context.db
 
     if scope == :acquisition or type in ["admitted", "stream_closed"],
-      do: S.status_current?(db, s.bind),
-      else: S.current?(db, s.bind)
+      do: S.status_scoped(db, s.bind, fn _, _ -> :current end),
+      else: S.scoped(db, s.bind, fn _, _ -> :current end)
   end
 
   defp encode_reply(type, fields, s) do
