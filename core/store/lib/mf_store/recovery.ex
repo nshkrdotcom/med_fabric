@@ -78,11 +78,17 @@ defmodule MedFabric.Store.Recovery do
   def artifact_catalog(db, mode \\ :blocked) do
     MedFabric.Store.Postgres.transaction(db, fn tx ->
       if mode == :blocked do
-        unless S.rows(tx,"SELECT recovery_state FROM deployment_identity WHERE singleton FOR SHARE",[]) == [["blocked"]], do: S.abort(tx,:admissions_must_be_blocked)
+        unless S.rows(
+                 tx,
+                 "SELECT recovery_state FROM deployment_identity WHERE singleton FOR SHARE",
+                 []
+               ) == [["blocked"]], do: S.abort(tx, :admissions_must_be_blocked)
+
         require_quiesced!(tx)
       end
 
       bounded_catalog!(tx)
+
       acquisitions =
         for [id, descriptors, state] <-
               S.rows(
@@ -118,8 +124,16 @@ defmodule MedFabric.Store.Recovery do
               ),
             do: %{acquisition: id, digest: digest, body: body}
 
-      frozen = for [id,freeze_id,digest,bytes] <- S.rows(tx,"SELECT acquisition_id,freeze_id,digest,bytes FROM acquisition_frozen_inputs ORDER BY acquisition_id",[]), do: %{acquisition: id,freeze_id: freeze_id,digest: digest,bytes: bytes}
-      %{acquisitions: acquisitions,attempts: attempts,manifests: manifests,frozen: frozen}
+      frozen =
+        for [id, freeze_id, digest, bytes] <-
+              S.rows(
+                tx,
+                "SELECT acquisition_id,freeze_id,digest,bytes FROM acquisition_frozen_inputs ORDER BY acquisition_id",
+                []
+              ),
+            do: %{acquisition: id, freeze_id: freeze_id, digest: digest, bytes: bytes}
+
+      %{acquisitions: acquisitions, attempts: attempts, manifests: manifests, frozen: frozen}
     end)
   end
 
@@ -188,6 +202,7 @@ defmodule MedFabric.Store.Recovery do
   # acquisitions, decisions or possibly sent intents from masquerading as absence.
   defp catalog(tx) do
     bounded_catalog!(tx)
+
     queries = [
       {"encounters",
        "SELECT id,patient_actor,clinician_actor,closed_at FROM encounters ORDER BY id"},
@@ -223,14 +238,22 @@ defmodule MedFabric.Store.Recovery do
   end
 
   defp bounded_catalog!(tx) do
-    Enum.reduce(@catalog_tables,0,fn table,total ->
-      [[count,bytes]]=S.rows(tx,"SELECT count(*),COALESCE(sum(octet_length(row_to_json(t)::text)),0)::bigint FROM "<>table<>" t",[])
+    Enum.reduce(@catalog_tables, 0, fn table, total ->
+      [[count, bytes]] =
+        S.rows(
+          tx,
+          "SELECT count(*),COALESCE(sum(octet_length(row_to_json(t)::text)),0)::bigint FROM " <>
+            table <> " t",
+          []
+        )
+
       # SQL JSON includes all native values; charge additional canonical scalar
       # wrappers and inventory envelopes before allocating the decoded catalog.
-      charge=total+bytes+count*1024
-      unless charge<=@maximum_inventory,do: S.abort(tx,:inventory_capacity)
+      charge = total + bytes + count * 1024
+      unless charge <= @maximum_inventory, do: S.abort(tx, :inventory_capacity)
       charge
     end)
+
     :ok
   end
 

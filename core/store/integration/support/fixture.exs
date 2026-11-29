@@ -122,8 +122,8 @@ defmodule MedFabric.Store.IntegrationFixture do
       channels: [%{id: name, label: name, unit: :unknown, calibration: :unknown}],
       capabilities: %{
         encodings: [:s16le],
-        max_frame_samples: if(name == "audio",do: 960,else: 25),
-        max_payload_bytes: if(name == "audio",do: 1920,else: 50),
+        max_frame_samples: if(name == "audio", do: 960, else: 25),
+        max_payload_bytes: if(name == "audio", do: 1920, else: 50),
         replay: if(profile == "browser_microphone", do: :none, else: :durable_spool),
         commands: []
       }

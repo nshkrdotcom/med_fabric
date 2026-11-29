@@ -59,8 +59,8 @@ case Supervisor.start_link(children, strategy: :rest_for_one) do
              fence: fence,
              root_owner: guard,
              limits: %{max_frame_payload_bytes: 4},
-             admit_by: System.monotonic_time(:millisecond)+2_000,
-             wait_until: System.monotonic_time(:millisecond)+5_000}
+             admit_by: System.monotonic_time(:millisecond) + 2_000,
+             wait_until: System.monotonic_time(:millisecond) + 5_000}
           )
 
         frame = %SampleFrame{
@@ -77,14 +77,21 @@ case Supervisor.start_link(children, strategy: :rest_for_one) do
         {:ok, _} = StreamWriter.push(writer, fence, frame, 5_000)
 
         {:ok, %{durable_sequence: 1, durable_sample: 2}} =
-          StreamWriter.checkpoint(writer,fence,%{admit_by: System.monotonic_time(:millisecond)+2_000,wait_until: System.monotonic_time(:millisecond)+5_000})
+          StreamWriter.checkpoint(writer, fence, %{
+            admit_by: System.monotonic_time(:millisecond) + 2_000,
+            wait_until: System.monotonic_time(:millisecond) + 5_000
+          })
 
         true = Process.alive?(writer)
 
       "recover" ->
-        {:ok, %{receipt: %{durable_sequence: 1, durable_sample: 2}, index: nil,terminal_recorded: false}} =
+        {:ok,
+         %{
+           receipt: %{durable_sequence: 1, durable_sample: 2},
+           index: nil,
+           terminal_recorded: false
+         }} =
           Storage.recover(attempt, stream: descriptor, fence: fence, root_owner: guard)
-
     end
 
     IO.puts("ready #{System.pid()} #{helper_pid}")

@@ -22,7 +22,15 @@ defmodule MedFabric.Handheld.StartupPrivacyTest do
     sentinel = "synthetic-startup-secret-591ea884"
     File.write!(Path.join(root, "monitor.json"), JSON.encode!(%{"secret" => sentinel}))
     table = :ets.new(:refusal_table, [:set, :public])
-    {_, source} = Paired.sources(%{"acquisition" => "acq", "device" => "device", "boot" => "boot", "seed" => 1})["audio"]
+
+    {_, source} =
+      Paired.sources(%{
+        "acquisition" => "acq",
+        "device" => "device",
+        "boot" => "boot",
+        "seed" => 1
+      })["audio"]
+
     before_links = links()
     before_ports = MapSet.new(Port.list())
 

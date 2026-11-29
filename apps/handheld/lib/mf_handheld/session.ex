@@ -12,7 +12,18 @@ end
 defmodule MedFabric.Handheld.Session do
   @moduledoc "Device admission, local production and bounded reconnect. Only authenticated host authority enables upload."
   alias MedEx.{ContractRules, Serialization}
-  alias MedFabric.Handheld.{DeviceControl, Monitor, Paired, PLXAdapter, PLXPeripheral, Spool, Transport, Wire}
+
+  alias MedFabric.Handheld.{
+    DeviceControl,
+    Monitor,
+    Paired,
+    PLXAdapter,
+    PLXPeripheral,
+    Spool,
+    Transport,
+    Wire
+  }
+
   @frozen_phases ~w(settlement_pending finalizing sealed verification_blocked integrity_blocked)
 
   @doc "Pure connection and source lifecycle; durable recording truth remains in the spool and host journal."
@@ -23,8 +34,10 @@ defmodule MedFabric.Handheld.Session do
         admitted_state(state, binding, deadline)
 
       {phase, {:admitted, binding, deadline, remote_phase}}
-      when phase in [:disconnected, :resuming] and deadline > now and remote_phase in @frozen_phases ->
-        {:ok, %{state | phase: :finalizing, binding: binding, authority_deadline: nil, stopped: true}}
+      when phase in [:disconnected, :resuming] and deadline > now and
+             remote_phase in @frozen_phases ->
+        {:ok,
+         %{state | phase: :finalizing, binding: binding, authority_deadline: nil, stopped: true}}
 
       {phase, :transport_lost} when phase in [:capturing, :draining, :finalizing] ->
         {:ok, %{state | phase: :disconnected, binding: nil, authority_deadline: nil}}
@@ -49,7 +62,9 @@ defmodule MedFabric.Handheld.Session do
 
   def admission_plan("plx_spot_check", phase, inventory) when phase in @frozen_phases do
     with :ok <- valid_final_inventory(inventory) do
-      {:ok, {:finalize, %{"count" => to_string(length(inventory)), "digest" => Serialization.digest(inventory)}}}
+      {:ok,
+       {:finalize,
+        %{"count" => to_string(length(inventory)), "digest" => Serialization.digest(inventory)}}}
     end
   end
 
@@ -60,25 +75,31 @@ defmodule MedFabric.Handheld.Session do
     inventory = Spool.read_json(Path.join(root, "inventory.json"), :missing)
     sealed = Spool.read_json(Path.join([root, "events", "seal.json"]), :missing)
 
-    result = case {inventory, sealed} do
-      {:missing, :missing} -> {:error, :final_inventory_missing}
-      {:missing, saved} -> {:ok, saved}
-      {saved, :missing} -> {:ok, saved}
-      {same, same} -> {:ok, same}
-      _ -> {:error, :final_inventory_conflict}
-    end
+    result =
+      case {inventory, sealed} do
+        {:missing, :missing} -> {:error, :final_inventory_missing}
+        {:missing, saved} -> {:ok, saved}
+        {saved, :missing} -> {:ok, saved}
+        {same, same} -> {:ok, same}
+        _ -> {:error, :final_inventory_conflict}
+      end
 
     with {:ok, saved} <- result, :ok <- valid_final_inventory(saved), do: {:ok, saved}
   end
 
-  defp valid_final_inventory(inventory) when is_list(inventory) and length(inventory) <= 100_000 do
-    valid = Enum.all?(inventory, fn
-      [id, digest] -> ContractRules.id?(id) and ContractRules.digest?(digest)
-      _ -> false
-    end)
+  defp valid_final_inventory(inventory)
+       when is_list(inventory) and length(inventory) <= 100_000 do
+    valid =
+      Enum.all?(inventory, fn
+        [id, digest] -> ContractRules.id?(id) and ContractRules.digest?(digest)
+        _ -> false
+      end)
+
     if valid and length(Enum.uniq_by(inventory, &hd/1)) == length(inventory),
-      do: :ok, else: {:error, :invalid_final_inventory}
+      do: :ok,
+      else: {:error, :invalid_final_inventory}
   end
+
   defp valid_final_inventory(_), do: {:error, :invalid_final_inventory}
 
   def run(config, profile) when profile in ["paired_exam", "plx_spot_check"] do
@@ -194,8 +215,16 @@ defmodule MedFabric.Handheld.Session do
     root = config["spool"]
     # Hold the session root, but never open waveform queues, alter their ACKs,
     # generate a new event inventory or restart capture after the host froze.
-    {:ok, _} = Supervisor.start_child(resources,
-      %{id: :session_root, start: {Spool, :start_link, [[root: root, queue: "root", limit: 67_108_864]]}, restart: :temporary})
+    {:ok, _} =
+      Supervisor.start_child(
+        resources,
+        %{
+          id: :session_root,
+          start: {Spool, :start_link, [[root: root, queue: "root", limit: 67_108_864]]},
+          restart: :temporary
+        }
+      )
+
     deadline = System.monotonic_time(:millisecond) + 65_000
     config = config |> Map.put("hub", hub) |> Map.put("session_deadline", deadline)
     :ok = stop_capture(hub)
@@ -209,15 +238,43 @@ defmodule MedFabric.Handheld.Session do
   defp execute(config, sources, resources, hub) do
     root = config["spool"]
 
-    {:ok, root_owner} = Supervisor.start_child(resources,
-      %{id: :session_root, start: {Spool, :start_link, [[root: root, queue: "root", limit: 67_108_864]]}, restart: :temporary})
+    {:ok, root_owner} =
+      Supervisor.start_child(
+        resources,
+        %{
+          id: :session_root,
+          start: {Spool, :start_link, [[root: root, queue: "root", limit: 67_108_864]]},
+          restart: :temporary
+        }
+      )
+
     {:ok, quotas} = spool_quotas(config, sources)
-    spool = Map.new(quotas, fn {name, bytes, records} ->
-      {:ok, pid} = Supervisor.start_child(resources,
-        %{id: {:queue, name}, start: {Spool, :start_link, [[root: root, root_owner: root_owner,
-          queue: name, limit: bytes, record_limit: records]]}, restart: :temporary})
-      {name, pid}
-    end)
+
+    spool =
+      Map.new(quotas, fn {name, bytes, records} ->
+        {:ok, pid} =
+          Supervisor.start_child(
+            resources,
+            %{
+              id: {:queue, name},
+              start:
+                {Spool, :start_link,
+                 [
+                   [
+                     root: root,
+                     root_owner: root_owner,
+                     queue: name,
+                     limit: bytes,
+                     record_limit: records
+                   ]
+                 ]},
+              restart: :temporary
+            }
+          )
+
+        {name, pid}
+      end)
+
     for {name, {_, spec}} <- sources, do: :ok = Spool.register(spool[name], spec)
     control = start_control(config, sources, resources, hub)
     monitor = start_monitor(config, sources, resources, hub)
@@ -235,8 +292,9 @@ defmodule MedFabric.Handheld.Session do
         Map.put(config, "resuming_source", true)
       else
         # Pair wall and monotonic observations before witness I/O; scheduling uses only monotonic time.
-        config |> Map.put("origin_mono_us", System.monotonic_time(:microsecond))
-          |> Map.put("origin_us", System.system_time(:microsecond))
+        config
+        |> Map.put("origin_mono_us", System.monotonic_time(:microsecond))
+        |> Map.put("origin_us", System.system_time(:microsecond))
       end
 
     unless resuming do
@@ -250,11 +308,17 @@ defmodule MedFabric.Handheld.Session do
 
     mark_source_start(config, spool, sources, marker, resuming)
 
-    session_deadline = System.monotonic_time(:millisecond) + min((config["seconds"] || 60) * 1000 + 65_000, 1_800_000)
+    session_deadline =
+      System.monotonic_time(:millisecond) +
+        min((config["seconds"] || 60) * 1000 + 65_000, 1_800_000)
+
     config = config |> Map.put("hub", hub) |> Map.put("session_deadline", session_deadline)
     initial = config["initial_admission"]
-    :ets.insert(hub, [{:authority, initial["binding"], min(initial["authority_deadline"], session_deadline)},
-      {:production_deadline, min(initial["authority_deadline"], session_deadline)}])
+
+    :ets.insert(hub, [
+      {:authority, initial["binding"], min(initial["authority_deadline"], session_deadline)},
+      {:production_deadline, min(initial["authority_deadline"], session_deadline)}
+    ])
 
     tasks =
       for {name, source} <- sources do
@@ -295,12 +359,19 @@ defmodule MedFabric.Handheld.Session do
         :ets.insert(hub, {:stop, true})
         blocked
 
-      {:error, reason} = failure when reason in [:final_inventory_missing, :final_inventory_conflict,
-          :invalid_final_inventory, :invalid_admission_phase, :phase_regression] ->
+      {:error, reason} = failure
+      when reason in [
+             :final_inventory_missing,
+             :final_inventory_conflict,
+             :invalid_final_inventory,
+             :invalid_admission_phase,
+             :phase_regression
+           ] ->
         :ets.insert(hub, {:stop, true})
         failure
 
-      {:error, reason} when reason in [:denied, :permanent_source_refusal, :device_control_lost] ->
+      {:error, reason}
+      when reason in [:denied, :permanent_source_refusal, :device_control_lost] ->
         :ets.insert(hub, [{:stop, true}, {:stop_reason, to_string(reason)}])
         {:error, :authority_ended}
 
@@ -310,7 +381,13 @@ defmodule MedFabric.Handheld.Session do
           {:error, :resume_deadline}
         else
           backoff = min(5_000, 250 * Integer.pow(2, min(config["reconnect_attempt"] || 0, 5)))
-          Process.sleep(min(max(0, deadline - System.monotonic_time(:millisecond)), backoff + :rand.uniform(max(1, div(backoff, 5)))))
+
+          Process.sleep(
+            min(
+              max(0, deadline - System.monotonic_time(:millisecond)),
+              backoff + :rand.uniform(max(1, div(backoff, 5)))
+            )
+          )
 
           connect(
             Map.update(config, "reconnect_attempt", 1, &(&1 + 1)),
@@ -330,7 +407,13 @@ defmodule MedFabric.Handheld.Session do
 
       if System.monotonic_time(:millisecond) < deadline do
         backoff = min(5_000, 250 * Integer.pow(2, min(config["reconnect_attempt"] || 0, 5)))
-        Process.sleep(min(max(0, deadline - System.monotonic_time(:millisecond)), backoff + :rand.uniform(max(1, div(backoff, 5)))))
+
+        Process.sleep(
+          min(
+            max(0, deadline - System.monotonic_time(:millisecond)),
+            backoff + :rand.uniform(max(1, div(backoff, 5)))
+          )
+        )
 
         connect(
           Map.update(config, "reconnect_attempt", 1, &(&1 + 1)),
@@ -347,7 +430,9 @@ defmodule MedFabric.Handheld.Session do
   end
 
   defp reconnect_deadline(config, hub, deadline) do
-    if :ets.member(hub, :finalization_only), do: config["session_deadline"], else: capture_deadline(hub, deadline)
+    if :ets.member(hub, :finalization_only),
+      do: config["session_deadline"],
+      else: capture_deadline(hub, deadline)
   end
 
   defp capture_deadline(hub, deadline) do
@@ -410,7 +495,13 @@ defmodule MedFabric.Handheld.Session do
            {:ok, state} <-
              transition(state, :durably_drained, System.monotonic_time(:millisecond)),
            {:ok, %{"type" => "sealed", "digest" => digest}} <-
-             await_finalization(socket, admission["binding"], %{}, config["session_deadline"], hub),
+             await_finalization(
+               socket,
+               admission["binding"],
+               %{},
+               config["session_deadline"],
+               hub
+             ),
            {:ok, _} <- transition(state, {:sealed, digest}, System.monotonic_time(:millisecond)) do
         {:ok, digest}
       end
@@ -478,7 +569,8 @@ defmodule MedFabric.Handheld.Session do
         {:error, error}
 
       active == [] ->
-        with :ok <- control_alive(hub), do: submit_monitor_results(socket, admission["binding"], 1)
+        with :ok <- control_alive(hub),
+             do: submit_monitor_results(socket, admission["binding"], 1)
 
       true ->
         control_active(config, socket, monitor, hub, active, admission, iteration)
@@ -496,7 +588,11 @@ defmodule MedFabric.Handheld.Session do
          remaining when is_integer(remaining) and remaining in 1..30_000 <- reply["remaining_ms"],
          true <- started + remaining > System.monotonic_time(:millisecond) do
       deadline = min(started + remaining, config["session_deadline"])
-      :ets.insert(hub, [{:authority, admission["binding"], deadline}, {:production_deadline, deadline}])
+
+      :ets.insert(hub, [
+        {:authority, admission["binding"], deadline},
+        {:production_deadline, deadline}
+      ])
 
       command_remaining =
         if reply["type"] == "state_query",
@@ -531,10 +627,12 @@ defmodule MedFabric.Handheld.Session do
         do: %{authority | generation: command["generation"]},
         else: authority
 
-    control = case :ets.lookup(hub, :device_control) do
-      [{:device_control, pid}] -> pid
-      _ -> nil
-    end
+    control =
+      case :ets.lookup(hub, :device_control) do
+        [{:device_control, pid}] -> pid
+        _ -> nil
+      end
+
     case DeviceControl.control(control, hub, operation, command, authority) do
       {:ok, _} -> :ok
       {:error, _} -> :ok
@@ -623,12 +721,14 @@ defmodule MedFabric.Handheld.Session do
           case :ets.lookup(hub, :latest) do
             [{:latest, batch_id, at, frames}] when batch_id != last ->
               send_latest_batch(socket, binding, control_binding, hub, batch_id, at, frames)
+
             _ ->
               receive do
                 :monitor_ready -> send_latest(socket, binding, control_binding, hub, last)
                 :stop -> :ok
               after
-                monitor_wait(hub, control_binding) -> send_latest(socket, binding, control_binding, hub, last)
+                monitor_wait(hub, control_binding) ->
+                  send_latest(socket, binding, control_binding, hub, last)
               end
           end
       end
@@ -697,8 +797,13 @@ defmodule MedFabric.Handheld.Session do
   defp seal_events(_, _, _, _, _, _), do: {:error, :unexpected_collection_reply}
 
   defp finish_events(config, socket, binding, inventory) do
-    await_finalization(socket, binding, %{"count" => to_string(length(inventory)),
-      "digest" => Serialization.digest(inventory)}, min(config["session_deadline"], System.monotonic_time(:millisecond) + 35_000), config["hub"])
+    await_finalization(
+      socket,
+      binding,
+      %{"count" => to_string(length(inventory)), "digest" => Serialization.digest(inventory)},
+      min(config["session_deadline"], System.monotonic_time(:millisecond) + 35_000),
+      config["hub"]
+    )
   end
 
   defp transfer_events(config, socket, spool, binding, inventory) do
@@ -772,18 +877,30 @@ defmodule MedFabric.Handheld.Session do
   defp start_control(config, sources, resources, hub) do
     if sources != %{} do
       {_, source} = Map.fetch!(sources, "audio")
-      {:ok, pid} = Supervisor.start_child(resources,
-        {DeviceControl, {%{"spool" => config["spool"], "source" => source}, config["boot"], hub}})
+
+      {:ok, pid} =
+        Supervisor.start_child(
+          resources,
+          {DeviceControl,
+           {%{"spool" => config["spool"], "source" => source}, config["boot"], hub}}
+        )
+
       pid
     end
   end
+
   defp control_alive(hub) do
     case :ets.lookup(hub, :device_control) do
-      [{:device_control, pid}] -> if Process.alive?(pid), do: :ok, else: {:error, :device_control_lost}
-      _ -> {:error, :device_control_lost}
+      [{:device_control, pid}] ->
+        if Process.alive?(pid), do: :ok, else: {:error, :device_control_lost}
+
+      _ ->
+        {:error, :device_control_lost}
     end
   end
-  defp invalidate_spools(spools, binding), do: Enum.each(spools, fn {_, pid} -> Spool.invalidate(pid, binding) end)
+
+  defp invalidate_spools(spools, binding),
+    do: Enum.each(spools, fn {_, pid} -> Spool.invalidate(pid, binding) end)
 
   defp stop_capture(hub) do
     :ets.insert(hub, [{:stop, true}, {:finalization_only, true}])
@@ -796,17 +913,25 @@ defmodule MedFabric.Handheld.Session do
     operation = Transport.operation_id()
     poll_finalization(socket, binding, Map.put(fields, "operation_id", operation), deadline, hub)
   end
+
   defp poll_finalization(socket, binding, fields, deadline, hub) do
     with true <- System.monotonic_time(:millisecond) < deadline,
          {:ok, reply} <- request(socket, binding, "finish_acquisition", fields, 6_000) do
       if reply["type"] in @frozen_phases, do: stop_capture(hub)
+
       case reply["type"] do
-        "sealed" -> {:ok, reply}
+        "sealed" ->
+          {:ok, reply}
+
         phase when phase in ~w(settlement_pending finalizing) ->
           Process.sleep(1_000)
           poll_finalization(socket, binding, fields, deadline, hub)
-        phase when phase in ~w(verification_blocked integrity_blocked) -> {:error, {phase, reply["reason"]}}
-        _ -> {:ok, reply}
+
+        phase when phase in ~w(verification_blocked integrity_blocked) ->
+          {:error, {phase, reply["reason"]}}
+
+        _ ->
+          {:ok, reply}
       end
     else
       false -> {:error, :finalization_deadline}
@@ -817,21 +942,55 @@ defmodule MedFabric.Handheld.Session do
   @doc "Pure source descriptor, current SDK limits, wire and local quota preflight before admission."
   def preflight(config, sources) do
     with {:ok, quotas} <- spool_quotas(config, sources),
-         {:ok, _} <- Wire.encode("hello", Map.put(hello(config, sources), "operation_id", String.duplicate("p", 96))),
+         {:ok, _} <-
+           Wire.encode(
+             "hello",
+             Map.put(hello(config, sources), "operation_id", String.duplicate("p", 96))
+           ),
          :ok <- preflight_events(config, sources, quotas) do
       Enum.reduce_while(sources, :ok, fn {name, {_, spec}}, :ok ->
         selected = spec.capabilities.max_payload_bytes
         batch_records = if name == "audio" and config["variant"] != true, do: 5, else: 1
         {^name, quota, _} = List.keyfind(quotas, name, 0)
-        binding = %{"acquisition" => config["acquisition"], "profile" => config["profile"], "generation" => "9223372036854775807",
-          "connection" => String.duplicate("c", 96), "stream" => name, "fence" => String.duplicate("f", 96), "journal_id" => String.duplicate("j", 96)}
-        gap = %{"binding" => binding, "operation_id" => "gap-" <> String.duplicate("g", 92), "id" => String.duplicate("g", 92), "first" => "0",
-          "end" => "18446744073709551615", "first_sequence" => "0", "next_sequence" => "18446744073709551615", "irreversible" => true, "cause" => String.duplicate("r", 96)}
-        with {:ok, _} <- MedEx.StreamWriter.preflight(stream: spec, fence: binding["fence"], limits: %{max_frame_payload_bytes: selected, pending_frames: 16}),
-             {:ok, _} <- Wire.encode("open_stream", %{"binding" => Map.take(binding, ~w(acquisition profile generation connection)),
-               "operation_id" => String.duplicate("o", 96), "stream" => name, "descriptor_ref" => spec.descriptor_ref,
-               "lease" => String.duplicate("l", 512), "max_credit_frames" => config["max_credit_frames"] || 32,
-               "max_credit_bytes" => config["max_credit_bytes"] || 262_144}),
+
+        binding = %{
+          "acquisition" => config["acquisition"],
+          "profile" => config["profile"],
+          "generation" => "9223372036854775807",
+          "connection" => String.duplicate("c", 96),
+          "stream" => name,
+          "fence" => String.duplicate("f", 96),
+          "journal_id" => String.duplicate("j", 96)
+        }
+
+        gap = %{
+          "binding" => binding,
+          "operation_id" => "gap-" <> String.duplicate("g", 92),
+          "id" => String.duplicate("g", 92),
+          "first" => "0",
+          "end" => "18446744073709551615",
+          "first_sequence" => "0",
+          "next_sequence" => "18446744073709551615",
+          "irreversible" => true,
+          "cause" => String.duplicate("r", 96)
+        }
+
+        with {:ok, _} <-
+               MedEx.StreamWriter.preflight(
+                 stream: spec,
+                 fence: binding["fence"],
+                 limits: %{max_frame_payload_bytes: selected, pending_frames: 16}
+               ),
+             {:ok, _} <-
+               Wire.encode("open_stream", %{
+                 "binding" => Map.take(binding, ~w(acquisition profile generation connection)),
+                 "operation_id" => String.duplicate("o", 96),
+                 "stream" => name,
+                 "descriptor_ref" => spec.descriptor_ref,
+                 "lease" => String.duplicate("l", 512),
+                 "max_credit_frames" => config["max_credit_frames"] || 32,
+                 "max_credit_bytes" => config["max_credit_bytes"] || 262_144
+               }),
              {:ok, gap_bytes} <- Wire.encode("gap", gap),
              true <- selected + 48 <= (config["max_credit_bytes"] || 262_144),
              true <- byte_size(gap_bytes) <= (config["max_credit_bytes"] || 262_144),
@@ -845,31 +1004,58 @@ defmodule MedFabric.Handheld.Session do
   end
 
   defp spool_quotas(config, sources) do
-    maxima = if sources == %{}, do: [{"events", 67_108_864, 100_000}],
-      else: [{"audio", 62_914_560, 90_000}, {"ecg", 4_194_304, 10_000}]
+    maxima =
+      if sources == %{},
+        do: [{"events", 67_108_864, 100_000}],
+        else: [{"audio", 62_914_560, 90_000}, {"ecg", 4_194_304, 10_000}]
+
     selected = config["spool_limits"] || %{}
-    if is_map(selected) and Enum.all?(selected, fn {name, bytes} ->
-         case List.keyfind(maxima, name, 0) do
-           {^name, maximum, _} -> is_integer(bytes) and bytes in 1..maximum
-           _ -> false
-         end
-       end),
-      do: {:ok, Enum.map(maxima, fn {name, bytes, records} -> {name, selected[name] || bytes, records} end)},
-      else: {:error, :invalid_spool_limits}
+
+    if is_map(selected) and
+         Enum.all?(selected, fn {name, bytes} ->
+           case List.keyfind(maxima, name, 0) do
+             {^name, maximum, _} -> is_integer(bytes) and bytes in 1..maximum
+             _ -> false
+           end
+         end),
+       do:
+         {:ok,
+          Enum.map(maxima, fn {name, bytes, records} ->
+            {name, selected[name] || bytes, records}
+          end)},
+       else: {:error, :invalid_spool_limits}
   end
 
   defp preflight_events(config, sources, [{"events", quota, _}]) when map_size(sources) == 0 do
-    binding = %{"acquisition" => config["acquisition"], "profile" => "plx_spot_check",
-      "generation" => "9223372036854775807", "connection" => String.duplicate("c", 96)}
+    binding = %{
+      "acquisition" => config["acquisition"],
+      "profile" => "plx_spot_check",
+      "generation" => "9223372036854775807",
+      "connection" => String.duplicate("c", 96)
+    }
+
     Enum.reduce_while(PLXPeripheral.new().records, :ok, fn raw, :ok ->
-      event = PLXPeripheral.event(raw, String.duplicate("e", 96), 0xFFFFFFFFFFFFFFFF,
-        String.duplicate("r", 96), config, :fixed_fixture_utc)
-      case Wire.encode("measurement", %{"binding" => binding, "operation_id" => String.duplicate("o", 96), "event" => event}) do
+      event =
+        PLXPeripheral.event(
+          raw,
+          String.duplicate("e", 96),
+          0xFFFFFFFFFFFFFFFF,
+          String.duplicate("r", 96),
+          config,
+          :fixed_fixture_utc
+        )
+
+      case Wire.encode("measurement", %{
+             "binding" => binding,
+             "operation_id" => String.duplicate("o", 96),
+             "event" => event
+           }) do
         {:ok, bytes} when byte_size(bytes) + 32 + 1_048_576 <= quota -> {:cont, :ok}
         _ -> {:halt, {:error, :profile_message_limit}}
       end
     end)
   end
+
   defp preflight_events(_, _, _), do: :ok
 
   defp start_monitor(config, sources, resources, hub) do
@@ -910,8 +1096,11 @@ defmodule MedFabric.Handheld.Session do
   defp run_admitted(config, sources, spool, monitor, hub, state, socket, admission) do
     frozen = admission["phase"] in @frozen_phases
     if frozen, do: stop_capture(hub)
-    inventory = if frozen and config["profile"] == "plx_spot_check",
-      do: final_inventory(config["spool"]), else: {:ok, :unknown}
+
+    inventory =
+      if frozen and config["profile"] == "plx_spot_check",
+        do: final_inventory(config["spool"]),
+        else: {:ok, :unknown}
 
     with {:ok, known_inventory} <- inventory,
          {:ok, plan} <- admission_plan(config["profile"], admission["phase"], known_inventory) do
@@ -920,8 +1109,15 @@ defmodule MedFabric.Handheld.Session do
           # Frozen disclosure carries no source write authority. In particular,
           # a terminal-only host successor is not a receipt handoff for local ACK reclamation.
           with {:ok, %{"type" => "sealed", "digest" => digest}} <-
-                 await_finalization(socket, admission["binding"], fields, config["session_deadline"], hub),
-               {:ok, _} <- transition(state, {:sealed, digest}, System.monotonic_time(:millisecond)) do
+                 await_finalization(
+                   socket,
+                   admission["binding"],
+                   fields,
+                   config["session_deadline"],
+                   hub
+                 ),
+               {:ok, _} <-
+                 transition(state, {:sealed, digest}, System.monotonic_time(:millisecond)) do
             {:ok, digest}
           end
 
@@ -935,7 +1131,11 @@ defmodule MedFabric.Handheld.Session do
 
   defp run_capturing(config, sources, spool, monitor, hub, state, socket, admission) do
     deadline = min(admission["authority_deadline"], config["session_deadline"])
-    :ets.insert(hub, [{:authority, admission["binding"], deadline}, {:production_deadline, deadline}])
+
+    :ets.insert(hub, [
+      {:authority, admission["binding"], deadline},
+      {:production_deadline, deadline}
+    ])
 
     try do
       case config["profile"] do
@@ -959,7 +1159,8 @@ defmodule MedFabric.Handheld.Session do
          {:ok, state} <-
            transition(
              state,
-             {:admitted, admission["binding"], admission["authority_deadline"], admission["phase"]},
+             {:admitted, admission["binding"], admission["authority_deadline"],
+              admission["phase"]},
              System.monotonic_time(:millisecond)
            ) do
       run_admitted(config, sources, spool, monitor, hub, state, socket, admission)
@@ -979,8 +1180,9 @@ defmodule MedFabric.Handheld.Session do
   defp control_observations(reply, config, socket, hub, admission, iteration) do
     if reply["stop_requested"] == true, do: :ets.insert(hub, {:stop, true})
 
-    if rem(iteration + 1, 5) == 0 and admission["phase"] == "capturing" and config["resuming_source"] != true,
-      do: record_clock_probes(config, socket, admission["binding"])
+    if rem(iteration + 1, 5) == 0 and admission["phase"] == "capturing" and
+         config["resuming_source"] != true,
+       do: record_clock_probes(config, socket, admission["binding"])
   end
 
   defp control_active(config, socket, monitor, hub, active, admission, iteration) do

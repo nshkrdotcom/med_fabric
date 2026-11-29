@@ -32,8 +32,8 @@ defmodule MedFabric.Exam.CanonicalEventReviewTest do
 
     entries = MeasurementEvents.inventory(c.db, bind.id)
     final = %{"count" => "1", "digest" => AcquisitionManifest.inventory_digest(entries)}
-    assert {:ok,digest} = IntegrationFixtures.finalize(c,bind,final)
-    assert {:ok,%{phase: "sealed",digest: ^digest}} = AcquisitionManifest.finish(c,bind,final)
+    assert {:ok, digest} = IntegrationFixtures.finalize(c, bind, final)
+    assert {:ok, %{phase: "sealed", digest: ^digest}} = AcquisitionManifest.finish(c, bind, final)
 
     choice = %{
       "decision" => "accept_metrics",

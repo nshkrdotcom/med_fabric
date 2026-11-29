@@ -49,8 +49,8 @@ defmodule MedFabric.Exam.ClockObservations do
            for(
              %{"type" => "probe", "body" => p} <- facts,
              p["stream"] == name and p["host_generation"] == generation and
-               n(p["h1"])<=n(p["h4"]) and n(p["d2"])<=n(p["d3"]) and
-               n(p["h4"])<=n(host_now) and n(host_now)-n(p["h4"])<=1_800_000_000,
+               n(p["h1"]) <= n(p["h4"]) and n(p["d2"]) <= n(p["d3"]) and
+               n(p["h4"]) <= n(host_now) and n(host_now) - n(p["h4"]) <= 1_800_000_000,
              do: p
            ),
          %{domain_id: _, tick_rate: {tick, den}} <- spec.clock,
@@ -58,7 +58,10 @@ defmodule MedFabric.Exam.ClockObservations do
       gen = {generation, spec.boot_id}
 
       ps =
-        probes |> Enum.sort_by(fn p->{n(p["h4"]),n(p["h1"]),n(p["d2"]),n(p["d3"])} end,:desc) |> Enum.take(64) |> Enum.map(fn p ->
+        probes
+        |> Enum.sort_by(fn p -> {n(p["h4"]), n(p["h1"]), n(p["d2"]), n(p["d3"])} end, :desc)
+        |> Enum.take(64)
+        |> Enum.map(fn p ->
           %{generation: gen, h1: n(p["h1"]), h4: n(p["h4"]), d2: n(p["d2"]), d3: n(p["d3"])}
         end)
 
@@ -109,25 +112,53 @@ defmodule MedFabric.Exam.ClockObservations do
     end
   end
 
-  def restore(%{"state"=>"bounded","estimate"=>e,"anchor"=>a}) do
-    generation=List.to_tuple(e["generation"])
-    probes=Enum.map(e["probes"],fn p -> %{generation: generation,h1: n(p["h1"]),h4: n(p["h4"]),d2: n(p["d2"]),d3: n(p["d3"])} end)
-    p=e["policy"]
-    policy=%{generation: generation,a_min: q(p["a_min"]),a_max: q(p["a_max"]),epsilon_us: q(p["epsilon_us"]),
-      host_now_us: n(p["host_now_us"]),max_probe_age_us: n(p["max_probe_age_us"]),valid_device_us: pair(p["valid_device_us"]),holdover_rate: q(p["holdover_rate"])}
-    anchor=%{generation: generation,sample_index: n(a["sample_index"]),device_us: q(a["device_us"]),
-      period_min_us: q(a["period_min_us"]),period_max_us: q(a["period_max_us"]),error_us: q(a["error_us"])}
-    with {:ok,estimate}<-ClockAlign.fit(probes,policy),true<-Serialization.to_map(estimate)==e,
-         true<-Serialization.to_map(anchor)==a,
-         {:ok,_}<-ClockAlign.interval(estimate,anchor,anchor.sample_index),
-      do: {:ok,%{fit: estimate,anchor: anchor}},else: (_->{:unavailable,:invalid_frozen_clock})
+  def restore(%{"state" => "bounded", "estimate" => e, "anchor" => a}) do
+    generation = List.to_tuple(e["generation"])
+
+    probes =
+      Enum.map(e["probes"], fn p ->
+        %{generation: generation, h1: n(p["h1"]), h4: n(p["h4"]), d2: n(p["d2"]), d3: n(p["d3"])}
+      end)
+
+    p = e["policy"]
+
+    policy = %{
+      generation: generation,
+      a_min: q(p["a_min"]),
+      a_max: q(p["a_max"]),
+      epsilon_us: q(p["epsilon_us"]),
+      host_now_us: n(p["host_now_us"]),
+      max_probe_age_us: n(p["max_probe_age_us"]),
+      valid_device_us: pair(p["valid_device_us"]),
+      holdover_rate: q(p["holdover_rate"])
+    }
+
+    anchor = %{
+      generation: generation,
+      sample_index: n(a["sample_index"]),
+      device_us: q(a["device_us"]),
+      period_min_us: q(a["period_min_us"]),
+      period_max_us: q(a["period_max_us"]),
+      error_us: q(a["error_us"])
+    }
+
+    with {:ok, estimate} <- ClockAlign.fit(probes, policy),
+         true <- Serialization.to_map(estimate) == e,
+         true <- Serialization.to_map(anchor) == a,
+         {:ok, _} <- ClockAlign.interval(estimate, anchor, anchor.sample_index),
+         do: {:ok, %{fit: estimate, anchor: anchor}},
+         else: (_ -> {:unavailable, :invalid_frozen_clock})
   rescue
-    _ -> {:unavailable,:invalid_frozen_clock}
+    _ -> {:unavailable, :invalid_frozen_clock}
   end
-  def restore(_),do: {:unavailable,:clock_unavailable}
-  def interval(%{fit: estimate,anchor: anchor},index),do: ClockAlign.interval(estimate,anchor,index)
-  def interval(%{"state"=>"bounded"}=clock,index) do
-    with {:ok,prepared}<-restore(clock),do: interval(prepared,index)
+
+  def restore(_), do: {:unavailable, :clock_unavailable}
+
+  def interval(%{fit: estimate, anchor: anchor}, index),
+    do: ClockAlign.interval(estimate, anchor, index)
+
+  def interval(%{"state" => "bounded"} = clock, index) do
+    with {:ok, prepared} <- restore(clock), do: interval(prepared, index)
   end
 
   def interval(_, _), do: {:unavailable, :clock_unavailable}

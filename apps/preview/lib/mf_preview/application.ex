@@ -15,12 +15,23 @@ defmodule MedFabric.Preview.Application do
           {DynamicSupervisor,
            strategy: :one_for_one, name: MedFabric.Preview.Peers, max_children: config[:max_peers]},
           {Bandit,
-           plug: {MedFabric.Preview.Endpoint, config}, ip: {127, 0, 0, 1}, port: config[:port],
-           thousand_island_options: [num_acceptors: 1, num_connections: 12,
-             max_connections_retry_count: 0, read_timeout: 2_000, shutdown_timeout: 8_000],
+           plug: {MedFabric.Preview.Endpoint, config},
+           ip: {127, 0, 0, 1},
+           port: config[:port],
+           thousand_island_options: [
+             num_acceptors: 1,
+             num_connections: 12,
+             max_connections_retry_count: 0,
+             read_timeout: 2_000,
+             shutdown_timeout: 8_000
+           ],
            http_2_options: [enabled: false],
-           http_1_options: [max_request_line_length: 1024, max_header_length: 8192,
-             max_header_count: 16, max_requests: 1000]}
+           http_1_options: [
+             max_request_line_length: 1024,
+             max_header_length: 8192,
+             max_header_count: 16,
+             max_requests: 1000
+           ]}
         ],
         strategy: :rest_for_one,
         name: MedFabric.Preview.Supervisor

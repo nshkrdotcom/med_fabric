@@ -36,7 +36,7 @@ defmodule MedFabric.Store.Encounters do
   end
 
   def browser_session(db, id, enc, actor, role) when role in [:patient, :clinician] do
-    S.encounter_scope(db,enc,fn tx ->
+    S.encounter_scope(db, enc, fn tx ->
       S.authorize_encounter!(tx, enc, actor, role, :mutate)
 
       S.rows(
@@ -53,13 +53,13 @@ defmodule MedFabric.Store.Encounters do
     do:
       match?(
         {:ok, :ok},
-        S.encounter_scope(db,enc,fn tx ->
+        S.encounter_scope(db, enc, fn tx ->
           S.authorize_browser!(tx, id, enc, actor, role, access, :share)
         end)
       )
 
   def authority_remaining(db, id, enc, actor, role) do
-    S.encounter_scope(db,enc,fn tx ->
+    S.encounter_scope(db, enc, fn tx ->
       S.authorize_browser!(tx, id, enc, actor, role, :mutate, :share)
 
       [[remaining]] =
@@ -73,15 +73,23 @@ defmodule MedFabric.Store.Encounters do
     end)
   end
 
-  def close(db,enc,actor) do
-    with {:ok,ids} <- S.control_ids(db,enc) do
-      MedFabric.Store.Postgres.transaction(db,fn tx ->
-        S.authorize_encounter!(tx,enc,actor,:clinician,:mutate)
-        S.exact_control_ids!(tx,enc,ids)
-        S.rows(tx,"UPDATE encounters SET closed_at=clock_timestamp() WHERE id=$1",[enc])
-        S.rows(tx,"UPDATE acquisition_sessions SET authority_state='closed',generation=generation+1 WHERE encounter_id=$1 AND authority_state='authorized'",[enc])
-        :ok
-      end,acquisition_ids: ids,control_class: :urgent)
+  def close(db, enc, actor) do
+    with {:ok, ids} <- S.control_ids(db, enc) do
+      MedFabric.Store.Postgres.transaction(
+        db,
+        fn tx ->
+          S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
+          S.exact_control_ids!(tx, enc, ids)
+          S.rows(tx, "UPDATE encounters SET closed_at=clock_timestamp() WHERE id=$1", [enc])
+
+          S.rows(
+            tx,
+            "UPDATE acquisition_sessions SET authority_state='closed',generation=generation+1 WHERE encounter_id=$1 AND authority_state='authorized'",
+            [enc]
+          )
+
+          :ok
+        end, acquisition_ids: ids, control_class: :urgent)
     end
   end
 
@@ -108,7 +116,7 @@ defmodule MedFabric.Store.Encounters do
   @doc "Repair future export preparation under current clinician access; existing outbox pins are never changed."
   def configure_export(db, enc, actor, config) do
     with {:ok, values} <- export_configuration(config) do
-      S.encounter_scope(db,enc,fn tx ->
+      S.encounter_scope(db, enc, fn tx ->
         S.authorize_encounter!(tx, enc, actor, :clinician, :read)
         S.writable!(tx)
 

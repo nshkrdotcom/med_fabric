@@ -98,8 +98,8 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
              {:error, :active_profile_busy}
            ]
 
-    assert {:ok,%{phase: "settlement_pending"}} =
-             AcquisitionSessions.stop(c.db,"encounter",paired.id,"clinician")
+    assert {:ok, %{phase: "settlement_pending"}} =
+             AcquisitionSessions.stop(c.db, "encounter", paired.id, "clinician")
 
     assert {:error, :active_profile_busy} =
              AcquisitionSessions.admit(
@@ -201,7 +201,9 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
       [resumed.id]
     )
 
-    assert {:error, :authority_ended} = AcquisitionSessions.heartbeat(c.db, resumed, "expired_poll")
+    assert {:error, :authority_ended} =
+             AcquisitionSessions.heartbeat(c.db, resumed, "expired_poll")
+
     assert {:error, :authority_ended} = DeviceCommands.poll(c.db, resumed, "expired_command_poll")
   end
 
@@ -246,10 +248,15 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
 
     assert [[version, "open"]] = record.()
     assert [[^version, "open"]] = record.()
-    assert {:ok,_}=AcquisitionSessions.settlement(c.db,bind.id,fn tx,_->AcquisitionSessions.mark_attempt(tx,attempt.fence,"quiescent") end)
-    assert [[retired_version,"quiescent"]]=record.()
-    refute retired_version==version
-    assert [[^retired_version,"quiescent"]]=record.()
+
+    assert {:ok, _} =
+             AcquisitionSessions.settlement(c.db, bind.id, fn tx, _ ->
+               AcquisitionSessions.mark_attempt(tx, attempt.fence, "quiescent")
+             end)
+
+    assert [[retired_version, "quiescent"]] = record.()
+    refute retired_version == version
+    assert [[^retired_version, "quiescent"]] = record.()
   end
 
   test "a quiescent used fence needs a new admission generation before another writable attempt",
@@ -338,23 +345,45 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
              AcquisitionSessions.scoped(c.db, bind, fn _, _ -> :obsolete end)
   end
 
-  test "same-acquisition lock waits time out without pretending revoke or renewal succeeded",c do
-    {:ok,bind}=AcquisitionSessions.admit(c.db,c.principal,F.hello())
-    parent=self()
-    holder=Task.async(fn ->
-      AcquisitionSessions.scoped(c.db,bind,fn tx,_ ->
-        send(parent,{:locked,Postgres.backend_id(tx)})
-        receive do :release -> :settled after 1_800 -> :settled end
-      end,:update)
-    end)
-    assert_receive {:locked,_},1_000
-    assert {:error,{:database_busy,:lock_not_available}}=AcquisitionSessions.heartbeat(c.db,bind,"waiter")
-    send(holder.pid,:release)
-    assert {:ok,:settled}=Task.await(holder,3_000)
-    assert {:ok,%{remaining_ms: remaining}}=AcquisitionSessions.heartbeat(c.db,bind,"after_return")
-    assert remaining>0
-    assert {:ok,:ok}=DeviceSessions.revoke(c.db,"encounter","gateway","paired_exam","clinician")
-    assert {:error,:stale_binding}=AcquisitionSessions.heartbeat(c.db,bind,"after_revoke")
+  test "same-acquisition lock waits time out without pretending revoke or renewal succeeded", c do
+    {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello())
+    parent = self()
+
+    holder =
+      Task.async(fn ->
+        AcquisitionSessions.scoped(
+          c.db,
+          bind,
+          fn tx, _ ->
+            send(parent, {:locked, Postgres.backend_id(tx)})
+
+            receive do
+              :release -> :settled
+            after
+              1_800 -> :settled
+            end
+          end,
+          :update
+        )
+      end)
+
+    assert_receive {:locked, _}, 1_000
+
+    assert {:error, {:database_busy, :lock_not_available}} =
+             AcquisitionSessions.heartbeat(c.db, bind, "waiter")
+
+    send(holder.pid, :release)
+    assert {:ok, :settled} = Task.await(holder, 3_000)
+
+    assert {:ok, %{remaining_ms: remaining}} =
+             AcquisitionSessions.heartbeat(c.db, bind, "after_return")
+
+    assert remaining > 0
+
+    assert {:ok, :ok} =
+             DeviceSessions.revoke(c.db, "encounter", "gateway", "paired_exam", "clinician")
+
+    assert {:error, :stale_binding} = AcquisitionSessions.heartbeat(c.db, bind, "after_revoke")
   end
 
   test "typed PLX events replay exactly and conflicting identities cannot alter the frozen inventory",
@@ -376,10 +405,15 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
       "digest" => Serialization.digest([[event["event_id"], ack.fingerprint]])
     }
 
-    assert {:ok,%{phase: "settlement_pending"}} =
-             AcquisitionSessions.accept_final(c.db,bind,final,%{"fixture"=>"explicit_clock"})
-    assert {:ok,_}=AcquisitionSessions.settlement(c.db,bind.id,fn tx,s->AcquisitionSessions.freeze(tx,s) end)
-    assert {:error,:frozen_evidence}=MeasurementEvents.put(c.db,bind,event)
+    assert {:ok, %{phase: "settlement_pending"}} =
+             AcquisitionSessions.accept_final(c.db, bind, final, %{"fixture" => "explicit_clock"})
+
+    assert {:ok, _} =
+             AcquisitionSessions.settlement(c.db, bind.id, fn tx, s ->
+               AcquisitionSessions.freeze(tx, s)
+             end)
+
+    assert {:error, :frozen_evidence} = MeasurementEvents.put(c.db, bind, event)
 
     assert {:error, :frozen_evidence} =
              MeasurementEvents.put(c.db, bind, F.event(bind.id, "late_event", 1))
@@ -548,16 +582,16 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
           command
         end
 
-      assert {:ok,%{phase: "settlement_pending"}} =
-               AcquisitionSessions.stop(local.db,"encounter",bind.id,"clinician")
+      assert {:ok, %{phase: "settlement_pending"}} =
+               AcquisitionSessions.stop(local.db, "encounter", bind.id, "clinician")
 
       {:ok, before} =
         AcquisitionSessions.settlement(local.db, bind.id, fn tx, _ ->
           AcquisitionSessions.facts(tx, bind.id)
         end)
 
-      assert {:ok,%{phase: "settlement_pending"}} =
-               AcquisitionSessions.completed(local.db,bind,%{})
+      assert {:ok, %{phase: "settlement_pending"}} =
+               AcquisitionSessions.completed(local.db, bind, %{})
 
       {:ok, after_retry} =
         AcquisitionSessions.settlement(local.db, bind.id, fn tx, _ ->

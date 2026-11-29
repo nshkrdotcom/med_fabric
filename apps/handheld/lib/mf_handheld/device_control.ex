@@ -15,30 +15,47 @@ defmodule MedFabric.Handheld.DeviceControl do
   end
 
   def batch_committed(table, spec, batch) when is_list(batch) and batch != [] do
-    with [{:control, ticket, owner, command, authority, :apply, :waiting} = slot] <- :ets.lookup(table, :control),
+    with [{:control, ticket, owner, command, authority, :apply, :waiting} = slot] <-
+           :ets.lookup(table, :control),
          true <- spec.stream_id == "audio" and command["boot"] == spec.boot_id,
          [{:authority, binding, deadline}] <- :ets.lookup(table, :authority),
-         true <- binding == authority.binding and binding["acquisition"] == spec.acquisition_id and
-           binding["profile"] == "paired_exam" and System.monotonic_time(:millisecond) < min(deadline, authority.deadline),
+         true <-
+           binding == authority.binding and binding["acquisition"] == spec.acquisition_id and
+             binding["profile"] == "paired_exam" and
+             System.monotonic_time(:millisecond) < min(deadline, authority.deadline),
          {q, <<"MEX1", _::binary>> = raw, _, _} <- hd(batch),
          {:ok, %{stream_number: 1} = frame} <- FrameV1.decode(raw),
          true <- frame.source_epoch == spec.source_epoch and frame.sequence == q,
          {_, _, end_sequence, end_sample} <- List.last(batch),
          [{:device_control, pid}] <- :ets.lookup(table, :device_control) do
-      boundary = %{acquisition: spec.acquisition_id, source: spec.source_ref, boot: spec.boot_id,
-        binding: binding, source_epoch: spec.source_epoch, descriptor_ref: spec.descriptor_ref,
-        batch: "#{q}-#{frame.first_sample}.batch", first_sequence: q, first_sample: frame.first_sample,
-        end_sequence: end_sequence, end_sample: end_sample, committed_at: System.monotonic_time(:millisecond)}
+      boundary = %{
+        acquisition: spec.acquisition_id,
+        source: spec.source_ref,
+        boot: spec.boot_id,
+        binding: binding,
+        source_epoch: spec.source_epoch,
+        descriptor_ref: spec.descriptor_ref,
+        batch: "#{q}-#{frame.first_sample}.batch",
+        first_sequence: q,
+        first_sample: frame.first_sample,
+        end_sequence: end_sequence,
+        end_sample: end_sample,
+        committed_at: System.monotonic_time(:millisecond)
+      }
+
       replacement = {:control, ticket, owner, command, authority, :apply, boundary}
+
       if :ets.select_replace(table, [{slot, [], [{:const, replacement}]}]) == 1,
         do: send(pid, {:batch_committed, ticket})
     else
       _ -> :ok
     end
+
     :ok
   rescue
     ArgumentError -> :ok
   end
+
   def batch_committed(_, _, _), do: :ok
 
   def control(pid, table, operation, command, authority) when operation in [:apply, :readback] do
@@ -46,7 +63,11 @@ defmodule MedFabric.Handheld.DeviceControl do
 
     with true <- is_pid(pid) and Process.alive?(pid),
          {:ok, _} <- technical_command(command, authority, System.monotonic_time(:millisecond)),
-         true <- :ets.insert_new(table, {:control, ticket, self(), command, authority, operation, :waiting}) do
+         true <-
+           :ets.insert_new(
+             table,
+             {:control, ticket, self(), command, authority, operation, :waiting}
+           ) do
       send(pid, {:control, ticket})
       {:ok, ticket}
     else
@@ -68,14 +89,19 @@ defmodule MedFabric.Handheld.DeviceControl do
     end
   end
 
-  defp initialize({%{"spool" => root, "source" => %StreamSpec{stream_id: "audio"} = source} = config, boot, table})
+  defp initialize(
+         {%{"spool" => root, "source" => %StreamSpec{stream_id: "audio"} = source} = config, boot,
+          table}
+       )
        when is_binary(root) and is_binary(boot) and source.boot_id == boot do
     file = Path.join(root, "monitor.json")
 
     case load_ledger(file, boot) do
       {:ok, ledger} ->
-        :ets.insert(table, [{:device_control, self()},
-          {:derived_config, boot, ledger["epoch"], ledger["gain"], 0}])
+        :ets.insert(table, [
+          {:device_control, self()},
+          {:derived_config, boot, ledger["epoch"], ledger["gain"], 0}
+        ])
 
         {:ok,
          %{
@@ -85,7 +111,8 @@ defmodule MedFabric.Handheld.DeviceControl do
            table: table,
            pending: nil,
            boot: boot,
-           source: Map.take(source, [:acquisition_id, :source_ref, :source_epoch, :descriptor_ref])
+           source:
+             Map.take(source, [:acquisition_id, :source_ref, :source_epoch, :descriptor_ref])
          }}
 
       {:error, _} ->
@@ -176,25 +203,45 @@ defmodule MedFabric.Handheld.DeviceControl do
     case :ets.lookup(state.table, :control) do
       [{:control, ^ticket, _, _, authority, :apply, boundary}] when is_map(boundary) ->
         with true <- current_authority?(state, authority),
-             true <- boundary.boot == state.boot and boundary.binding == authority.binding and
-               boundary.acquisition == state.source.acquisition_id and boundary.source == state.source.source_ref and
-               boundary.source_epoch == state.source.source_epoch and boundary.descriptor_ref == state.source.descriptor_ref,
+             true <-
+               boundary.boot == state.boot and boundary.binding == authority.binding and
+                 boundary.acquisition == state.source.acquisition_id and
+                 boundary.source == state.source.source_ref and
+                 boundary.source_epoch == state.source.source_epoch and
+                 boundary.descriptor_ref == state.source.descriptor_ref,
              true <- boundary.committed_at < authority.deadline,
-             {:ok, %{expired: false}} <- technical_command(pending.wire, authority, System.monotonic_time(:millisecond)) do
+             {:ok, %{expired: false}} <-
+               technical_command(pending.wire, authority, System.monotonic_time(:millisecond)) do
           epoch = String.to_integer(state.ledger["epoch"]) + 1
-          applied = result(pending.wire, state, "applied", to_string(boundary.first_sample), nil)
+
+          applied =
+            result(pending.wire, state, "applied", to_string(boundary.first_sample), nil)
             |> Map.put("epoch", to_string(epoch))
-          ledger = state.ledger |> Map.put("epoch", to_string(epoch)) |> Map.put("gain", pending.wire["gain"])
+
+          ledger =
+            state.ledger
+            |> Map.put("epoch", to_string(epoch))
+            |> Map.put("gain", pending.wire["gain"])
+
           # Persist the exact effect boundary and new configuration before publication.
           next = persist_result(%{state | ledger: ledger}, pending.wire, applied)
-          :ets.insert(state.table, {:derived_config, state.boot, to_string(epoch), pending.wire["gain"], boundary.first_sample})
+
+          :ets.insert(
+            state.table,
+            {:derived_config, state.boot, to_string(epoch), pending.wire["gain"],
+             boundary.first_sample}
+          )
+
           complete(next, ticket, pending.owner, applied)
         else
           _ -> reject(state, ticket, pending.owner, pending.wire, "missed_committed_boundary")
         end
-      _ -> reject(state, ticket, pending.owner, pending.wire, "missing_committed_boundary")
+
+      _ ->
+        reject(state, ticket, pending.owner, pending.wire, "missing_committed_boundary")
     end
   end
+
   def handle_info({:batch_committed, _}, state), do: {:noreply, state}
   def handle_info(_, state), do: {:noreply, state}
 
@@ -345,6 +392,7 @@ defmodule MedFabric.Handheld.DeviceControl do
       Process.cancel_timer(state.pending.timer)
       release(state.table, state.pending.ticket)
     end
+
     :ets.delete(state.table, :device_control)
     :ok
   end
@@ -364,11 +412,12 @@ defmodule MedFabric.Handheld.DeviceControl do
             0
           )
 
-        {:cached, %{
-          fingerprint: technical.fingerprint,
-          command: Map.delete(technical, :expired),
-          result: internal_result(entry["result"])
-        }}
+        {:cached,
+         %{
+           fingerprint: technical.fingerprint,
+           command: Map.delete(technical, :expired),
+           result: internal_result(entry["result"])
+         }}
 
       :error ->
         :missing
@@ -379,9 +428,13 @@ defmodule MedFabric.Handheld.DeviceControl do
     if current_authority?(state, authority) do
       delay = max(0, authority.deadline - now)
       timer = Process.send_after(self(), {:control_expired, ticket}, delay)
+
       case :ets.lookup(state.table, :control) do
-        [{:control, ^ticket, _, _, _, _, boundary}] when is_map(boundary) -> send(self(), {:batch_committed, ticket})
-        _ -> :ok
+        [{:control, ^ticket, _, _, _, _, boundary}] when is_map(boundary) ->
+          send(self(), {:batch_committed, ticket})
+
+        _ ->
+          :ok
       end
 
       {:noreply,
@@ -459,5 +512,4 @@ defmodule MedFabric.Handheld.DeviceControl do
         )
     end
   end
-
 end

@@ -28,19 +28,21 @@ defmodule MedFabric.Store.DeviceSessions do
   def authorize(db, enc, device, profile, site, actor)
       when profile in ["paired_exam", "plx_spot_check"] and is_binary(site) and
              byte_size(site) in 1..100 do
-    with {:ok,ids} <- S.control_ids(db,enc) do
-      MedFabric.Store.Postgres.transaction(db, fn tx ->
-      S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
-      S.exact_control_ids!(tx,enc,ids)
+    with {:ok, ids} <- S.control_ids(db, enc) do
+      MedFabric.Store.Postgres.transaction(
+        db,
+        fn tx ->
+          S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
+          S.exact_control_ids!(tx, enc, ids)
 
-      S.rows(
-        tx,
-        "INSERT INTO device_grants(encounter_id,device_id,profile,site,expires_at,authorized_by) VALUES($1,$2,$3,$4,clock_timestamp()+interval '2 hours',$5) ON CONFLICT(encounter_id,device_id,profile) DO UPDATE SET site=$4,expires_at=EXCLUDED.expires_at,authorized_by=$5,revoked=false",
-        [enc, device, profile, site, actor]
-      )
+          S.rows(
+            tx,
+            "INSERT INTO device_grants(encounter_id,device_id,profile,site,expires_at,authorized_by) VALUES($1,$2,$3,$4,clock_timestamp()+interval '2 hours',$5) ON CONFLICT(encounter_id,device_id,profile) DO UPDATE SET site=$4,expires_at=EXCLUDED.expires_at,authorized_by=$5,revoked=false",
+            [enc, device, profile, site, actor]
+          )
 
-      :ok
-    end, acquisition_ids: ids)
+          :ok
+        end, acquisition_ids: ids)
     end
   end
 
@@ -59,25 +61,27 @@ defmodule MedFabric.Store.DeviceSessions do
       )
 
   def revoke(db, enc, device, profile, actor) do
-    with {:ok,ids} <- S.control_ids(db,enc) do
-      MedFabric.Store.Postgres.transaction(db, fn tx ->
-      S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
-      S.exact_control_ids!(tx,enc,ids)
+    with {:ok, ids} <- S.control_ids(db, enc) do
+      MedFabric.Store.Postgres.transaction(
+        db,
+        fn tx ->
+          S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
+          S.exact_control_ids!(tx, enc, ids)
 
-      S.rows(
-        tx,
-        "UPDATE device_grants SET revoked=true WHERE encounter_id=$1 AND device_id=$2 AND profile=$3",
-        [enc, device, profile]
-      )
+          S.rows(
+            tx,
+            "UPDATE device_grants SET revoked=true WHERE encounter_id=$1 AND device_id=$2 AND profile=$3",
+            [enc, device, profile]
+          )
 
-      S.rows(
-        tx,
-        "UPDATE acquisition_sessions SET authority_state='revoked',generation=generation+1 WHERE encounter_id=$1 AND device_id=$2 AND profile=$3 AND authority_state='authorized'",
-        [enc, device, profile]
-      )
+          S.rows(
+            tx,
+            "UPDATE acquisition_sessions SET authority_state='revoked',generation=generation+1 WHERE encounter_id=$1 AND device_id=$2 AND profile=$3 AND authority_state='authorized'",
+            [enc, device, profile]
+          )
 
-      :ok
-    end, acquisition_ids: ids, control_class: :urgent)
+          :ok
+        end, acquisition_ids: ids, control_class: :urgent)
     end
   end
 end

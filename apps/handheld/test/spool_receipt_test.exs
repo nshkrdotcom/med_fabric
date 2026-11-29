@@ -41,15 +41,32 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     assert :absent = Spool.get(c.spool, "audio", {0, 0})
   end
 
-  test "an absent production authority stops before the first sample even with negative monotonic time", c do
+  test "an absent production authority stops before the first sample even with negative monotonic time",
+       c do
     hub = :ets.new(:missing_source_authority, [:set, :public])
     on_exit(fn -> if :ets.info(hub) != :undefined, do: :ets.delete(hub) end)
-    config = %{"device" => "fixture", "acquisition" => "acq", "boot" => "gateway-boot", "seed" => 1,
-      "spool" => c.root, "seconds" => 1, "origin_mono_us" => System.monotonic_time(:microsecond)}
+
+    config = %{
+      "device" => "fixture",
+      "acquisition" => "acq",
+      "boot" => "gateway-boot",
+      "seed" => 1,
+      "spool" => c.root,
+      "seconds" => 1,
+      "origin_mono_us" => System.monotonic_time(:microsecond)
+    }
+
     source = Paired.sources(config)["audio"]
     assert :ok = Paired.produce(config, c.spool, nil, hub, "audio", source)
-    assert %{"sequence" => 0, "sample" => 0, "done" => true, "interruption" => "authority_expired"} =
-      Spool.watermark(c.spool, "audio")
+
+    assert %{
+             "sequence" => 0,
+             "sample" => 0,
+             "done" => true,
+             "interruption" => "authority_expired"
+           } =
+             Spool.watermark(c.spool, "audio")
+
     assert :absent = Spool.get(c.spool, "audio", {0, 0})
     assert Spool.stats(c.spool).bytes == 0
   end
@@ -378,7 +395,8 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     assert {:ok, _} = Spool.get(spool, "audio", {0, 0})
   end
 
-  test "partial ACK retains the immutable batch and restart replays its exact uncovered suffix", c do
+  test "partial ACK retains the immutable batch and restart replays its exact uncovered suffix",
+       c do
     items = for q <- 0..4, do: {q, frame(q, q), q + 1, q + 1}
     assert :ok = Spool.put_batch_and_advance(c.spool, c.root, "audio", items)
     path = Path.join([c.root, "audio", "0-0.batch"])
@@ -387,7 +405,11 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, initial)
     assert :ok = Spool.ack(c.spool, "audio", initial["binding"], receipt(c.spec, 2, 2, 2))
     assert File.read!(path) == original
-    assert :sys.get_state(c.spool).files |> Map.values() |> Enum.all?(&(not Map.has_key?(&1, :raw)))
+
+    assert :sys.get_state(c.spool).files
+           |> Map.values()
+           |> Enum.all?(&(not Map.has_key?(&1, :raw)))
+
     stop_supervised!(Spool)
     spool = start_supervised!({Spool, root: c.root})
     assert :ok = Spool.register(spool, c.spec)
@@ -421,32 +443,74 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     assert <<"MBQ1", 2::unsigned-big-32, _::binary>> = bytes
     assert {:ok, records, _} = Batch.decode(bytes)
     assert Enum.map(records, & &1.raw) == raws
-    for invalid <- [bytes <> <<0>>, binary_part(bytes, 0, byte_size(bytes) - 1), <<"MBQ1", 0::32, 0::256>>],
-      do: assert({:error, _} = Batch.decode(invalid))
-    assert {:error, :invalid_source_batch} = Spool.put_batch_and_advance(c.spool, c.root, "audio", [{0, frame(0, 0), 1, 1}, {3, frame(3, 3), 4, 4}])
+
+    for invalid <- [
+          bytes <> <<0>>,
+          binary_part(bytes, 0, byte_size(bytes) - 1),
+          <<"MBQ1", 0::32, 0::256>>
+        ],
+        do: assert({:error, _} = Batch.decode(invalid))
+
+    assert {:error, :invalid_source_batch} =
+             Spool.put_batch_and_advance(c.spool, c.root, "audio", [
+               {0, frame(0, 0), 1, 1},
+               {3, frame(3, 3), 4, 4}
+             ])
+
     assert %{"sequence" => 0} = Spool.watermark(c.spool, "audio")
   end
 
-  test "produced watermark survives a full spool without pretending an uninstalled tail is local", c do
+  test "produced watermark survives a full spool without pretending an uninstalled tail is local",
+       c do
     put(c, 0, 0)
     assert :ok = Spool.finish_source(c.spool, "audio", 5, 5, "spool_full")
     assert %{"sequence" => 1, "sample" => 1, "done" => true} = Spool.watermark(c.spool, "audio")
     saved = Spool.read_json(Path.join([c.root, "audio", "source.json"]), nil)
-    assert saved["sequence"] == 5 and saved["sample"] == 5 and saved["interruption"] == "spool_full"
+
+    assert saved["sequence"] == 5 and saved["sample"] == 5 and
+             saved["interruption"] == "spool_full"
   end
 
   test "one root lock hosts independent exact stream owners", c do
     root = Path.join(c.root, "independent")
     {:ok, owner} = Spool.start_link(root: root, queue: "root")
-    {:ok, audio} = Spool.start_link(root: root, root_owner: owner, queue: "audio", limit: 62_914_560, record_limit: 90_000)
-    {:ok, ecg} = Spool.start_link(root: root, root_owner: owner, queue: "ecg", limit: 4_194_304, record_limit: 10_000)
+
+    {:ok, audio} =
+      Spool.start_link(
+        root: root,
+        root_owner: owner,
+        queue: "audio",
+        limit: 62_914_560,
+        record_limit: 90_000
+      )
+
+    {:ok, ecg} =
+      Spool.start_link(
+        root: root,
+        root_owner: owner,
+        queue: "ecg",
+        limit: 4_194_304,
+        record_limit: 10_000
+      )
+
     try do
       assert {:error, _} = Spool.start_link(root: root, root_owner: owner, queue: "audio")
       assert :ok = Spool.register(audio, c.spec)
-      {_, ecg_spec} = Paired.sources(%{"device" => "fixture", "acquisition" => "acq", "boot" => "gateway-boot", "seed" => 1})["ecg"]
+
+      {_, ecg_spec} =
+        Paired.sources(%{
+          "device" => "fixture",
+          "acquisition" => "acq",
+          "boot" => "gateway-boot",
+          "seed" => 1
+        })["ecg"]
+
       assert :ok = Spool.register(ecg, ecg_spec)
       :ok = :sys.suspend(ecg)
-      assert :ok = Spool.put_batch_and_advance(audio, root, "audio", [{0, frame(0, 0), 1, 1}], 1000)
+
+      assert :ok =
+               Spool.put_batch_and_advance(audio, root, "audio", [{0, frame(0, 0), 1, 1}], 1000)
+
       assert %{"sequence" => 1} = Spool.watermark(audio, "audio")
       assert Spool.stats(audio).bytes > 0
     after

@@ -21,7 +21,11 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     assert {:error, _} = Session.transition(resuming, {:admitted, %{}, 0, "capturing"}, 1)
 
     assert {:ok, active} =
-             Session.transition(resuming, {:admitted, %{"connection" => "current"}, 100, "capturing"}, 1)
+             Session.transition(
+               resuming,
+               {:admitted, %{"connection" => "current"}, 100, "capturing"},
+               1
+             )
 
     assert {:error, _} = Session.transition(active, {:sealed, String.duplicate("a", 64)}, 2)
     assert {:ok, lost} = Session.transition(active, :transport_lost, 2)
@@ -37,7 +41,13 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
 
   test "every authenticated frozen phase bypasses capture and carries no source authority" do
     initial = %{phase: :disconnected, binding: nil, authority_deadline: nil, stopped: false}
-    binding = %{"acquisition" => "acq", "profile" => "paired_exam", "generation" => "2", "connection" => "successor"}
+
+    binding = %{
+      "acquisition" => "acq",
+      "profile" => "paired_exam",
+      "generation" => "2",
+      "connection" => "successor"
+    }
 
     for phase <- ~w(settlement_pending finalizing sealed verification_blocked integrity_blocked) do
       assert {:ok, state} = Session.transition(initial, {:admitted, binding, 100, phase}, 1)
@@ -46,15 +56,21 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
       assert {:ok, {:finalize, fields}} = Session.admission_plan("paired_exam", phase, :unknown)
       assert fields == %{}
       assert {:error, :invalid_session_transition} = Session.transition(state, :source_stopped, 2)
-      assert {:ok, complete} = Session.transition(state, {:sealed, String.duplicate("a", 64)}, 200)
+
+      assert {:ok, complete} =
+               Session.transition(state, {:sealed, String.duplicate("a", 64)}, 200)
+
       assert complete.phase == :complete
     end
 
     assert {:ok, :capture} = Session.admission_plan("paired_exam", "capturing", :unknown)
-    assert {:error, :invalid_admission_phase} = Session.admission_plan("paired_exam", "reserved", :unknown)
+
+    assert {:error, :invalid_admission_phase} =
+             Session.admission_plan("paired_exam", "reserved", :unknown)
   end
 
-  test "frozen PLX polls preserve the original inventory and never replace missing evidence with empty", %{tmp_dir: root} do
+  test "frozen PLX polls preserve the original inventory and never replace missing evidence with empty",
+       %{tmp_dir: root} do
     inventory = [["event-1", String.duplicate("a", 64)], ["event-2", String.duplicate("b", 64)]]
     path = Path.join(root, "inventory.json")
     File.mkdir!(Path.join(root, "events"))
@@ -64,8 +80,12 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     assert {:error, :final_inventory_missing} = Session.final_inventory(root)
 
     for phase <- ~w(settlement_pending finalizing sealed verification_blocked integrity_blocked) do
-      assert {:error, :invalid_final_inventory} = Session.admission_plan("plx_spot_check", phase, :unknown)
-      assert {:ok, {:finalize, fields}} = Session.admission_plan("plx_spot_check", phase, inventory)
+      assert {:error, :invalid_final_inventory} =
+               Session.admission_plan("plx_spot_check", phase, :unknown)
+
+      assert {:ok, {:finalize, fields}} =
+               Session.admission_plan("plx_spot_check", phase, inventory)
+
       assert fields == %{"count" => "2", "digest" => MedEx.Serialization.digest(inventory)}
       assert {:ok, {:finalize, empty}} = Session.admission_plan("plx_spot_check", phase, [])
       assert empty == %{"count" => "0", "digest" => MedEx.Serialization.digest([])}
@@ -84,22 +104,45 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     assert File.read!(seal) == bytes
     assert File.read!(raw_event) == "retained-local-evidence"
 
-    for invalid <- [nil, %{}, [["duplicate", String.duplicate("a", 64)], ["duplicate", String.duplicate("b", 64)]], [["event", "not-a-digest"]]] do
-      assert {:error, :invalid_final_inventory} = Session.admission_plan("plx_spot_check", "finalizing", invalid)
+    for invalid <- [
+          nil,
+          %{},
+          [["duplicate", String.duplicate("a", 64)], ["duplicate", String.duplicate("b", 64)]],
+          [["event", "not-a-digest"]]
+        ] do
+      assert {:error, :invalid_final_inventory} =
+               Session.admission_plan("plx_spot_check", "finalizing", invalid)
     end
   end
 
   test "actual source descriptors preflight through current SDK limits and bounded wire envelopes" do
-    config = %{"device" => "device", "encounter" => "exam", "acquisition" => "acq", "boot" => "boot",
-      "profile" => "paired_exam", "seed" => 1}
+    config = %{
+      "device" => "device",
+      "encounter" => "exam",
+      "acquisition" => "acq",
+      "boot" => "boot",
+      "profile" => "paired_exam",
+      "seed" => 1
+    }
 
     for variant <- [false, true] do
       selected = Map.put(config, "variant", variant)
       sources = Paired.sources(selected)
       assert :ok = Session.preflight(selected, sources)
-      assert :ok = Session.preflight(Map.put(selected, "spool_limits", %{"audio" => 1_100_000}), sources)
+
+      assert :ok =
+               Session.preflight(
+                 Map.put(selected, "spool_limits", %{"audio" => 1_100_000}),
+                 sources
+               )
+
       assert {:error, _} = Session.preflight(Map.put(selected, "max_credit_bytes", 1), sources)
-      assert {:error, _} = Session.preflight(Map.put(selected, "spool_limits", %{"audio" => 1_048_576}), sources)
+
+      assert {:error, _} =
+               Session.preflight(
+                 Map.put(selected, "spool_limits", %{"audio" => 1_048_576}),
+                 sources
+               )
     end
 
     assert :ok = Session.preflight(Map.put(config, "profile", "plx_spot_check"), %{})

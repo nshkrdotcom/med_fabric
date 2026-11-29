@@ -13,35 +13,47 @@ defmodule MedFabric.Store.Postgres do
   def transaction(db, fun, opts \\ []) do
     {ids, opts} = Keyword.pop(opts, :acquisition_ids, [])
     {class, opts} = Keyword.pop(opts, :control_class, :ordinary)
-    timeout = if match?(%__MODULE__{lane: :effect},db), do: 40_000, else: 2_000
+    timeout = if match?(%__MODULE__{lane: :effect}, db), do: 40_000, else: 2_000
     options = Keyword.merge([timeout: timeout, queue: false], opts)
 
     case permit(db, Enum.sort(Enum.uniq(ids)), class) do
       {:ok, permit} ->
-        result = Postgrex.transaction(pool(db), fn tx ->
-          Postgrex.query!(tx, "SET LOCAL lock_timeout = '750ms'", [])
-          try do
-            fun.(tx)
-          rescue
-            error in Postgrex.Error -> Postgrex.rollback(tx,{:database_busy,error.postgres[:code]})
-          end
-        end, options)
+        result =
+          Postgrex.transaction(
+            pool(db),
+            fn tx ->
+              Postgrex.query!(tx, "SET LOCAL lock_timeout = '750ms'", [])
+
+              try do
+                fun.(tx)
+              rescue
+                error in Postgrex.Error ->
+                  Postgrex.rollback(tx, {:database_busy, error.postgres[:code]})
+              end
+            end,
+            options
+          )
+
         # A normal return proves rollback/commit and pool check-in completed.
         release_permit(db, permit)
         result
 
-      error -> error
+      error ->
+        error
     end
   end
 
   defp permit(%__MODULE__{root_owner: owner, lane: :control}, ids, class),
     do: GenServer.call(owner, {:control_permit, ids, class}, 1_000)
+
   defp permit(_, _, _), do: {:ok, nil}
   defp release_permit(_, nil), do: :ok
+
   defp release_permit(%__MODULE__{root_owner: owner}, token),
     do: GenServer.call(owner, {:control_returned, token}, 1_000)
 
-  def child_spec(opts), do: %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [opts]}}
+  def child_spec(opts),
+    do: %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [opts]}}
 
   def start_link(opts) do
     {url, opts} = Keyword.pop!(opts, :url)
@@ -216,5 +228,6 @@ defmodule MedFabric.Store.Postgres do
     |> Base.encode16(case: :lower)
   end
 
-  defp query(tx, sql, args), do: Postgrex.query!(pool(tx), sql, args, queue: false, timeout: 2_000).rows
+  defp query(tx, sql, args),
+    do: Postgrex.query!(pool(tx), sql, args, queue: false, timeout: 2_000).rows
 end

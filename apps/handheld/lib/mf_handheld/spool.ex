@@ -76,16 +76,28 @@ defmodule MedFabric.Handheld.Spool do
              true <- Path.expand(opts[:root]) == ownership.root,
              true <- opts[:queue] in ["audio", "ecg", "events"] do
           Process.monitor(owner)
-          case initialize(Map.merge(ownership, %{root_owner: owner, owns_lock: false,
-            queue: opts[:queue], record_limit: opts[:record_limit] || @max_records}), opts[:limit] || 67_108_864) do
+
+          case initialize(
+                 Map.merge(ownership, %{
+                   root_owner: owner,
+                   owns_lock: false,
+                   queue: opts[:queue],
+                   record_limit: opts[:record_limit] || @max_records
+                 }),
+                 opts[:limit] || 67_108_864
+               ) do
             {:ok, state} -> {:ok, state}
             {:error, reason} -> {:stop, reason}
           end
         else
           _ -> {:stop, :invalid_spool_owner}
         end
-      nil -> initialize_root(opts)
-      _ -> {:stop, :invalid_spool_owner}
+
+      nil ->
+        initialize_root(opts)
+
+      _ ->
+        {:stop, :invalid_spool_owner}
     end
   end
 
@@ -103,7 +115,9 @@ defmodule MedFabric.Handheld.Spool do
         root_identity: {device, inode},
         owner: owner,
         uid: uid,
-        root_owner: self(), owns_lock: true, queue: opts[:queue] || "audio",
+        root_owner: self(),
+        owns_lock: true,
+        queue: opts[:queue] || "audio",
         record_limit: opts[:record_limit] || @max_records
       }
 
@@ -195,8 +209,10 @@ defmodule MedFabric.Handheld.Spool do
         ref = Process.monitor(pid)
         next = %{state | queue_owners: Map.put(state.queue_owners, queue, {pid, ref})}
         {:reply, {:ok, Map.take(state, [:root, :root_identity, :owner, :uid])}, next}
+
       {^pid, _} ->
         {:reply, {:ok, Map.take(state, [:root, :root_identity, :owner, :uid])}, state}
+
       _ ->
         {:reply, {:error, :queue_already_owned}, state}
     end
@@ -254,7 +270,8 @@ defmodule MedFabric.Handheld.Spool do
              (is_nil(interruption) or is_binary(interruption)) ->
         if q >= cursor.next_sequence and sample >= cursor.next_sample and
              ((interruption == nil and q == cursor.next_sequence and sample == cursor.next_sample) or
-               (is_binary(interruption) and byte_size(interruption) <= 96 and MedEx.ContractRules.id?(interruption))) do
+                (is_binary(interruption) and byte_size(interruption) <= 96 and
+                   MedEx.ContractRules.id?(interruption))) do
           produced = {max(q, elem(stream.produced, 0)), max(sample, elem(stream.produced, 1))}
           next = %{stream | done: true, interruption: interruption, produced: produced}
           write!(Path.join([state.root, name, "source.json"]), JSON.encode!(produced_mark(next)))
@@ -272,16 +289,32 @@ defmodule MedFabric.Handheld.Spool do
     if name == state.queue and state.active[name] == binding do
       state = clear_subscription(state)
       token = make_ref()
-      registration = %{pid: pid, binding: binding, token: token, ref: Process.monitor(pid), pending: false}
+
+      registration = %{
+        pid: pid,
+        binding: binding,
+        token: token,
+        ref: Process.monitor(pid),
+        pending: false
+      }
+
       {:reply, {:ok, token, mark(state.streams[name])}, %{state | subscription: registration}}
     else
       {:reply, {:error, :stale_binding}, state}
     end
   end
 
-  defp handle_owned_call({:snapshot, token}, {pid, _}, %{subscription: %{token: token, pid: pid} = registration} = state),
-    do: {:reply, {:ok, mark(state.streams[state.queue])}, %{state | subscription: %{registration | pending: false}}}
-  defp handle_owned_call({:snapshot, _}, _, state), do: {:reply, {:error, :stale_subscription}, state}
+  defp handle_owned_call(
+         {:snapshot, token},
+         {pid, _},
+         %{subscription: %{token: token, pid: pid} = registration} = state
+       ),
+       do:
+         {:reply, {:ok, mark(state.streams[state.queue])},
+          %{state | subscription: %{registration | pending: false}}}
+
+  defp handle_owned_call({:snapshot, _}, _, state),
+    do: {:reply, {:error, :stale_subscription}, state}
 
   defp handle_owned_call({:get, "events", key}, _, state) do
     case state.files[{"events", key}] do
@@ -291,8 +324,11 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp handle_owned_call({:get, name, key}, _, state) do
-    reply = with {:ok, records} <- read_source_batch(state, name, key),
-      {^key, raw} <- Enum.find(records, fn {position, _} -> position == key end), do: {:ok, raw}
+    reply =
+      with {:ok, records} <- read_source_batch(state, name, key),
+           {^key, raw} <- Enum.find(records, fn {position, _} -> position == key end),
+           do: {:ok, raw}
+
     {:reply, reply, state}
   end
 
@@ -348,6 +384,7 @@ defmodule MedFabric.Handheld.Spool do
       end)
 
     state = if state.active != active, do: clear_subscription(state), else: state
+
     {:reply, :ok,
      %{
        state
@@ -357,7 +394,8 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp handle_owned_call({:event, sequence, bytes}, _, state)
-       when state.queue == "events" and is_integer(sequence) and sequence >= 0 and is_binary(bytes) and
+       when state.queue == "events" and is_integer(sequence) and sequence >= 0 and
+              is_binary(bytes) and
               byte_size(bytes) <= 16_384 do
     key = {"events", sequence}
 
@@ -423,6 +461,7 @@ defmodule MedFabric.Handheld.Spool do
          true <- event["event_id"] == id and Serialization.digest(event) == digest do
       if read_json(file.path <> ".receipt", nil) != [id, digest],
         do: write!(file.path <> ".receipt", MedEx.CanonicalJSON.encode([id, digest]))
+
       {:reply, :ok, state}
     else
       _ -> {:reply, {:error, :event_conflict}, state}
@@ -462,14 +501,22 @@ defmodule MedFabric.Handheld.Spool do
   defp initialize(%{root: root} = ownership, limit) do
     namespace = Path.join(root, "namespace.json")
 
-    with true <- is_integer(limit) and limit in 1..536_870_912 and ownership.record_limit in 1..100_000,
+    with true <-
+           is_integer(limit) and limit in 1..536_870_912 and ownership.record_limit in 1..100_000,
          :ok <- namespace(root, namespace),
          :ok <-
            if(ownership.owns_lock,
-             do: clean_staging(root, ~r/\A(?:identity|source_started|result|inventory|monitor)\.json\.tmp\.[A-Za-z0-9_-]{16}\z/),
-             else: :ok),
+             do:
+               clean_staging(
+                 root,
+                 ~r/\A(?:identity|source_started|result|inventory|monitor)\.json\.tmp\.[A-Za-z0-9_-]{16}\z/
+               ),
+             else: :ok
+           ),
          {:ok, records, bytes} <- load_records(root, ownership.queue),
-         true <- Enum.reduce(records, 0, fn {_, file}, sum -> sum + file.count end) <= ownership.record_limit and bytes <= limit do
+         true <-
+           Enum.reduce(records, 0, fn {_, file}, sum -> sum + file.count end) <=
+             ownership.record_limit and bytes <= limit do
       {:ok,
        Map.merge(ownership, %{
          limit: limit,
@@ -555,7 +602,9 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp load_records(root, queue) do
-    Enum.reduce_while(if(queue == "root", do: [], else: [queue]), {:ok, %{}, 0}, fn name, {:ok, all, total} ->
+    Enum.reduce_while(if(queue == "root", do: [], else: [queue]), {:ok, %{}, 0}, fn name,
+                                                                                    {:ok, all,
+                                                                                     total} ->
       load_stream_records(root, name, all, total)
     end)
   catch
@@ -616,7 +665,11 @@ defmodule MedFabric.Handheld.Spool do
          spec: spec,
          records: records,
          cursor: cursor,
-         produced: if(saved, do: {saved["sequence"], saved["sample"]}, else: {cursor.next_sequence, cursor.next_sample}),
+         produced:
+           if(saved,
+             do: {saved["sequence"], saved["sample"]},
+             else: {cursor.next_sequence, cursor.next_sample}
+           ),
          ack: saved_ack,
          done: saved != nil and saved["done"] == true,
          interruption: if(saved, do: saved["interruption"], else: nil)
@@ -635,11 +688,17 @@ defmodule MedFabric.Handheld.Spool do
       if name == spec.stream_id do
         with {:ok, records, _} <- verify_batch(file.path, spec),
              true <- hd(records).key == key do
-          entries = Map.new(records, fn metadata ->
-            {metadata.key, metadata |> Plan.compact() |> Map.merge(%{path: file.path, batch_key: key, size: file.size})}
-          end)
+          entries =
+            Map.new(records, fn metadata ->
+              {metadata.key,
+               metadata
+               |> Plan.compact()
+               |> Map.merge(%{path: file.path, batch_key: key, size: file.size})}
+            end)
+
           if Enum.any?(Map.keys(entries), &Map.has_key?(all, &1)),
-            do: {:halt, {:error, :overlapping_batches}}, else: {:cont, {:ok, Map.merge(all, entries)}}
+            do: {:halt, {:error, :overlapping_batches}},
+            else: {:cont, {:ok, Map.merge(all, entries)}}
         else
           _ -> {:halt, {:error, :corrupt_source_batch}}
         end
@@ -670,7 +729,7 @@ defmodule MedFabric.Handheld.Spool do
 
       %{"binding" => binding, "receipt" => wire} = ack when map_size(ack) == 2 ->
         with {:ok, receipt} <- Receipt.parse(wire),
-                 :ok <- binding_valid(binding, spec, receipt) do
+             :ok <- binding_valid(binding, spec, receipt) do
           {:ok, %{binding: binding, receipt: receipt}}
         else
           _ -> {:error, :corrupt_receipt}
@@ -708,16 +767,39 @@ defmodule MedFabric.Handheld.Spool do
       path = record_path(state.root, name, key)
       link_record!(path, bytes)
       sync_dir!(Path.dirname(path))
-      metadata = Map.new(records, fn record ->
-        {record.key, record |> Plan.compact() |> Map.merge(%{path: path, batch_key: key, size: byte_size(bytes)})}
-      end)
-      batch = %{path: path, size: byte_size(bytes), count: length(records),
-        ending: {cursor.next_sequence, cursor.next_sample}}
-      next_stream = %{stream | cursor: cursor, records: Map.merge(stream.records, metadata),
-        produced: {max(cursor.next_sequence, elem(stream.produced, 0)), max(cursor.next_sample, elem(stream.produced, 1))}}
-      {:ok, %{state | files: Map.put(state.files, {name, key}, batch),
-        bytes: state.bytes + byte_size(bytes), maximum: max(state.maximum, state.bytes + byte_size(bytes)),
-        streams: Map.put(state.streams, name, next_stream)}}
+
+      metadata =
+        Map.new(records, fn record ->
+          {record.key,
+           record
+           |> Plan.compact()
+           |> Map.merge(%{path: path, batch_key: key, size: byte_size(bytes)})}
+        end)
+
+      batch = %{
+        path: path,
+        size: byte_size(bytes),
+        count: length(records),
+        ending: {cursor.next_sequence, cursor.next_sample}
+      }
+
+      next_stream = %{
+        stream
+        | cursor: cursor,
+          records: Map.merge(stream.records, metadata),
+          produced:
+            {max(cursor.next_sequence, elem(stream.produced, 0)),
+             max(cursor.next_sample, elem(stream.produced, 1))}
+      }
+
+      {:ok,
+       %{
+         state
+         | files: Map.put(state.files, {name, key}, batch),
+           bytes: state.bytes + byte_size(bytes),
+           maximum: max(state.maximum, state.bytes + byte_size(bytes)),
+           streams: Map.put(state.streams, name, next_stream)
+       }}
     else
       false -> {:error, :spool_full}
       error -> error
@@ -736,7 +818,9 @@ defmodule MedFabric.Handheld.Spool do
         else
           _ -> {:halt, {:error, :invalid_source_batch}}
         end
-      _, _ -> {:halt, {:error, :invalid_source_batch}}
+
+      _, _ ->
+        {:halt, {:error, :invalid_source_batch}}
     end)
     |> case do
       {:ok, raws, records, cursor} -> {:ok, Enum.reverse(raws), Enum.reverse(records), cursor}
@@ -745,7 +829,12 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp homogeneous?([], _), do: true
-  defp homogeneous?([%{kind: :frame, config_epoch: config} | _], %{kind: :frame, config_epoch: config}), do: true
+
+  defp homogeneous?([%{kind: :frame, config_epoch: config} | _], %{
+         kind: :frame,
+         config_epoch: config
+       }), do: true
+
   defp homogeneous?(_, _), do: false
 
   defp physical_headroom(root, install_bytes) do
@@ -754,10 +843,15 @@ defmodule MedFabric.Handheld.Spool do
         case String.split(String.trim(output)) |> Enum.map(&Integer.parse/1) do
           [{blocks, ""}, {block_bytes, ""}, {inodes, ""}] when blocks >= 0 and block_bytes > 0 ->
             if blocks * block_bytes >= 1_048_576 + install_bytes * 2 and inodes >= 16,
-              do: :ok, else: {:error, :spool_full}
-          _ -> {:error, :storage_headroom_unknown}
+              do: :ok,
+              else: {:error, :spool_full}
+
+          _ ->
+            {:error, :storage_headroom_unknown}
         end
-      _ -> {:error, :storage_headroom_unknown}
+
+      _ ->
+        {:error, :storage_headroom_unknown}
     end
   rescue
     _ -> {:error, :storage_headroom_unknown}
@@ -774,7 +868,9 @@ defmodule MedFabric.Handheld.Spool do
     }
 
   defp produced_mark(stream) do
-    mark(stream) |> Map.put("sequence", elem(stream.produced, 0)) |> Map.put("sample", elem(stream.produced, 1))
+    mark(stream)
+    |> Map.put("sequence", elem(stream.produced, 0))
+    |> Map.put("sample", elem(stream.produced, 1))
   end
 
   defp binding_valid(binding, spec, receipt) when is_map(binding) do
@@ -874,11 +970,19 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp verify_covered(stream, keys) do
-    keys |> Enum.map(&Map.fetch!(stream.records, &1)) |> Enum.group_by(& &1.path)
+    keys
+    |> Enum.map(&Map.fetch!(stream.records, &1))
+    |> Enum.group_by(& &1.path)
     |> Enum.reduce_while(:ok, fn {path, expected}, :ok ->
       with {:ok, actual, _} <- verify_batch(path, stream.spec),
            by_key = Map.new(actual, &{&1.key, &1}),
-           true <- Enum.all?(expected, fn record -> match?(%{fingerprint: fingerprint} when fingerprint == record.fingerprint, by_key[record.key]) end) do
+           true <-
+             Enum.all?(expected, fn record ->
+               match?(
+                 %{fingerprint: fingerprint} when fingerprint == record.fingerprint,
+                 by_key[record.key]
+               )
+             end) do
         {:cont, :ok}
       else
         _ -> {:halt, {:error, :source_record_changed}}
@@ -887,40 +991,66 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp persist_ack(state, name, stream, binding, receipt, keys) do
-    same = stream.ack != nil and stream.ack.binding == binding and Receipt.exact_prefix?(stream.ack.receipt, receipt)
+    same =
+      stream.ack != nil and stream.ack.binding == binding and
+        Receipt.exact_prefix?(stream.ack.receipt, receipt)
+
     sweep? = MapSet.member?(state.needs_sweep, name)
+
     unless same do
-      write!(Path.join([state.root, name, "ack.json"]),
-        MedEx.CanonicalJSON.encode(%{"binding" => binding, "receipt" => Receipt.to_map(receipt)}))
+      write!(
+        Path.join([state.root, name, "ack.json"]),
+        MedEx.CanonicalJSON.encode(%{"binding" => binding, "receipt" => Receipt.to_map(receipt)})
+      )
     end
+
     if same and not sweep? do
       state
     else
-      candidates = if sweep? do
-        Enum.filter(state.files, fn {{stream_name, _}, _} -> stream_name == name end)
-      else
-        keys |> Enum.map(&{name, stream.records[&1].batch_key}) |> Enum.uniq()
-        |> Enum.map(&{&1, Map.fetch!(state.files, &1)})
-      end
-      covered = Enum.filter(candidates, fn {_, file} -> batch_covered?(file, stream.spec, receipt) end)
-      {files, bytes, paths} = Enum.reduce(covered, {state.files, state.bytes, MapSet.new()},
-        fn {key, file}, {files, bytes, paths} ->
+      candidates =
+        if sweep? do
+          Enum.filter(state.files, fn {{stream_name, _}, _} -> stream_name == name end)
+        else
+          keys
+          |> Enum.map(&{name, stream.records[&1].batch_key})
+          |> Enum.uniq()
+          |> Enum.map(&{&1, Map.fetch!(state.files, &1)})
+        end
+
+      covered =
+        Enum.filter(candidates, fn {_, file} -> batch_covered?(file, stream.spec, receipt) end)
+
+      {files, bytes, paths} =
+        Enum.reduce(covered, {state.files, state.bytes, MapSet.new()}, fn {key, file},
+                                                                          {files, bytes, paths} ->
           File.rm!(file.path)
           {Map.delete(files, key), bytes - file.size, MapSet.put(paths, file.path)}
         end)
+
       if covered != [], do: sync_dir!(Path.join(state.root, name))
-      records = Map.reject(stream.records, fn {_, metadata} -> MapSet.member?(paths, metadata.path) end)
+
+      records =
+        Map.reject(stream.records, fn {_, metadata} -> MapSet.member?(paths, metadata.path) end)
+
       stream = %{stream | records: records, ack: %{binding: binding, receipt: receipt}}
-      %{state | files: files, bytes: bytes, streams: Map.put(state.streams, name, stream),
-        needs_sweep: MapSet.delete(state.needs_sweep, name),
-        reclamation_visits: state.reclamation_visits + length(candidates)}
+
+      %{
+        state
+        | files: files,
+          bytes: bytes,
+          streams: Map.put(state.streams, name, stream),
+          needs_sweep: MapSet.delete(state.needs_sweep, name),
+          reclamation_visits: state.reclamation_visits + length(candidates)
+      }
     end
   end
 
   defp batch_covered?(file, spec, receipt) do
     {:ok, records, _} = verify_batch(file.path, spec)
     last = List.last(records)
-    elem(last.ending, 0) <= receipt.durable_sequence and elem(last.ending, 1) <= receipt.durable_sample
+
+    elem(last.ending, 0) <= receipt.durable_sequence and
+      elem(last.ending, 1) <= receipt.durable_sample
   end
 
   defp read_source_batch(state, name, key) do
@@ -928,8 +1058,10 @@ defmodule MedFabric.Handheld.Spool do
          %{path: path} <- records[key],
          {:ok, metadata, raws} <- verify_batch(path, spec),
          true <- Enum.any?(metadata, &(&1.key == key)) do
-      {:ok, Enum.zip(metadata, raws) |> Enum.drop_while(fn {record, _} -> record.key != key end)
-        |> Enum.map(fn {record, raw} -> {record.key, raw} end)}
+      {:ok,
+       Enum.zip(metadata, raws)
+       |> Enum.drop_while(fn {record, _} -> record.key != key end)
+       |> Enum.map(fn {record, raw} -> {record.key, raw} end)}
     else
       nil -> :absent
       _ -> {:error, :source_record_changed}
@@ -948,7 +1080,8 @@ defmodule MedFabric.Handheld.Spool do
         with {:ok, metadata} <- Plan.record(entry.raw, spec),
              {:ok, next} <- Plan.advance(cursor, metadata),
              true <- homogeneous?(records, metadata) do
-          {:cont, {:ok, [Map.merge(metadata, Map.take(entry, [:offset, :length])) | records], next}}
+          {:cont,
+           {:ok, [Map.merge(metadata, Map.take(entry, [:offset, :length])) | records], next}}
         else
           _ -> {:halt, {:error, :corrupt_source_batch}}
         end
@@ -968,8 +1101,10 @@ defmodule MedFabric.Handheld.Spool do
     send(registration.pid, {:spool_ready, self(), registration.token})
     %{state | subscription: %{registration | pending: true}}
   end
+
   defp wake(state), do: state
   defp clear_subscription(%{subscription: nil} = state), do: state
+
   defp clear_subscription(state) do
     Process.demonitor(state.subscription.ref, [:flush])
     %{state | subscription: nil}
@@ -977,6 +1112,7 @@ defmodule MedFabric.Handheld.Spool do
 
   def handle_info({:DOWN, ref, :process, _, _}, %{subscription: %{ref: ref}} = state),
     do: {:noreply, %{state | subscription: nil}}
+
   def handle_info({:DOWN, _, :process, owner, _}, %{root_owner: owner, owns_lock: false} = state),
     do: {:stop, :spool_lock_lost, state}
 
@@ -1226,18 +1362,27 @@ defmodule MedFabric.Handheld.Spool do
     path = Path.join(dir, file)
     {:ok, %{type: :regular, size: size}} = File.lstat(path)
     key = file_key(name, file)
-    count = if name == "events" do
-      body = read_record!(path)
-      true = valid_event?(body, key, root)
-      1
-    else
-      true = size <= 262_440
-      {:ok, entries, _} = Batch.decode(File.read!(path))
-      # Confirm a surviving exclusive install whose directory barrier was unknown.
-      {:ok, fd} = :file.open(String.to_charlist(path), [:read, :raw, :binary])
-      try do :ok = :file.sync(fd) after :file.close(fd) end
-      length(entries)
-    end
+
+    count =
+      if name == "events" do
+        body = read_record!(path)
+        true = valid_event?(body, key, root)
+        1
+      else
+        true = size <= 262_440
+        {:ok, entries, _} = Batch.decode(File.read!(path))
+        # Confirm a surviving exclusive install whose directory barrier was unknown.
+        {:ok, fd} = :file.open(String.to_charlist(path), [:read, :raw, :binary])
+
+        try do
+          :ok = :file.sync(fd)
+        after
+          :file.close(fd)
+        end
+
+        length(entries)
+      end
+
     {Map.put(acc, {name, key}, %{path: path, size: size, count: count}), total + size}
   end
 
@@ -1257,8 +1402,10 @@ defmodule MedFabric.Handheld.Spool do
         )
 
       extension = if name == "events", do: ".rec", else: ".batch"
+
       if name != "events" and Enum.any?(files, &String.ends_with?(&1, ".rec")),
         do: raise(ArgumentError, "obsolete waveform queue")
+
       entries = Enum.filter(files, &String.ends_with?(&1, extension))
       if map_size(all) + length(entries) > @max_records, do: throw(:spool_metadata_limit)
 

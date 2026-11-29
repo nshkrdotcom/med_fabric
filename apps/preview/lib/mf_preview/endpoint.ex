@@ -11,16 +11,23 @@ defmodule MedFabric.Preview.Endpoint do
     token = make_ref()
     # Admit before body accumulation; feed and signaling never borrow each other's slots.
     admitted = if feed?, do: Feed.enter_feed(token), else: Feed.enter_signal(token)
+
     if admitted do
       try do
         with ["Bearer " <> secret] <- get_req_header(conn, "authorization"),
-             true <- byte_size(secret) <= 4096 and Plug.Crypto.secure_compare(secret, config[:secret]),
-             [id] <- get_req_header(conn, "x-acquisition"), true <- ContractRules.id?(id),
+             true <-
+               byte_size(secret) <= 4096 and Plug.Crypto.secure_compare(secret, config[:secret]),
+             [id] <- get_req_header(conn, "x-acquisition"),
+             true <- ContractRules.id?(id),
              limit = if(feed?, do: 1968, else: 40_960),
-             {:ok, bytes, conn} <- read_body(conn, length: limit, read_length: limit, read_timeout: 1_000),
+             {:ok, bytes, conn} <-
+               read_body(conn, length: limit, read_length: limit, read_timeout: 1_000),
              true <- byte_size(bytes) <= limit,
              {:ok, result} <- dispatch(conn, id, bytes, config) do
-          conn |> put_resp_header("cache-control", "no-store") |> put_resp_content_type("application/json") |> send_resp(200, JSON.encode!(result))
+          conn
+          |> put_resp_header("cache-control", "no-store")
+          |> put_resp_content_type("application/json")
+          |> send_resp(200, JSON.encode!(result))
         else
           _ -> conn |> put_resp_header("cache-control", "no-store") |> send_resp(403, "Denied")
         end
@@ -47,8 +54,15 @@ defmodule MedFabric.Preview.Endpoint do
           %FrameV1{stream_number: 3, source_epoch: ^ep, sample_count: 960, payload: pcm} = frame} <-
            FrameV1.decode(bytes),
          true <- byte_size(pcm) == 1920 do
-      source = %{"acquisition" => id, "source_kind" => kind, "profile" => profile,
-        "generation" => generation, "source_epoch" => epoch, "descriptor_ref" => descriptor}
+      source = %{
+        "acquisition" => id,
+        "source_kind" => kind,
+        "profile" => profile,
+        "generation" => generation,
+        "source_epoch" => epoch,
+        "descriptor_ref" => descriptor
+      }
+
       Feed.offer(source, frame)
 
       {:ok, %{"credit" => 1}}

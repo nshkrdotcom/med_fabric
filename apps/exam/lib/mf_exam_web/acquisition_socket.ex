@@ -93,9 +93,12 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     :exit, _ -> denied(s)
   end
 
-  def handle_in({raw, [opcode: :binary]}, %{kind: :monitor, bind: bind, monitor_spec: spec} = s) when is_map(bind) do
+  def handle_in({raw, [opcode: :binary]}, %{kind: :monitor, bind: bind, monitor_spec: spec} = s)
+      when is_map(bind) do
     with {:ok, frame} <- FrameV1.decode(raw),
-         true <- frame.stream_number == 3 and byte_size(raw) == 1968 and frame.sample_count == 960 and frame.source_epoch == spec.source_epoch do
+         true <-
+           frame.stream_number == 3 and byte_size(raw) == 1968 and frame.sample_count == 960 and
+             frame.source_epoch == spec.source_epoch do
       PreviewGateway.feed(s.preview_token, raw)
       encode_reply("monitor_credit", %{"credit_frames" => 1, "credit_bytes" => 1968}, s)
     else
@@ -123,10 +126,18 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
            s.principal.kind != :browser or
              (s.principal.encounter == msg["encounter"] and
                 s.principal.acquisition == msg["acquisition"] and s.principal.page == msg["boot"]),
-         :ok <- reserve_source(s,msg["acquisition"]),
+         :ok <- reserve_source(s, msg["acquisition"]),
          {:ok, bind} <- S.admit(s.context.db, s.principal, msg) do
-      if bind.phase == "capturing",do: DeviceRootLock.confirm_source(s.context.root_owner,bind.id),else: DeviceRootLock.abandon_source(s.context.root_owner,bind.id)
-      frames = min(Map.get(msg, "max_credit_frames", 32), if(s.principal.kind == :browser, do: 28, else: 32))
+      if bind.phase == "capturing",
+        do: DeviceRootLock.confirm_source(s.context.root_owner, bind.id),
+        else: DeviceRootLock.abandon_source(s.context.root_owner, bind.id)
+
+      frames =
+        min(
+          Map.get(msg, "max_credit_frames", 32),
+          if(s.principal.kind == :browser, do: 28, else: 32)
+        )
+
       bytes = Map.get(msg, "max_credit_bytes", 262_144)
       binding = wire_binding(bind)
       next = %{s | bind: bind, binding: binding, frames: frames, bytes: bytes}
@@ -146,7 +157,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       )
     else
       _ ->
-        DeviceRootLock.abandon_source(s.context.root_owner,msg["acquisition"])
+        DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
         denied(s)
     end
   end
@@ -169,9 +180,26 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
       frames = min(s.frames, Map.get(msg, "max_credit_frames", 32))
       bytes = min(s.bytes, Map.get(msg, "max_credit_bytes", 262_144))
-      ledger_binding = Map.merge(binding,Map.take(Map.from_struct(receipt),[:stream_id,:source_epoch,:descriptor_ref,:fence,:journal_id]))
+
+      ledger_binding =
+        Map.merge(
+          binding,
+          Map.take(Map.from_struct(receipt), [
+            :stream_id,
+            :source_epoch,
+            :descriptor_ref,
+            :fence,
+            :journal_id
+          ])
+        )
+
       {:ok, ledger} = Credit.new(ledger_binding, frames, bytes)
-      ledger = %{ledger|cursor: {receipt.durable_sequence,receipt.durable_sample},receipt: receipt}
+
+      ledger = %{
+        ledger
+        | cursor: {receipt.durable_sequence, receipt.durable_sample},
+          receipt: receipt
+      }
 
       next = %{
         s
@@ -218,14 +246,23 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   defp dispatch("open_monitor", msg, %{kind: :monitor} = s, _) do
     with {:ok, bind} <- resolve_bind(s, msg),
          true <- assertions_match?(msg, bind),
-         {:ok, spec} <- S.scoped(s.context.db, bind, fn tx,current ->
-           unless current.state == "capturing" and current.profile == "paired_exam", do: S.abort(tx,:inactive)
-           {:ok,spec} = Serialization.stream_spec(current.descriptors["audio"])
-           spec
-         end),
+         {:ok, spec} <-
+           S.scoped(s.context.db, bind, fn tx, current ->
+             unless current.state == "capturing" and current.profile == "paired_exam",
+               do: S.abort(tx, :inactive)
+
+             {:ok, spec} = Serialization.stream_spec(current.descriptors["audio"])
+             spec
+           end),
          bind = %{bind | connection: S.nonce()},
-         {:ok, token} <- PreviewGateway.register(s.context,bind,spec,self()) do
-      reply("monitor_credit", %{"credit_frames"=>1,"credit_bytes"=>1968}, %{s | bind: bind,binding: Map.put(wire_binding(bind),"stream","monitor"),monitor_spec: spec,preview_token: token})
+         {:ok, token} <- PreviewGateway.register(s.context, bind, spec, self()) do
+      reply("monitor_credit", %{"credit_frames" => 1, "credit_bytes" => 1968}, %{
+        s
+        | bind: bind,
+          binding: Map.put(wire_binding(bind), "stream", "monitor"),
+          monitor_spec: spec,
+          preview_token: token
+      })
     else
       _ -> denied(s)
     end
@@ -238,7 +275,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
          {:ok, sample} <- Review.counter(msg["end"]),
          {:ok, first_sequence} <- Review.counter(msg["first_sequence"]),
          {:ok, first_sample} <- Review.counter(msg["first"]),
-         true <- PersistedFrame.gap?(first_sequence,sequence,first_sample,sample) do
+         true <- PersistedFrame.gap?(first_sequence, sequence, first_sample, sample) do
       fields = Map.take(msg, @gap_keys)
 
       operation = %{
@@ -291,15 +328,30 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   end
 
   defp dispatch("finish_acquisition", msg, s, _) do
-    case AcquisitionManifest.finish(s.context,s.bind,Map.take(msg,["count","digest"])) do
-      {:ok,%{phase: "sealed",digest: digest,disposition: disposition}} ->
-        MedFabric.Exam.announce(s.bind.encounter,s.context)
-        reply("sealed",%{"digest"=>digest,"disposition"=>disposition},s,:acquisition)
-      {:ok,%{phase: phase}=status} when phase in ["settlement_pending","finalizing","verification_blocked","integrity_blocked"] ->
-        fields = if phase in ["verification_blocked","integrity_blocked"], do: %{"reason"=>status.reason}, else: %{}
-        reply(phase,fields,s,:acquisition)
-      {:error,:inventory_pending} -> reply("inventory_pending",%{},s)
-      _ -> denied(s)
+    case AcquisitionManifest.finish(s.context, s.bind, Map.take(msg, ["count", "digest"])) do
+      {:ok, %{phase: "sealed", digest: digest, disposition: disposition}} ->
+        MedFabric.Exam.announce(s.bind.encounter, s.context)
+        reply("sealed", %{"digest" => digest, "disposition" => disposition}, s, :acquisition)
+
+      {:ok, %{phase: phase} = status}
+      when phase in [
+             "settlement_pending",
+             "finalizing",
+             "verification_blocked",
+             "integrity_blocked"
+           ] ->
+        fields =
+          if phase in ["verification_blocked", "integrity_blocked"],
+            do: %{"reason" => status.reason},
+            else: %{}
+
+        reply(phase, fields, s, :acquisition)
+
+      {:error, :inventory_pending} ->
+        reply("inventory_pending", %{}, s)
+
+      _ ->
+        denied(s)
     end
   end
 
@@ -378,10 +430,20 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp dispatch(_, _, s, _), do: denied(s)
 
-  defp reserve_source(s,id) do
-    case S.phase(s.context.db,id) do
-      {:ok,phase} when phase in ["settlement_pending","finalizing","sealed","verification_blocked","integrity_blocked"] -> :ok
-      _ -> DeviceRootLock.admit_source(s.context.root_owner,id,self())
+  defp reserve_source(s, id) do
+    case S.phase(s.context.db, id) do
+      {:ok, phase}
+      when phase in [
+             "settlement_pending",
+             "finalizing",
+             "sealed",
+             "verification_blocked",
+             "integrity_blocked"
+           ] ->
+        :ok
+
+      _ ->
+        DeviceRootLock.admit_source(s.context.root_owner, id, self())
     end
   end
 
@@ -407,26 +469,33 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   end
 
   defp record(s, operation, request, payload_bytes \\ 0) do
-    next=%{s|operation_id: operation.id,operation_fingerprint: operation.fingerprint,
-      max_frame_bytes: max(s.max_frame_bytes,operation.bytes),max_payload_bytes: max(s.max_payload_bytes,payload_bytes)}
-    if operation.kind==:frame and operation.sequence<=s.receipt.durable_sequence and operation.sample<=s.receipt.durable_sample do
+    next = %{
+      s
+      | operation_id: operation.id,
+        operation_fingerprint: operation.fingerprint,
+        max_frame_bytes: max(s.max_frame_bytes, operation.bytes),
+        max_payload_bytes: max(s.max_payload_bytes, payload_bytes)
+    }
+
+    if operation.kind == :frame and operation.sequence <= s.receipt.durable_sequence and
+         operation.sample <= s.receipt.durable_sample do
       # Already covered transport retries still pass the SDK semantic fingerprint
       # check. They consume no new outstanding operation and cannot refund credit.
-      record_reply(next,operation,request)
+      record_reply(next, operation, request)
     else
-      case Credit.reserve(s.ledger,s.ledger.binding,operation) do
-        {:ok,_ledger,:duplicate} -> {:ok,s}
-        {:ok,ledger,:new} -> record_reply(%{next|ledger: ledger},operation,request)
-        {:error,:conflicting_operation} -> record_reply(next,operation,request)
+      case Credit.reserve(s.ledger, s.ledger.binding, operation) do
+        {:ok, _ledger, :duplicate} -> {:ok, s}
+        {:ok, ledger, :new} -> record_reply(%{next | ledger: ledger}, operation, request)
+        {:error, :conflicting_operation} -> record_reply(next, operation, request)
         _ -> denied(s)
       end
     end
   end
 
   defp checkpoint(s) do
-    case call_writer(s.writer,:checkpoint) do
-      {:ok,%{receipt: receipt}} -> durable_reply(cancel(s),receipt)
-      {:error,:outcome_unknown} -> recover_connection(s)
+    case call_writer(s.writer, :checkpoint) do
+      {:ok, %{receipt: receipt}} -> durable_reply(cancel(s), receipt)
+      {:error, :outcome_unknown} -> recover_connection(s)
       _ -> denied(s)
     end
   end
@@ -434,9 +503,13 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   defp durable_reply(s, receipt) do
     with :ok <- Receipt.observe(s.receipt, receipt),
          {:ok, ledger, _} <- Credit.acknowledge(s.ledger, s.ledger.binding, receipt) do
-
       fields = %{"receipt" => Receipt.to_map(receipt)}
-      fields = if is_binary(s.operation_id) and String.starts_with?(s.operation_id,"gap-"), do: Map.put(fields,"fingerprint",s.operation_fingerprint), else: fields
+
+      fields =
+        if is_binary(s.operation_id) and String.starts_with?(s.operation_id, "gap-"),
+          do: Map.put(fields, "fingerprint", s.operation_fingerprint),
+          else: fields
+
       reply("durable", fields, %{
         s
         | ledger: ledger,
@@ -449,10 +522,17 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   # CheckpointSchedule and its one-shot timer are owned by the serial ingress.
   defp cancel(s), do: s
-  def handle_info({:acquisition_durable,connection,receipt},%{bind: %{connection: connection}}=s),
-    do: durable_reply(%{s | operation_id: nil,operation_fingerprint: nil},receipt)
-  def handle_info({:acquisition_failed,connection},%{bind: %{connection: connection}}=s), do: recover_connection(s)
-  def handle_info(_,s), do: {:ok,s}
+
+  def handle_info(
+        {:acquisition_durable, connection, receipt},
+        %{bind: %{connection: connection}} = s
+      ),
+      do: durable_reply(%{s | operation_id: nil, operation_fingerprint: nil}, receipt)
+
+  def handle_info({:acquisition_failed, connection}, %{bind: %{connection: connection}} = s),
+    do: recover_connection(s)
+
+  def handle_info(_, s), do: {:ok, s}
 
   def terminate(_, s) do
     if s.bind && s.binding && s.binding["stream"],
@@ -520,9 +600,16 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         )
 
     if active_stream and
-         sample_request(:reply_authority,s,fn ->
-           db=if(s.binding && s.binding["stream"],do: Context.effects(s.context),else: s.context.db)
-           if scope == :acquisition or type == "admitted" or type == "stream_closed",do: S.status_current?(db,s.bind),else: S.current?(db,s.bind)
+         sample_request(:reply_authority, s, fn ->
+           db =
+             if(s.binding && s.binding["stream"],
+               do: Context.effects(s.context),
+               else: s.context.db
+             )
+
+           if scope == :acquisition or type == "admitted" or type == "stream_closed",
+             do: S.status_current?(db, s.bind),
+             else: S.current?(db, s.bind)
          end) do
       encode_reply(type, fields, s)
     else
@@ -531,8 +618,12 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   end
 
   defp encode_reply(type, fields, s) do
-    fields = Map.put(fields,"binding",s.binding)
-    fields = if is_binary(s.operation_id),do: Map.put(fields,"operation_id",s.operation_id),else: fields
+    fields = Map.put(fields, "binding", s.binding)
+
+    fields =
+      if is_binary(s.operation_id),
+        do: Map.put(fields, "operation_id", s.operation_id),
+        else: fields
 
     case Control.encode(type, fields) do
       {:ok, bytes} -> {:push, {:text, bytes}, s}
@@ -567,23 +658,41 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp denied(s), do: {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, cancel(s)}
 
-  defp record_reply(s,operation,request) do
-    case call_writer(s.writer,request) do
-      {:ok,%{staged: _}} ->
+  defp record_reply(s, operation, request) do
+    case call_writer(s.writer, request) do
+      {:ok, %{staged: _}} ->
         stats = Credit.stats(s.ledger)
+
         if stats.available_frames == 0 or stats.available_bytes == 0,
-          do: checkpoint(%{s | operation_id: nil,operation_fingerprint: nil}), else: {:ok,s}
-      {:ok,%{receipt: receipt}} ->
-        state = if match?({:gap,_},request),do: s,else: %{s|operation_id: nil,operation_fingerprint: nil}
-        durable_reply(state,receipt)
-      {:error,{:not_committed,reason}} ->
-        field = if match?({:frame,_},request),do: "transport_sha256",else: "fingerprint"
-        fields = %{"binding"=>s.binding,"operation_id"=>operation.id,field=>operation.fingerprint,"reason"=>inspect(reason,limit: 4,printable_limit: 128),"retry"=>false}
-        case Control.encode("refused",fields) do
-          {:ok,bytes} -> {:stop,:normal,1008,{:text,bytes},s}
+          do: checkpoint(%{s | operation_id: nil, operation_fingerprint: nil}),
+          else: {:ok, s}
+
+      {:ok, %{receipt: receipt}} ->
+        state =
+          if match?({:gap, _}, request),
+            do: s,
+            else: %{s | operation_id: nil, operation_fingerprint: nil}
+
+        durable_reply(state, receipt)
+
+      {:error, {:not_committed, reason}} ->
+        field = if match?({:frame, _}, request), do: "transport_sha256", else: "fingerprint"
+
+        fields = %{
+          "binding" => s.binding,
+          "operation_id" => operation.id,
+          field => operation.fingerprint,
+          "reason" => inspect(reason, limit: 4, printable_limit: 128),
+          "retry" => false
+        }
+
+        case Control.encode("refused", fields) do
+          {:ok, bytes} -> {:stop, :normal, 1008, {:text, bytes}, s}
           _ -> denied(s)
         end
-      _ -> recover_connection(s)
+
+      _ ->
+        recover_connection(s)
     end
   end
 end

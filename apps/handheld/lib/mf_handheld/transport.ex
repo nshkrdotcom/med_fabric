@@ -135,7 +135,8 @@ defmodule MedFabric.Handheld.Transport do
     fields = Map.put(body, "operation_id", operation)
 
     with :ok <- send_json(socket, type, fields),
-         {:ok, reply} <- correlated_reply(socket, operation, System.monotonic_time(:millisecond) + timeout) do
+         {:ok, reply} <-
+           correlated_reply(socket, operation, System.monotonic_time(:millisecond) + timeout) do
       {:ok, reply}
     else
       error -> error
@@ -144,15 +145,22 @@ defmodule MedFabric.Handheld.Transport do
 
   defp correlated_reply(socket, operation, deadline) do
     remaining = deadline - System.monotonic_time(:millisecond)
+
     if remaining <= 0 do
       {:error, :timeout}
     else
       case recv(socket, remaining) do
-        {:ok, %{"operation_id" => ^operation} = reply} -> {:ok, reply}
+        {:ok, %{"operation_id" => ^operation} = reply} ->
+          {:ok, reply}
+
         {:ok, %{"type" => "durable"} = reply} when not is_map_key(reply, "operation_id") ->
           correlated_reply(socket, operation, deadline)
-        {:ok, _} -> {:error, :stale_operation}
-        error -> error
+
+        {:ok, _} ->
+          {:error, :stale_operation}
+
+        error ->
+          error
       end
     end
   end

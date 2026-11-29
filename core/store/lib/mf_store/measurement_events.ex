@@ -52,7 +52,8 @@ defmodule MedFabric.Store.MeasurementEvents do
     if s.final_inventory && sequence >= String.to_integer(s.final_inventory["count"]),
       do: S.abort(tx, :inventory_conflict)
 
-    S.charge!(tx,s.id,event,:event)
+    S.charge!(tx, s.id, event, :event)
+
     S.rows(
       tx,
       "INSERT INTO measurement_events(acquisition_id,event_id,seq,fingerprint,body) VALUES($1,$2,$3,$4,$5)",

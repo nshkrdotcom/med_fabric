@@ -23,7 +23,8 @@ defmodule MedFabric.Handheld.Spool.Plan do
            %{
              key: {frame.sequence, frame.first_sample},
              event: {:frame, value},
-             kind: :frame, config_epoch: frame.config_epoch,
+             kind: :frame,
+             config_epoch: frame.config_epoch,
              ending: {frame.sequence + 1, frame.first_sample + frame.sample_count},
              id: "frame-#{frame.sequence}-#{frame.first_sample}",
              fingerprint: Serialization.sha256(raw),
@@ -73,7 +74,8 @@ defmodule MedFabric.Handheld.Spool.Plan do
          %{
            key: {q, first},
            event: {:gap, value},
-           kind: :gap, ending: {next, ending},
+           kind: :gap,
+           ending: {next, ending},
            id: "gap-" <> gap["id"],
            fingerprint: Serialization.sha256(MedEx.CanonicalJSON.encode(gap)),
            bytes: byte_size(raw),
@@ -95,8 +97,8 @@ defmodule MedFabric.Handheld.Spool.Plan do
       when not is_map_key(metadata, :event) do
     if key == {cursor.next_sequence, cursor.next_sample} and q >= cursor.next_sequence and
          sample >= cursor.next_sample and {q, sample} != key,
-      do: {:ok, %{cursor | next_sequence: q, next_sample: sample}},
-      else: {:error, :source_discontinuity}
+       do: {:ok, %{cursor | next_sequence: q, next_sample: sample}},
+       else: {:error, :source_discontinuity}
   end
 
   def advance(%StreamCursor{} = cursor, metadata) do

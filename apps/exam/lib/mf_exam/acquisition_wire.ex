@@ -36,8 +36,10 @@ defmodule MedFabric.Exam.AcquisitionWire do
          ~w(nonce boot generation remaining_ms command_remaining_ms command stop_requested id fingerprint)},
     "measurement" => {@base ++ ~w(event), @base ++ ~w(event fingerprint)},
     "result" =>
-      {@base ++ ~w(id fingerprint boot target generation status epoch expected_epoch application gain),
-       @base ++ ~w(id fingerprint boot target generation status epoch expected_epoch application gain reason)},
+      {@base ++
+         ~w(id fingerprint boot target generation status epoch expected_epoch application gain),
+       @base ++
+         ~w(id fingerprint boot target generation status epoch expected_epoch application gain reason)},
     "result_saved" => {@base, @base ++ ~w(id fingerprint status)},
     "probe" => {@base ++ ~w(stream), @base ++ ~w(stream id sent_at)},
     "probe_reply" => {@base ++ ~w(id d2 d3), @base ++ ~w(id d2 d3)},
@@ -68,10 +70,11 @@ defmodule MedFabric.Exam.AcquisitionWire do
   @requests ~w(hello open_stream open_monitor gap checkpoint finish_stream finish_acquisition heartbeat measurement result probe probe_reply anchor status)
   @replies ~w(admitted durable stream_closed sealed settlement_pending finalizing verification_blocked integrity_blocked inventory_pending heartbeat_reply command state_query result_saved probe recorded monitor_credit refused error)
 
-  @source Map.take(@messages,@requests) |> Map.put("probe",{@base++~w(stream),@base++~w(stream)})
-  @host Map.take(@messages,@replies)
+  @source Map.take(@messages, @requests)
+          |> Map.put("probe", {@base ++ ~w(stream), @base ++ ~w(stream)})
+  @host Map.take(@messages, @replies)
   def schema, do: @schema
-  def specification, do: %{source: @source,host: @host}
+  def specification, do: %{source: @source, host: @host}
 
   def decode(bytes), do: decode(bytes, @requests)
 
@@ -103,9 +106,14 @@ defmodule MedFabric.Exam.AcquisitionWire do
 
   defp decode_message(type, message, remaining, allowed) do
     cond do
-      not is_binary(type) or type not in @requests or type not in allowed -> {:error, :unsupported_message}
-      String.trim(remaining) != "" -> {:error, :invalid_message}
-      true -> validate(message,@source)
+      not is_binary(type) or type not in @requests or type not in allowed ->
+        {:error, :unsupported_message}
+
+      String.trim(remaining) != "" ->
+        {:error, :invalid_message}
+
+      true ->
+        validate(message, @source)
     end
   end
 
@@ -115,7 +123,7 @@ defmodule MedFabric.Exam.AcquisitionWire do
     else
       message = Map.merge(fields, %{"schema" => @schema, "type" => type})
 
-      with {:ok, ^message} <- validate(message,@host), do: encode_message(message)
+      with {:ok, ^message} <- validate(message, @host), do: encode_message(message)
     end
   rescue
     _ -> {:error, :invalid_message}
@@ -136,7 +144,7 @@ defmodule MedFabric.Exam.AcquisitionWire do
   defp encode_json(value, _) when is_integer(value), do: Integer.to_string(value)
   defp encode_json(value, _), do: CanonicalJSON.encode(value)
 
-  defp validate(%{"type" => type} = message,inventory) do
+  defp validate(%{"type" => type} = message, inventory) do
     case Map.fetch(inventory, type) do
       {:ok, {required, allowed}} ->
         valid =
@@ -151,7 +159,9 @@ defmodule MedFabric.Exam.AcquisitionWire do
     end
   end
 
-  defp field?({key, value}) when key in @counters, do: match?({:ok, _}, Serialization.parse_uint64(value))
+  defp field?({key, value}) when key in @counters,
+    do: match?({:ok, _}, Serialization.parse_uint64(value))
+
   defp field?({key, value}) when key in @identifiers, do: identifier?(value)
   defp field?({"binding", value}), do: binding?(value)
   defp field?({"receipt", value}), do: match?({:ok, _}, Receipt.parse(value))
@@ -176,11 +186,15 @@ defmodule MedFabric.Exam.AcquisitionWire do
     do: is_binary(value) and byte_size(value) in 16..512
 
   defp field?({key, value}) when key in ~w(irreversible stop_requested), do: is_boolean(value)
-  defp field?({key, value}) when key in ~w(terminal disposition), do: value in ~w(finished interrupted failed no_evidence)
+
+  defp field?({key, value}) when key in ~w(terminal disposition),
+    do: value in ~w(finished interrupted failed no_evidence)
+
   defp field?({"retry", value}), do: is_boolean(value)
 
   defp field?({"phase", value}),
-    do: value in ~w(capturing settlement_pending finalizing sealed integrity_blocked verification_blocked)
+    do:
+      value in ~w(capturing settlement_pending finalizing sealed integrity_blocked verification_blocked)
 
   defp field?({"event", value}),
     do:
@@ -216,21 +230,35 @@ defmodule MedFabric.Exam.AcquisitionWire do
     do:
       (Map.has_key?(m, "receipt") and not Map.has_key?(m, "event_id") and
          (not Map.has_key?(m, "fingerprint") or
-            (String.starts_with?(m["operation_id"] || "", "gap-") and ContractRules.digest?(m["fingerprint"]))) and match?({:ok, _}, Receipt.parse(m["receipt"]))) or
+            (String.starts_with?(m["operation_id"] || "", "gap-") and
+               ContractRules.digest?(m["fingerprint"]))) and
+         match?({:ok, _}, Receipt.parse(m["receipt"]))) or
         (identifier?(m["event_id"]) and ContractRules.digest?(m["fingerprint"]) and
            not Map.has_key?(m, "receipt"))
 
-  defp special?("stream_closed", m), do: match?({:ok, _}, Receipt.parse(m["receipt"])) and
-    m["terminal"] in ~w(finished interrupted failed) and
-    (not Map.has_key?(m, "credit_frames") or m["credit_frames"] == 0) and
-    (not Map.has_key?(m, "credit_bytes") or m["credit_bytes"] == 0)
+  defp special?("stream_closed", m),
+    do:
+      match?({:ok, _}, Receipt.parse(m["receipt"])) and
+        m["terminal"] in ~w(finished interrupted failed) and
+        (not Map.has_key?(m, "credit_frames") or m["credit_frames"] == 0) and
+        (not Map.has_key?(m, "credit_bytes") or m["credit_bytes"] == 0)
 
-  defp special?("hello", m), do: Enum.all?(~w(max_credit_frames max_credit_bytes), &(not Map.has_key?(m, &1) or m[&1] > 0))
-  defp special?("finish_acquisition", m), do: Map.has_key?(m, "count") == Map.has_key?(m, "digest")
-  defp special?("gap", m), do: m["irreversible"] == true and byte_size(m["id"]) <= 92 and
-    m["operation_id"] == "gap-"<>m["id"] and String.to_integer(m["end"])>String.to_integer(m["first"]) and
-    String.to_integer(m["next_sequence"])>=String.to_integer(m["first_sequence"])
-  defp special?("result",m),do: m["status"] in ~w(applied rejected expired outcome_unknown) and m["gain"] in ~w(unity half)
+  defp special?("hello", m),
+    do: Enum.all?(~w(max_credit_frames max_credit_bytes), &(not Map.has_key?(m, &1) or m[&1] > 0))
+
+  defp special?("finish_acquisition", m),
+    do: Map.has_key?(m, "count") == Map.has_key?(m, "digest")
+
+  defp special?("gap", m),
+    do:
+      m["irreversible"] == true and byte_size(m["id"]) <= 92 and
+        m["operation_id"] == "gap-" <> m["id"] and
+        String.to_integer(m["end"]) > String.to_integer(m["first"]) and
+        String.to_integer(m["next_sequence"]) >= String.to_integer(m["first_sequence"])
+
+  defp special?("result", m),
+    do:
+      m["status"] in ~w(applied rejected expired outcome_unknown) and m["gain"] in ~w(unity half)
 
   defp special?(type, m) when type in ~w(open_stream open_monitor) do
     Enum.all?(~w(acquisition generation), fn key ->
@@ -243,10 +271,13 @@ defmodule MedFabric.Exam.AcquisitionWire do
   defp binding?(b) when is_map(b) do
     required = ~w(acquisition profile generation connection)
 
-    Enum.sort(Map.keys(b)) in Enum.map([required,required++~w(stream),required++~w(stream fence journal_id)],&Enum.sort/1) and
+    Enum.sort(Map.keys(b)) in Enum.map(
+      [required, required ++ ~w(stream), required ++ ~w(stream fence journal_id)],
+      &Enum.sort/1
+    ) and
       Enum.all?(b, fn
         {"profile", p} -> p in ~w(paired_exam plx_spot_check browser_microphone)
-        {"generation", g} -> match?({:ok, n} when n>0, Serialization.parse_uint64(g))
+        {"generation", g} -> match?({:ok, n} when n > 0, Serialization.parse_uint64(g))
         {_, v} -> identifier?(v)
       end)
   end
@@ -272,5 +303,4 @@ defmodule MedFabric.Exam.AcquisitionWire do
         end)
 
   defp bounded?(_, _), do: false
-
 end

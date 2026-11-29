@@ -43,8 +43,19 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
 
   test "unexpected existing tables are refused without changing retained rows", %{tmp_dir: root} do
     c = F.context(root)
-    Postgrex.query!(MedFabric.Store.Postgres.pool(c.db), "CREATE TABLE retained_data (value text NOT NULL)", [])
-    Postgrex.query!(MedFabric.Store.Postgres.pool(c.db), "INSERT INTO retained_data VALUES ('retain')", [])
+
+    Postgrex.query!(
+      MedFabric.Store.Postgres.pool(c.db),
+      "CREATE TABLE retained_data (value text NOT NULL)",
+      []
+    )
+
+    Postgrex.query!(
+      MedFabric.Store.Postgres.pool(c.db),
+      "INSERT INTO retained_data VALUES ('retain')",
+      []
+    )
+
     before = Postgres.identity(c.db)
 
     tables =
@@ -54,7 +65,13 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
 
     assert {:error, :incompatible_schema} = Postgres.migrate(c.db, @uuid)
     assert Postgrex.query!(MedFabric.Store.Postgres.pool(c.db), tables, []).rows == expected
-    assert Postgrex.query!(MedFabric.Store.Postgres.pool(c.db), "SELECT value FROM retained_data", []).rows == [["retain"]]
+
+    assert Postgrex.query!(
+             MedFabric.Store.Postgres.pool(c.db),
+             "SELECT value FROM retained_data",
+             []
+           ).rows == [["retain"]]
+
     assert Postgres.identity(c.db) == before
   end
 
@@ -169,7 +186,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     {:ok, _} = AcquisitionIngress.call(writer, {:frame, F.frame()})
     {:ok, _} = AcquisitionIngress.call(writer, :checkpoint)
     {:ok, _} = AcquisitionIngress.call(writer, {:finish, "1", "2", nil})
-    _digest = F.finalize(c,bind)
+    _digest = F.finalize(c, bind)
     [[cut]] = AcquisitionSessions.rows(c.db, "SELECT pg_current_wal_lsn()::text", [])
     {:ok, :ok} = Recovery.block(c.db, cut)
     assert {:ok, inventory} = AcquisitionRecovery.inventory(c)

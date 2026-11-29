@@ -36,14 +36,14 @@ defmodule MedFabric.Exam.PersistedFrameTest do
   end
 
   test "sample-only gaps are real operations and every persisted coordinate fits bigint" do
-    assert PersistedFrame.gap?(4,4,10,11)
-    assert PersistedFrame.gap?(4,6,10,20)
-    assert PersistedFrame.gap?(@max,@max,@max-1,@max)
-    refute PersistedFrame.gap?(5,4,10,11)
-    refute PersistedFrame.gap?(4,4,10,10)
-    refute PersistedFrame.gap?(0,@max+1,0,1)
-    refute PersistedFrame.gap?(0,1,0,@max+1)
-    refute PersistedFrame.gap?(-1,0,0,1)
+    assert PersistedFrame.gap?(4, 4, 10, 11)
+    assert PersistedFrame.gap?(4, 6, 10, 20)
+    assert PersistedFrame.gap?(@max, @max, @max - 1, @max)
+    refute PersistedFrame.gap?(5, 4, 10, 11)
+    refute PersistedFrame.gap?(4, 4, 10, 10)
+    refute PersistedFrame.gap?(0, @max + 1, 0, 1)
+    refute PersistedFrame.gap?(0, 1, 0, @max + 1)
+    refute PersistedFrame.gap?(-1, 0, 0, 1)
   end
 
   test "socket denies SQL-overflow wire values before credit or any dependency call" do

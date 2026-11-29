@@ -49,11 +49,17 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     start_supervised!({Phoenix.PubSub, name: __MODULE__.PubSub})
     ClockObservations.initialize_host_generation()
 
-    effect_db = start_supervised!(Supervisor.child_spec(
-      {Postgres,url: url,parameters: [search_path: schema],pool_size: 8},id: :fixture_effect_database))
+    effect_db =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Postgres, url: url, parameters: [search_path: schema], pool_size: 8},
+          id: :fixture_effect_database
+        )
+      )
+
     context = %MedFabric.Exam.Context{
-      db: %Postgres{pool: db,root_owner: owner,lane: :control},
-      effect_db: %Postgres{pool: effect_db,root_owner: owner,lane: :effect},
+      db: %Postgres{pool: db, root_owner: owner, lane: :control},
+      effect_db: %Postgres{pool: effect_db, root_owner: owner, lane: :effect},
       artifact_dir: root,
       root_owner: owner,
       registry: __MODULE__.Registry,
@@ -155,8 +161,8 @@ defmodule MedFabric.Exam.IntegrationFixtures do
       channels: [%{id: name, label: name, unit: :unknown, calibration: :unknown}],
       capabilities: %{
         encodings: [:s16le],
-        max_frame_samples: if(name == "audio",do: 960,else: 25),
-        max_payload_bytes: if(name == "audio",do: 1920,else: 50),
+        max_frame_samples: if(name == "audio", do: 960, else: 25),
+        max_payload_bytes: if(name == "audio", do: 1920, else: 50),
         replay: if(browser?, do: :none, else: :durable_spool),
         commands: []
       }
@@ -180,9 +186,11 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     raw
   end
 
-  def finalize(context,bind,final \\ %{}) do
-    {:ok,%{phase: "settlement_pending"}} = MedFabric.Exam.AcquisitionManifest.finish(context,bind,final)
-    {:ok,digest} = MedFabric.Exam.AcquisitionManifest.run(context,bind.id)
+  def finalize(context, bind, final \\ %{}) do
+    {:ok, %{phase: "settlement_pending"}} =
+      MedFabric.Exam.AcquisitionManifest.finish(context, bind, final)
+
+    {:ok, digest} = MedFabric.Exam.AcquisitionManifest.run(context, bind.id)
     digest
   end
 end

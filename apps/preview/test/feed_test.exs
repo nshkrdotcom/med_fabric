@@ -191,8 +191,17 @@ defmodule MedFabric.Preview.FeedTest do
     {:reserved, ticket} = Feed.reserve(authority, true)
     :ok = Feed.attach(key, ticket, self())
     :ok = Feed.update(key, ticket, self(), authority)
-    frame = %FrameV1{stream_number: 3, source_epoch: 0, config_epoch: 0, sequence: 0,
-      first_sample: 0, sample_count: 960, payload: :binary.copy(<<0>>, 1920)}
+
+    frame = %FrameV1{
+      stream_number: 3,
+      source_epoch: 0,
+      config_epoch: 0,
+      sequence: 0,
+      first_sample: 0,
+      sample_count: 960,
+      payload: :binary.copy(<<0>>, 1920)
+    }
+
     for q <- 0..9, do: Feed.offer(source, %{frame | sequence: q, first_sample: q * 960})
     assert_receive {:preview_ready, ^ticket}
     refute_receive {:preview_ready, ^ticket}, 10

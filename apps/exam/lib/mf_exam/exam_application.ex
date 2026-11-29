@@ -35,7 +35,6 @@ defmodule MedFabric.Exam.Application do
             )
 
       lab ->
-
         children = [
           {Phoenix.PubSub, name: MedFabric.Exam.PubSub},
           {MedFabric.Exam.DeviceRootLock,
@@ -43,13 +42,23 @@ defmodule MedFabric.Exam.Application do
              name: MedFabric.Exam.RootOwner,
              root: lab.artifact_dir,
              deployment_uuid: lab.deployment_uuid,
-             verification_workers: Map.get(lab,:verification_workers,2),
-             memory_bytes: Map.get(lab,:capture_memory_bytes,2_147_483_648),
-             disk_bytes: Map.get(lab,:capture_disk_bytes,17_179_869_184),
-             disk_entries: Map.get(lab,:capture_disk_entries,4_000_000)
+             verification_workers: Map.get(lab, :verification_workers, 2),
+             memory_bytes: Map.get(lab, :capture_memory_bytes, 2_147_483_648),
+             disk_bytes: Map.get(lab, :capture_disk_bytes, 17_179_869_184),
+             disk_entries: Map.get(lab, :capture_disk_entries, 4_000_000)
            ]},
-          {Postgres, url: lab.database_url, name: MedFabric.Exam.Database, pool_size: 4, queue_target: 50, queue_interval: 100},
-          {Postgres, url: lab.database_url, name: MedFabric.Exam.EffectDatabase, pool_size: 8, queue_target: 50, queue_interval: 100},
+          {Postgres,
+           url: lab.database_url,
+           name: MedFabric.Exam.Database,
+           pool_size: 4,
+           queue_target: 50,
+           queue_interval: 100},
+          {Postgres,
+           url: lab.database_url,
+           name: MedFabric.Exam.EffectDatabase,
+           pool_size: 8,
+           queue_target: 50,
+           queue_interval: 100},
           %{id: :schema, start: {__MODULE__, :schema, []}},
           {Registry, keys: :unique, name: MedFabric.Exam.AcquisitionRegistry},
           {DynamicSupervisor, strategy: :one_for_one, name: MedFabric.Exam.Writers},
@@ -88,9 +97,15 @@ defmodule MedFabric.Exam.Application do
   end
 
   def background(context \\ Exam.context(), sidecar \\ Application.get_env(:mf_exam, :sidecar)) do
-    preview = if is_nil(sidecar), do: [], else: MedFabric.Exam.PreviewGateway.children(context,sidecar)
+    preview =
+      if is_nil(sidecar), do: [], else: MedFabric.Exam.PreviewGateway.children(context, sidecar)
 
-    Supervisor.start_link([{MedFabric.Exam.AcquisitionFinalizer, context}, {AcquisitionExpiry, context}, {DeliveryWorker, context}] ++ preview,
+    Supervisor.start_link(
+      [
+        {MedFabric.Exam.AcquisitionFinalizer, context},
+        {AcquisitionExpiry, context},
+        {DeliveryWorker, context}
+      ] ++ preview,
       strategy: :one_for_one
     )
   end

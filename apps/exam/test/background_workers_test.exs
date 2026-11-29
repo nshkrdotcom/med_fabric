@@ -36,7 +36,7 @@ defmodule MedFabric.Exam.BackgroundWorkersTest do
       })
 
     children = Map.new(Supervisor.which_children(supervisor), fn {id, pid, _, _} -> {id, pid} end)
-    finalizer=children[AcquisitionFinalizer]
+    finalizer = children[AcquisitionFinalizer]
     assert is_pid(finalizer)
     expiry = children[AcquisitionExpiry]
     delivery = children[DeliveryWorker]
@@ -50,16 +50,17 @@ defmodule MedFabric.Exam.BackgroundWorkersTest do
   end
 
   test "duplicate finalization wakes coalesce to one payload-free message" do
-    dead=spawn(fn -> :ok end)
-    ref=Process.monitor(dead)
-    assert_receive {:DOWN,^ref,:process,^dead,_}
-    context=%{db: dead,finalizer: __MODULE__.Finalizer,verification_workers: 1}
-    worker=start_supervised!({AcquisitionFinalizer,context})
+    dead = spawn(fn -> :ok end)
+    ref = Process.monitor(dead)
+    assert_receive {:DOWN, ^ref, :process, ^dead, _}
+    context = %{db: dead, finalizer: __MODULE__.Finalizer, verification_workers: 1}
+    worker = start_supervised!({AcquisitionFinalizer, context})
     :sys.suspend(worker)
+
     try do
-      for _ <- 1..1_000,do: AcquisitionFinalizer.wake(context)
-      {:messages,messages}=Process.info(worker,:messages)
-      assert Enum.count(messages,&(&1==:wake))==1
+      for _ <- 1..1_000, do: AcquisitionFinalizer.wake(context)
+      {:messages, messages} = Process.info(worker, :messages)
+      assert Enum.count(messages, &(&1 == :wake)) == 1
     after
       :sys.resume(worker)
     end

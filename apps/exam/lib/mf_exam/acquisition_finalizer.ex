@@ -4,80 +4,130 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   alias MedFabric.Exam.AcquisitionManifest
   alias MedFabric.Store.AcquisitionSessions, as: S
 
-  def start_link(context), do: GenServer.start_link(__MODULE__,context,name: Map.get(context,:finalizer,__MODULE__))
+  def start_link(context),
+    do: GenServer.start_link(__MODULE__, context, name: Map.get(context, :finalizer, __MODULE__))
+
   @wake_table __MODULE__.Wake
   def wake(context) do
-    if pid = GenServer.whereis(Map.get(context,:finalizer,__MODULE__)) do
-      if :ets.insert_new(@wake_table,{pid}),do: send(pid,:wake)
+    if pid = GenServer.whereis(Map.get(context, :finalizer, __MODULE__)) do
+      if :ets.insert_new(@wake_table, {pid}), do: send(pid, :wake)
     end
+
     :ok
   rescue
     ArgumentError -> :ok
   end
+
   def init(context) do
-    limit = Map.get(context,:verification_workers,2)
-    unless limit in 1..8,do: raise(ArgumentError,"invalid verification concurrency")
-    :ets.new(@wake_table,[:named_table,:public,:set])
-    {:ok,%{context: context,jobs: %{},timer: nil,limit: limit},{:continue,:scan}}
+    limit = Map.get(context, :verification_workers, 2)
+    unless limit in 1..8, do: raise(ArgumentError, "invalid verification concurrency")
+    :ets.new(@wake_table, [:named_table, :public, :set])
+    {:ok, %{context: context, jobs: %{}, timer: nil, limit: limit}, {:continue, :scan}}
   end
-  def handle_continue(:scan,s), do: scan(s)
-  def handle_info(:wake,s) do
-    :ets.delete(@wake_table,self())
+
+  def handle_continue(:scan, s), do: scan(s)
+
+  def handle_info(:wake, s) do
+    :ets.delete(@wake_table, self())
     scan(s)
   end
-  def handle_info(:scan,s), do: scan(%{s|timer: nil})
-  def handle_info({:verification_result,pid,id,result},s) do
-    if job=Enum.find_value(s.jobs,fn {_,job} -> if job.pid==pid and job.id==id,do: job end) do
+
+  def handle_info(:scan, s), do: scan(%{s | timer: nil})
+
+  def handle_info({:verification_result, pid, id, result}, s) do
+    if job =
+         Enum.find_value(s.jobs, fn {_, job} -> if job.pid == pid and job.id == id, do: job end) do
       Process.cancel_timer(job.timer)
+
       if not job.retiring do
-      case result do
-        {:ok,_} -> :ok
-        {:error,:verification_busy} -> :ok
-        {:error,reason} when reason in [:verification_resource_capacity,:root_resource_capacity] ->
-          S.verification_resource_refused(s.context.db,id,reason)
-        {:error,:verification_cleanup_unknown} -> S.verification_uncertain(s.context.db,id,:verification_cleanup_unknown)
-        {:error,reason} ->
-          transient = reason in [:manifest_capacity,:snapshot_capacity,:verification_failed,:verification_retry_exhausted]
-          if AcquisitionManifest.known_quiescent?(result),do: S.verification_failed(s.context.db,id,reason,transient),else: S.verification_uncertain(s.context.db,id,reason)
-        _ -> S.verification_failed(s.context.db,id,:verification_unknown,false)
-      end
+        case result do
+          {:ok, _} ->
+            :ok
+
+          {:error, :verification_busy} ->
+            :ok
+
+          {:error, reason}
+          when reason in [:verification_resource_capacity, :root_resource_capacity] ->
+            S.verification_resource_refused(s.context.db, id, reason)
+
+          {:error, :verification_cleanup_unknown} ->
+            S.verification_uncertain(s.context.db, id, :verification_cleanup_unknown)
+
+          {:error, reason} ->
+            transient =
+              reason in [
+                :manifest_capacity,
+                :snapshot_capacity,
+                :verification_failed,
+                :verification_retry_exhausted
+              ]
+
+            if AcquisitionManifest.known_quiescent?(result),
+              do: S.verification_failed(s.context.db, id, reason, transient),
+              else: S.verification_uncertain(s.context.db, id, reason)
+
+          _ ->
+            S.verification_failed(s.context.db, id, :verification_unknown, false)
+        end
       end
     end
-    {:noreply,s}
+
+    {:noreply, s}
   end
-  def handle_info({:DOWN,ref,:process,_,reason},s) do
+
+  def handle_info({:DOWN, ref, :process, _, reason}, s) do
     case s.jobs[ref] do
-      nil -> {:noreply,s}
+      nil ->
+        {:noreply, s}
+
       job ->
         Process.cancel_timer(job.timer)
-        if reason != :normal, do: S.verification_uncertain(s.context.db,job.id,:worker_exit)
-        {:noreply,%{s|jobs: Map.delete(s.jobs,ref)}}
+        if reason != :normal, do: S.verification_uncertain(s.context.db, job.id, :worker_exit)
+        {:noreply, %{s | jobs: Map.delete(s.jobs, ref)}}
     end
   end
-  def handle_info({:verification_deadline,ref},s) do
+
+  def handle_info({:verification_deadline, ref}, s) do
     case s.jobs[ref] do
-      nil -> {:noreply,s}
+      nil ->
+        {:noreply, s}
+
       job ->
         # A timeout cannot cancel a filesystem operation. Quarantine the live
         # owner and its root reservation; a late result cannot promote phase.
-        S.verification_uncertain(s.context.db,job.id,:verification_deadline)
-        {:noreply,put_in(s.jobs[ref],%{job|retiring: true})}
+        S.verification_uncertain(s.context.db, job.id, :verification_deadline)
+        {:noreply, put_in(s.jobs[ref], %{job | retiring: true})}
     end
   end
 
   defp scan(s) do
-    ids = try do S.recovery_ids(s.context.db) rescue _ -> [] catch :exit,_ -> [] end
-    active = Enum.map(s.jobs,fn {_,job} -> job.id end)
-    s = Enum.reduce(Enum.take(ids--active,max(0,s.limit-map_size(s.jobs))),s,fn id,acc ->
-      coordinator = self()
-      {pid,ref} = spawn_monitor(fn ->
-        result = AcquisitionManifest.run(acc.context,id)
-        send(coordinator,{:verification_result,self(),id,result})
+    ids =
+      try do
+        S.recovery_ids(s.context.db)
+      rescue
+        _ -> []
+      catch
+        :exit, _ -> []
+      end
+
+    active = Enum.map(s.jobs, fn {_, job} -> job.id end)
+
+    s =
+      Enum.reduce(Enum.take(ids -- active, max(0, s.limit - map_size(s.jobs))), s, fn id, acc ->
+        coordinator = self()
+
+        {pid, ref} =
+          spawn_monitor(fn ->
+            result = AcquisitionManifest.run(acc.context, id)
+            send(coordinator, {:verification_result, self(), id, result})
+          end)
+
+        timer = Process.send_after(self(), {:verification_deadline, ref}, 300_000)
+        %{acc | jobs: Map.put(acc.jobs, ref, %{id: id, pid: pid, timer: timer, retiring: false})}
       end)
-      timer=Process.send_after(self(),{:verification_deadline,ref},300_000)
-      %{acc|jobs: Map.put(acc.jobs,ref,%{id: id,pid: pid,timer: timer,retiring: false})}
-    end)
-    timer = s.timer || Process.send_after(self(),:scan,1_000)
-    {:noreply,%{s|timer: timer}}
+
+    timer = s.timer || Process.send_after(self(), :scan, 1_000)
+    {:noreply, %{s | timer: timer}}
   end
 end

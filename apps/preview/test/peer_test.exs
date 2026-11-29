@@ -35,7 +35,10 @@ defmodule MedFabric.Preview.PeerTest do
         Logger.flush()
       end)
 
-    eventually(fn -> MapSet.subset?(MapSet.new(PeerConnection.get_all_running()), before_peers) end)
+    eventually(fn ->
+      MapSet.subset?(MapSet.new(PeerConnection.get_all_running()), before_peers)
+    end)
+
     eventually(fn -> MapSet.subset?(MapSet.new(Port.list()), before_ports) end)
     refute log =~ secret
     refute log =~ "candidate:"

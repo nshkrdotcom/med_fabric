@@ -40,11 +40,13 @@ defmodule MedFabric.Exam.RootOwnershipTest do
   end
 
   test "trust loss stops the whole writable VM, including detached owners", %{root: root} do
-    executable=System.find_executable("elixir") || flunk("Elixir child runtime required")
-    paths=Enum.map(:code.get_path(),&List.to_string/1)
-    for kind <- [:chmod,:symlink,:replacement,:owner_kill,:lock_replacement,:marker_symlink] do
-      target=Path.join(root,Atom.to_string(kind))
-      script="""
+    executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
+    paths = Enum.map(:code.get_path(), &List.to_string/1)
+
+    for kind <- [:chmod, :symlink, :replacement, :owner_kill, :lock_replacement, :marker_symlink] do
+      target = Path.join(root, Atom.to_string(kind))
+
+      script = """
       root=#{inspect(target)}
       File.mkdir!(root)
       File.chmod!(root,0o700)
@@ -67,44 +69,64 @@ defmodule MedFabric.Exam.RootOwnershipTest do
       GenServer.call(owner,{:med_ex_root_ownership,root})
       System.halt(20)
       """
-      {_output,status}=System.cmd(executable,["-pa"]++paths++["-e",script],stderr_to_stdout: true)
-      assert status==1
+
+      {_output, status} =
+        System.cmd(executable, ["-pa"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
+
+      assert status == 1
     end
   end
 
   test "try-only permits reserve ordinary and urgent control independently", %{root: root} do
-    owner=start_supervised!({DeviceRootLock,name: __MODULE__.Owner,root: root,deployment_uuid: @uuid})
-    assert {:ok,ordinary}=GenServer.call(owner,{:control_permit,["a"],:ordinary})
-    assert {:error,:control_busy}=GenServer.call(owner,{:control_permit,["a"],:ordinary})
-    assert {:ok,other}=GenServer.call(owner,{:control_permit,["b"],:ordinary})
-    assert {:error,:control_busy}=GenServer.call(owner,{:control_permit,["c"],:ordinary})
-    assert {:ok,urgent}=GenServer.call(owner,{:control_permit,["a"],:urgent})
-    assert {:error,:control_busy}=GenServer.call(owner,{:control_permit,["b"],:urgent})
-    for token <- [ordinary,other,urgent],do: assert(:ok==GenServer.call(owner,{:control_returned,token}))
-    assert {:ok,token}=GenServer.call(owner,{:control_permit,["a","b"],:ordinary})
-    assert {:error,:control_busy}=GenServer.call(owner,{:control_permit,["b"],:ordinary})
-    assert :ok=GenServer.call(owner,{:control_returned,token})
+    owner =
+      start_supervised!(
+        {DeviceRootLock, name: __MODULE__.Owner, root: root, deployment_uuid: @uuid}
+      )
+
+    assert {:ok, ordinary} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
+    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
+    assert {:ok, other} = GenServer.call(owner, {:control_permit, ["b"], :ordinary})
+    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["c"], :ordinary})
+    assert {:ok, urgent} = GenServer.call(owner, {:control_permit, ["a"], :urgent})
+    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["b"], :urgent})
+
+    for token <- [ordinary, other, urgent],
+        do: assert(:ok == GenServer.call(owner, {:control_returned, token}))
+
+    assert {:ok, token} = GenServer.call(owner, {:control_permit, ["a", "b"], :ordinary})
+    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["b"], :ordinary})
+    assert :ok = GenServer.call(owner, {:control_returned, token})
   end
 
   test "death cannot return a checkout permit or an effect gate", %{root: root} do
-    owner=start_supervised!({DeviceRootLock,name: __MODULE__.Owner,root: root,deployment_uuid: @uuid})
-    parent=self()
-    worker=spawn(fn ->
-      {:ok,token}=GenServer.call(owner,{:control_permit,["a"],:ordinary})
-      :ok=DeviceRootLock.gate(owner,{"a","audio"})
-      send(parent,{:reserved,self(),token})
-      receive do :die -> :ok end
-    end)
-    assert_receive {:reserved,^worker,token}
-    ref=Process.monitor(worker)
-    send(worker,:die)
-    assert_receive {:DOWN,^ref,:process,^worker,:normal}
+    owner =
+      start_supervised!(
+        {DeviceRootLock, name: __MODULE__.Owner, root: root, deployment_uuid: @uuid}
+      )
+
+    parent = self()
+
+    worker =
+      spawn(fn ->
+        {:ok, token} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
+        :ok = DeviceRootLock.gate(owner, {"a", "audio"})
+        send(parent, {:reserved, self(), token})
+
+        receive do
+          :die -> :ok
+        end
+      end)
+
+    assert_receive {:reserved, ^worker, token}
+    ref = Process.monitor(worker)
+    send(worker, :die)
+    assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
     # Synchronize the root's monitor processing without timing-dependent sleeps.
     :sys.get_state(owner)
-    assert {:error,:checkout_cleanup_unknown}=GenServer.call(owner,{:control_returned,token})
-    assert {:error,:control_busy}=GenServer.call(owner,{:control_permit,["a"],:ordinary})
-    assert {:error,reason}=DeviceRootLock.gate(owner,{"a","audio"})
-    assert reason in [:prior_effect_quiescence_required,:effect_in_flight]
+    assert {:error, :checkout_cleanup_unknown} = GenServer.call(owner, {:control_returned, token})
+    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
+    assert {:error, reason} = DeviceRootLock.gate(owner, {"a", "audio"})
+    assert reason in [:prior_effect_quiescence_required, :effect_in_flight]
   end
 
   test "explicit release permits a terminal reply until a successor claims the gate", %{
