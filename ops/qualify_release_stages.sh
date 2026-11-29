@@ -36,7 +36,25 @@ run_at() {
     printf '%q ' "$@"
     printf '\n'
   } >> "$log"
-  (cd "$directory" && timeout --signal=TERM --kill-after=30s "${seconds}s" "$@") >> "$log" 2>&1 || status=$?
+  (
+    cd "$directory" || exit 1
+    # timeout owns a separate process group. Forward terminal cancellation to
+    # its supervisor and wait for the group before releasing the worktree.
+    cancel_command() {
+      trap '' HUP INT TERM
+      if [[ -n ${command_pid:-} ]]; then
+        kill -TERM "$command_pid" 2>/dev/null || true
+        wait "$command_pid" || true
+      fi
+      exit "$1"
+    }
+    trap 'cancel_command 130' INT
+    trap 'cancel_command 143' TERM
+    trap 'cancel_command 129' HUP
+    timeout --signal=TERM --kill-after=30s "${seconds}s" "$@" <&0 &
+    command_pid=$!
+    wait "$command_pid"
+  ) >> "$log" 2>&1 || status=$?
   printf '[%s] stage=%s exit=%s\n' "$(date -u +%FT%TZ)" "$(failure_stage)" "$status" >> "$log"
   if ((status)); then
     banner "FAIL stage=$(failure_stage) exit=$status; command and output: $log"
