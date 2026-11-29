@@ -335,7 +335,7 @@ defmodule MedFabric.Handheld.Paired do
     end
   end
 
-  def upload(config, spool, admission, name, spec) do
+  def upload(config, spool, admission, name, spec, attempt \\ 1) do
     with {:ok, socket} <- Transport.connect(config, "stream") do
       try do
         fields = %{
@@ -349,72 +349,92 @@ defmodule MedFabric.Handheld.Paired do
           "max_credit_bytes" => admission["credit_bytes"]
         }
 
-        with {:ok, reply} <- Transport.request(socket, "open_stream", fields),
-             true <-
-               Map.take(reply["binding"], ~w(acquisition profile generation)) ==
-                 Map.take(admission["binding"], ~w(acquisition profile generation)),
-             {:ok, receipt} <- Spool.activate(spool, name, spec, reply),
-             {:ok, cursor} <- StreamCursor.new(spec) do
-          ledger_binding =
-            Map.merge(reply["binding"], %{
-              stream_id: name,
-              source_epoch: spec.source_epoch,
-              descriptor_ref: spec.descriptor_ref,
-              fence: receipt.fence,
-              journal_id: receipt.journal_id
-            })
+        case Transport.request(socket, "open_stream", fields) do
+          {:ok, reply} ->
+            open_and_stream(socket, config, spool, admission, name, spec, reply)
 
-          stream = %{
-            spool: spool,
-            socket: socket,
-            name: name,
-            spec: spec,
-            binding: reply["binding"],
-            ledger_binding: ledger_binding,
-            ledger: nil,
-            durable: receipt,
-            cursor: %{
-              cursor
-              | next_sequence: receipt.durable_sequence,
-                next_sample: receipt.durable_sample
-            },
-            hub: config["hub"],
-            control_binding: admission["binding"],
-            checkpoint: nil,
-            gap: nil,
-            transport_deadline: nil,
-            deadline: config["session_deadline"],
-            batch: [],
-            token: nil,
-            mark: nil
-          }
+          {:error, :denied} ->
+            {:error, :denied}
 
-          try do
-            with :ok <- authority(stream) do
-              if reply["type"] == "stream_closed" do
-                terminal(stream, reply)
-              else
-                with {:ok, ledger} <-
-                       Credit.new(ledger_binding, reply["credit_frames"], reply["credit_bytes"]),
-                     {:ok, token, mark} <- Spool.subscribe(spool, name, reply["binding"]) do
-                  Process.monitor(spool)
+          _ when attempt < 4 ->
+            Process.sleep(25 * attempt)
+            :retry
 
-                  ledger = %{
-                    ledger
-                    | cursor: {receipt.durable_sequence, receipt.durable_sample},
-                      receipt: receipt
-                  }
-
-                  drain(%{stream | ledger: ledger, token: token, mark: mark})
-                end
-              end
-            end
-          after
-            Spool.invalidate(spool, reply["binding"])
-          end
+          error ->
+            error
         end
       after
         Transport.close(socket)
+      end
+      |> case do
+        :retry -> upload(config, spool, admission, name, spec, attempt + 1)
+        result -> result
+      end
+    end
+  end
+
+  defp open_and_stream(socket, config, spool, admission, name, spec, reply) do
+    with true <-
+           Map.take(reply["binding"], ~w(acquisition profile generation)) ==
+             Map.take(admission["binding"], ~w(acquisition profile generation)),
+         {:ok, receipt} <- Spool.activate(spool, name, spec, reply),
+         {:ok, cursor} <- StreamCursor.new(spec) do
+      ledger_binding =
+        Map.merge(reply["binding"], %{
+          stream_id: name,
+          source_epoch: spec.source_epoch,
+          descriptor_ref: spec.descriptor_ref,
+          fence: receipt.fence,
+          journal_id: receipt.journal_id
+        })
+
+      stream = %{
+        spool: spool,
+        socket: socket,
+        name: name,
+        spec: spec,
+        binding: reply["binding"],
+        ledger_binding: ledger_binding,
+        ledger: nil,
+        durable: receipt,
+        cursor: %{
+          cursor
+          | next_sequence: receipt.durable_sequence,
+            next_sample: receipt.durable_sample
+        },
+        hub: config["hub"],
+        control_binding: admission["binding"],
+        checkpoint: nil,
+        gap: nil,
+        transport_deadline: nil,
+        deadline: config["session_deadline"],
+        batch: [],
+        token: nil,
+        mark: nil
+      }
+
+      try do
+        with :ok <- authority(stream) do
+          if reply["type"] == "stream_closed" do
+            terminal(stream, reply)
+          else
+            with {:ok, ledger} <-
+                   Credit.new(ledger_binding, reply["credit_frames"], reply["credit_bytes"]),
+                 {:ok, token, mark} <- Spool.subscribe(spool, name, reply["binding"]) do
+              Process.monitor(spool)
+
+              ledger = %{
+                ledger
+                | cursor: {receipt.durable_sequence, receipt.durable_sample},
+                  receipt: receipt
+              }
+
+              drain(%{stream | ledger: ledger, token: token, mark: mark})
+            end
+          end
+        end
+      after
+        Spool.invalidate(spool, reply["binding"])
       end
     end
   end

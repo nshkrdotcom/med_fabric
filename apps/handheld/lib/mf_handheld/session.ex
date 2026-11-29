@@ -456,43 +456,44 @@ defmodule MedFabric.Handheld.Session do
   end
 
   defp paired(config, socket, spool, monitor, hub, sources, admission, state) do
-    {:ok, uploads} = Task.Supervisor.start_link()
+    with :ok <- record_anchors(socket, admission) do
+      {:ok, uploads} = Task.Supervisor.start_link()
 
-    try do
-      tasks =
-        for {name, {_, spec}} <- sources do
-          Task.Supervisor.async_nolink(uploads, fn ->
-            Paired.upload(config, spool[name], admission, name, spec)
-          end)
+      try do
+        tasks =
+          for {name, {_, spec}} <- sources do
+            Task.Supervisor.async_nolink(uploads, fn ->
+              Paired.upload(config, spool[name], admission, name, spec)
+            end)
+          end
+
+        if config["preview"] == true,
+          do: Task.Supervisor.start_child(uploads, fn -> monitor_feed(config, admission, hub) end)
+
+        with :ok <- control(config, socket, monitor, hub, tasks, admission, 0),
+             {:ok, state} <-
+               if(state.phase == :capturing,
+                 do: transition(state, :source_stopped, System.monotonic_time(:millisecond)),
+                 else: {:ok, state}
+               ),
+             {:ok, state} <-
+               transition(state, :durably_drained, System.monotonic_time(:millisecond)),
+             {:ok, %{"type" => "sealed", "digest" => digest}} <-
+               await_finalization(
+                 socket,
+                 admission["binding"],
+                 %{},
+                 config["session_deadline"],
+                 hub
+               ),
+             {:ok, _} <- transition(state, {:sealed, digest}, System.monotonic_time(:millisecond)) do
+          {:ok, digest}
         end
-
-      if config["preview"] == true,
-        do: Task.Supervisor.start_child(uploads, fn -> monitor_feed(config, admission, hub) end)
-
-      with :ok <- record_anchors(socket, admission),
-           :ok <- control(config, socket, monitor, hub, tasks, admission, 0),
-           {:ok, state} <-
-             if(state.phase == :capturing,
-               do: transition(state, :source_stopped, System.monotonic_time(:millisecond)),
-               else: {:ok, state}
-             ),
-           {:ok, state} <-
-             transition(state, :durably_drained, System.monotonic_time(:millisecond)),
-           {:ok, %{"type" => "sealed", "digest" => digest}} <-
-             await_finalization(
-               socket,
-               admission["binding"],
-               %{},
-               config["session_deadline"],
-               hub
-             ),
-           {:ok, _} <- transition(state, {:sealed, digest}, System.monotonic_time(:millisecond)) do
-        {:ok, digest}
+      after
+        :ets.delete(hub, :authority)
+        invalidate_spools(spool, admission["binding"])
+        Supervisor.stop(uploads)
       end
-    after
-      :ets.delete(hub, :authority)
-      invalidate_spools(spool, admission["binding"])
-      Supervisor.stop(uploads)
     end
   end
 
