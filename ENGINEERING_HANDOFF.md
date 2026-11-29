@@ -424,11 +424,11 @@ hash pass alone is not proof that the future Weld artifact contains those bytes.
 
 ## 9. Comprehensive qualification and debugging
 
-The supported entry point is `ops/qualify_release.sh` in Fabric. It drives the
-existing project, consumer, candidate, service, native and soak tooling. From
-Fabric, run `bash ops/qualify_release.sh --preflight` to check the host and
-exercise disposable disk setup and cleanup, then `bash ops/qualify_release.sh`
-for the full run. See the [release guide](guides/releasing_exam.md) for options,
+The supported entry point is `ops/qualify_medex_0_5_fabric_0_4.sh` in Fabric.
+It drives the existing project, consumer, candidate, service, native and
+soak tooling for MedEx 0.5 and Fabric 0.4. Run it with `--preflight` to check
+the host and exercise disposable disk setup and cleanup, then run it without
+that flag for full qualification. See the [release guide](guides/releasing_exam.md) for options,
 including `--turnserver /path/to/turnserver` for a private coturn executable.
 
 The runner uses the committed HEADs of both sibling checkouts and creates

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Release stages. Run through ops/qualify_release.sh in isolated worktrees.
+# Release stages. Run through ops/qualify_medex_0_5_fabric_0_4.sh in isolated worktrees.
 # Reuses the repository QC, candidate, service, archive and native runners.
 set -Eeuo pipefail
 umask 077
@@ -41,6 +41,7 @@ run_at() {
   if ((status)); then
     banner "FAIL stage=$(failure_stage) exit=$status; command and output: $log"
     printf 'Failing command: ' >&3; printf '%q ' "$@" >&3; printf '\n' >&3
+    if [[ $stage == host-preflight ]]; then tail -n 20 "$log" >&3; fi
     exit "$status"
   fi
 }
@@ -204,13 +205,13 @@ PY
   exit 0
 fi
 
-[[ ${1:-} == run && $# -ge 2 ]] || { echo 'Use ops/qualify_release.sh' >&2; exit 2; }
+[[ ${1:-} == run && $# -ge 2 ]] || { echo 'Use ops/qualify_medex_0_5_fabric_0_4.sh' >&2; exit 2; }
 run=$(realpath -e -- "$2")
 shift 2
 [[ "$fabric" == "$run/worktrees/med_fabric" && "$sdk" == "$run/worktrees/med_ex" &&
    -d "$run" && -O "$run" && ! -L "$run" &&
    -f "$run/owner" && ! -L "$run/owner" && -n ${MF_QUALIFICATION_OWNER_TOKEN:-} &&
-   $(cat "$run/owner") == "$MF_QUALIFICATION_OWNER_TOKEN" ]] || { echo 'Use ops/qualify_release.sh' >&2; exit 2; }
+   $(cat "$run/owner") == "$MF_QUALIFICATION_OWNER_TOKEN" ]] || { echo 'Use ops/qualify_medex_0_5_fabric_0_4.sh' >&2; exit 2; }
 
 from=prerequisites diagnostic=false fix_format=false preflight=false candidates= volume=
 while (($#)); do
@@ -232,6 +233,7 @@ done
 start=-1
 for i in "${!stages[@]}"; do [[ ${stages[i]} != "$from" ]] || start=$i; done
 ((start >= 0)) || fail "Unknown stage: $from"
+if $fix_format && ((start > 2)); then fail '--fix-format must include the static stage'; fi
 exec 3>&1
 log="$run/qualification.log"
 trap cleanup EXIT
@@ -265,24 +267,19 @@ case "$candidates/" in "$run/worktrees/"*) fail 'Candidate evidence must be outs
 printf '%s\n' "$candidates" > "$run/candidates-path"
 clean "$sdk"; clean "$fabric"
 
-for command in git sha256sum timeout openssl npm erl elixir; do
-  command -v "$command" >> "$log" || fail "Missing prerequisite: $command"
+for command in git sha256sum timeout openssl npm node erl elixir python3; do
+  command -v "$command" >> "$log" ||
+    fail "Missing $command. Provide it on PATH. See the launcher's --help for host and toolchain requirements."
 done
 export MEDEX_RECEIPT_VECTORS="$sdk/core/med_core/test/fixtures/receipt_vectors_v3.json"
 export ERL_FLAGS="${ERL_FLAGS:-+S 4:4 +SDcpu 2 +SDio 2}"
+export MF_QC_REQUIRE_READY_BROWSER=1
 
-# A detached worktree has no node_modules. Restore the locked browser client
-# here, so neither the active checkout nor the native runner has to do it again.
-run_at 300 "$fabric/ops" npm ci --ignore-scripts --no-audit --no-fund
-sha256sum "$fabric/ops/package-lock.json" | cut -d' ' -f1 > "$fabric/ops/node_modules/.fabric-lock-sha256"
-run_at 60 "$fabric" bash ops/qc_preflight.sh host isolated "" "$volume"
-export PATH="$(pg_config --bindir):$PATH"
-run_at 10 "$fabric" turnserver --version
-run_at 15 "$fabric" bash ops/with_enospc_fixture.sh --check
 run_at 60 "$fabric" python3 - "$sdk" "$fabric" <<'PYHOST'
 from pathlib import Path
 import ctypes
 import ctypes.util
+import json
 import subprocess
 import sys
 
@@ -295,21 +292,63 @@ def check(condition, message):
 def call(*args):
     return subprocess.check_output(args, text=True).strip()
 
+packages = {
+    "med_ex": ("med_ex", ".", "0.5.0"),
+    "med_ex_opus": ("med_ex", "extensions/med_ex_opus", "0.4.0"),
+    "med_ex_rtc": ("med_ex", "extensions/med_ex_rtc", "0.3.0"),
+    "mf_exam": ("med_fabric", "apps/exam", "0.4.0"),
+    "mf_handheld": ("med_fabric", "apps/handheld", "0.4.0"),
+    "mf_preview": ("med_fabric", "apps/preview", "0.4.0"),
+}
+roots = {"med_ex": sdk, "med_fabric": fabric}
+manifests = [
+    json.loads(repo.joinpath("build_support/release_matrix.json").read_text())
+    for repo in roots.values()
+]
+check(manifests[0] == manifests[1], "The committed MedEx and Fabric release matrices differ.")
+entries = manifests[0]["packages"]
+actual = {
+    entry["name"]: (entry["repository"], entry["path"], entry["version"])
+    for entry in entries
+}
+check(len(entries) == len(packages) and actual == packages,
+      "Use the MedEx 0.5.0 and Fabric 0.4.0 release commits with the six packages listed in --help.")
+for name, (repo, path, expected) in packages.items():
+    version_file = roots[repo] / path / "VERSION"
+    version = version_file.read_text().strip()
+    check(version == expected, f"{name} VERSION must be {expected}, found {version}. Select the correct release commit.")
+    print(f"{name} {version}")
+
 tool_versions = sdk.joinpath(".tool-versions").read_text()
 check(tool_versions == fabric.joinpath(".tool-versions").read_text(), "Toolchain pins differ between checkouts")
 versions = dict(line.split() for line in tool_versions.splitlines())
+elixir_version, _, elixir_otp = versions["elixir"].partition("-otp-")
+expected_elixir = f"Elixir {elixir_version} (compiled with Erlang/OTP {elixir_otp})"
 elixir = call("elixir", "--version")
-check("Elixir " + versions["elixir"].split("-otp-")[0] in elixir, "Elixir does not match .tool-versions")
+check(expected_elixir in elixir.splitlines(), f"Use Elixir {versions['elixir']} from .tool-versions. Found {elixir.splitlines()[-1]}.")
+print(expected_elixir)
 otp = call("erl", "-noshell", "-eval", '{ok,V}=file:read_file(filename:join([code:root_dir(),"releases",erlang:system_info(otp_release),"OTP_VERSION"])),io:put_chars(V),halt().')
-check(otp == versions["erlang"], "Erlang/OTP does not match .tool-versions")
-check(call("node", "--version") == "v" + versions["nodejs"], "Node does not match .tool-versions")
+check(otp == versions["erlang"], f"Use Erlang/OTP {versions['erlang']} from .tool-versions. Found {otp}.")
+print(f"Erlang/OTP {otp}")
+node = call("node", "--version")
+check(node == "v" + versions["nodejs"], f"Use Node {versions['nodejs']} from .tool-versions. Found {node}.")
+print(f"Node {node}; npm {call('npm', '--version')}")
 decoder = ctypes.util.find_library("opus")
-check(decoder, "The Opus protocol oracle requires the libopus shared decoder")
+check(decoder, "Install the system libopus shared decoder for the native protocol oracle (libopus0 on Ubuntu).")
 ctypes.CDLL(decoder)
+print(f"Opus shared decoder: {decoder}")
 PYHOST
-if $preflight; then
-  run_at 60 "$fabric" bash ops/with_enospc_fixture.sh "$run" true
-fi
+run_at 60 "$fabric" bash ops/qc_preflight.sh host isolated "" "$volume"
+export PATH="$(pg_config --bindir):$PATH"
+printf 'TURN executable: %s\n' "$(command -v turnserver)" >> "$log"
+run_at 10 "$fabric" turnserver --version
+run_at 60 "$fabric" bash ops/with_enospc_fixture.sh "$run" true
+
+# The browser client is restored into the worktree from the committed lock.
+# The browser itself and its system libraries must already be provisioned.
+run_at 300 "$fabric/ops" npm ci --ignore-scripts --no-audit --no-fund
+sha256sum "$fabric/ops/package-lock.json" | cut -d' ' -f1 > "$fabric/ops/node_modules/.fabric-lock-sha256"
+run_at 60 "$fabric" bash ops/qc_preflight.sh browser
 phase_end
 if $preflight; then
   banner "Host preflight passed. Evidence: $run"
@@ -361,10 +400,17 @@ if ((start <= 1)); then
 fi
 if ((start <= 2)); then
   phase_begin static
+  if $fix_format; then
+    for repo in "$sdk" "$fabric"; do
+      if [[ "$repo" == "$sdk" ]]; then projects=("${sdk_apps[@]}"); else projects=(. "${fabric_apps[@]}"); fi
+      for project in "${projects[@]}"; do
+        run_at 300 "$repo/$project" env MIX_ENV=dev elixir "$repo/build_support/run_project_qc.exs" format --fix
+      done
+    done
+  fi
   for repo in "$sdk" "$fabric"; do
-    if [[ $repo == "$sdk" ]]; then projects=("${sdk_apps[@]}"); else projects=(. "${fabric_apps[@]}"); fi
+    if [[ "$repo" == "$sdk" ]]; then projects=("${sdk_apps[@]}"); else projects=(. "${fabric_apps[@]}"); fi
     for project in "${projects[@]}"; do
-      if $fix_format; then run_at 300 "$repo/$project" mix format; fi
       run_at 300 "$repo/$project" env MIX_ENV=dev elixir "$repo/build_support/run_project_qc.exs" format
       run_at 600 "$repo/$project" env MIX_ENV=dev elixir "$repo/build_support/run_project_qc.exs" credo --strict
       if [[ "$repo/$project" != "$fabric/." ]]; then run_at 1800 "$repo/$project" env MIX_ENV=dev elixir "$repo/build_support/run_project_qc.exs" dialyzer; fi

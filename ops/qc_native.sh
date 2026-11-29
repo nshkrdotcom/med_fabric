@@ -149,8 +149,11 @@ if [[ "$suite" != soak || "$preview_mode" == isolated ]]; then
         "$(cat ops/node_modules/.fabric-lock-sha256)" != "$lock_digest" ]]; then
     (cd ops && npm ci && printf '%s\n' "$lock_digest" > node_modules/.fabric-lock-sha256)
   fi
-  (cd ops && node -e 'const {chromium}=require("playwright");(async()=>{const b=await chromium.launch();await b.close()})().catch(e=>{console.error(e);process.exit(1)})') ||
+  if ! bash ops/qc_preflight.sh browser; then
+    [[ ${MF_QC_REQUIRE_READY_BROWSER:-} != 1 ]] || exit 2
     (cd ops && npx playwright install chromium)
+    bash ops/qc_preflight.sh browser
+  fi
   printf 'Browser prerequisites ready (%ss)\n' "$((SECONDS-phase_started))"
 fi
 

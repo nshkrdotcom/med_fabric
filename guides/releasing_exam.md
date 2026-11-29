@@ -34,8 +34,8 @@ commits and creates private detached worktrees. Uncommitted edits and local
 From the Fabric checkout:
 
 ```sh
-bash ops/qualify_release.sh --preflight
-bash ops/qualify_release.sh
+bash ops/qualify_medex_0_5_fabric_0_4.sh --preflight
+bash ops/qualify_medex_0_5_fabric_0_4.sh
 ```
 
 If TURN is available through a private coturn copy, add
@@ -46,9 +46,25 @@ Use `--evidence NEW_DIR` to select a different location outside the checkouts.
 Soak storage defaults to a directory in the evidence root on ext4. Supply
 `--volume OWNED_EXT4_DIRECTORY` if the evidence filesystem is unsuitable.
 
-Preflight checks the pinned toolchain, PostgreSQL 18, Docker and the pinned
-HAPI image, Playwright Chromium, and the pinned libopus archive and shared
-decoder. The runner installs the locked npm dependencies in its worktree.
+The versioned runner verifies the release matrix and the six package
+`VERSION` files before building. Host preflight passed on Ubuntu 26.04.1 LTS
+x86-64 under WSL2. Full qualification and a native Ubuntu Server run remain
+unverified. Use Linux with `/proc` and run as an ordinary user. The runner
+records the host, tool versions and both commit IDs in the evidence log.
+
+Preflight requires the versions in `.tool-versions`, PostgreSQL 18 server
+tools, a local Docker daemon and the pinned HAPI image, coturn, Playwright
+Chromium, and the pinned libopus archive and shared decoder. The versioned
+script's `--help` lists prerequisites. Failures include the missing input
+and setup guidance. Provision Chromium from the Fabric checkout with:
+
+```sh
+npm ci --prefix ops
+npm exec --prefix ops -- playwright install chromium
+```
+
+Provision any missing host libraries separately. The runner restores the
+locked npm dependencies in its worktree, then requires Chromium to launch.
 The Opus 1.5.2 archive defaults to the `med_ex_opus` cache. Set
 `MED_EX_OPUS_TARBALL` to an absolute override if needed. The expected SHA-256 is
 `65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1`.
@@ -56,8 +72,9 @@ The Opus 1.5.2 archive defaults to the `med_ex_opus` cache. Set
 The disk-full helper provisions its own 64 MiB ext4 image. It uses
 noninteractive `sudo` to attach and mount the loop device, set the test root's
 ownership, then unmount and detach it. It checks the device and backing file
-before cleanup. Preflight exercises this lifecycle and stops before builds or
-tests. The runner checks dependencies without installing system packages.
+before cleanup. Both the full run and `--preflight` exercise this lifecycle
+before builds or tests. The runner checks dependencies without installing
+system packages.
 The runner clears inherited service targets and Mix path overrides in its own
 process and refuses a host with production Exam configuration. The service
 runners create private databases and containers.
@@ -79,8 +96,9 @@ existing native/soak report contracts. Both long soaks run last and sequentially
 
 ## Debugging, formatting and locks
 
-Use `bash ops/qualify_release.sh --from static --fix-format` for a diagnostic
-run starting at formatting. All `--from` and `--fix-format` runs are diagnostic.
+Use `bash ops/qualify_medex_0_5_fabric_0_4.sh --from static --fix-format` for a diagnostic
+run starting at formatting. The repair uses the same file inventory as the
+formatter gate. All `--from` and `--fix-format` runs are diagnostic.
 The runner keeps any source or lock changes as `med_ex.patch` or
 `med_fabric.patch` in the evidence directory before it removes the worktrees.
 Review and apply the relevant patch in the original checkout, then commit the

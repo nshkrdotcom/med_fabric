@@ -24,7 +24,9 @@ defmodule MedFabric.Build.ProjectQC do
   defp dispatch("dialyzer", _options, args), do: dialyzer(args)
   defp dispatch("docs", _options, args), do: native("docs", ["--warnings-as-errors" | args])
 
-  defp dispatch("format", _options, _args),
+  defp dispatch("format", _options, ["--fix"]), do: native("format", sources())
+
+  defp dispatch("format", _options, []),
     do: native("format", ["--check-formatted" | sources()])
 
   defp dispatch("compile", _options, args), do: native("compile", ["--warnings-as-errors" | args])
