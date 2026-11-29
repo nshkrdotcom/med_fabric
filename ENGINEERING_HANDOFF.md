@@ -1,11 +1,9 @@
-# Revision 4 engineering handoff
+# Release engineering handoff
 
 **Release date: 2026-11-28. Scope: the sibling `med_ex` and `med_fabric`
-repositories. Authority: architectural design revision 4.**
+repositories.**
 
-The implementation makes the revision-4 contracts the sole supported contracts.
-It prepares source release candidates; it does not establish verified release
-readiness. The Elixir/OTP toolchain is unavailable in the implementation
+This handoff covers source preparation and release qualification. The Elixir/OTP toolchain is unavailable in the implementation
 environment. Compilation, actual Mix formatting, ExUnit, Dialyzer, ExDoc,
 installed-package execution, Weld and the comprehensive native/service/soak
 qualification therefore remain mandatory gates on the qualification host.
@@ -428,7 +426,7 @@ hash pass alone is not proof that the future Weld artifact contains those bytes.
 
 ## 9. Comprehensive qualification and debugging
 
-The one temporary driver is `med_fabric/ops/qualify_v4_release.sh`. It reuses the
+The one temporary driver is `med_fabric/ops/qualify_release.sh`. It reuses the
 actual repository project, consumer, candidate, service, native and soak tooling.
 It runs sequential major stages and does not duplicate full custom versions of
 those systems. It is intentionally untracked and must not enter either intended
@@ -467,7 +465,7 @@ outside both checkouts and outside ENOSPC storage.
    remains a separate later step; unpublished releases cannot be resolved from
    the official registry by guessing checksums.
 2. Commit the reviewed implementation and genuine locks yourself. Leave
-   `ops/qualify_v4_release.sh` untracked. Do not use a blanket staging command
+   `ops/qualify_release.sh` untracked. Do not use a blanket staging command
    that includes it. Check `git diff --cached --name-only` before committing.
 3. Run the default complete command from the Fabric root, choosing new private
    paths. Its first line is the exact `tail -F` command for the consolidated log.
@@ -479,7 +477,7 @@ listed prerequisites, use new paths and the same safe storage fixtures:
 ```sh
 cd /absolute/med_fabric
 export MED_EX_OPUS_TARBALL=/absolute/inputs/opus-1.5.2.tar.gz
-bash ops/qualify_v4_release.sh --from dependencies --fix-format \
+bash ops/qualify_release.sh --from dependencies --fix-format \
   --evidence /private/bootstrap-diagnostic-01 \
   --candidates /private/bootstrap-candidates-01 \
   --volume /mnt/qualification-ext4 \
@@ -503,7 +501,7 @@ git diff --cached --name-only
 git commit -F /private/med_ex_commit_message.txt
 
 cd /absolute/med_fabric
-git add -A -- . ':!ops/qualify_v4_release.sh'
+git add -A -- . ':!ops/qualify_release.sh'
 git diff --cached --check
 git diff --cached --name-only
 git commit -F /private/med_fabric_commit_message.txt
@@ -513,7 +511,7 @@ Then start the complete run from the Fabric root:
 
 ```sh
 export MED_EX_OPUS_TARBALL=/absolute/inputs/opus-1.5.2.tar.gz
-bash ops/qualify_v4_release.sh \
+bash ops/qualify_release.sh \
   --evidence /private/qualification-01 \
   --candidates /private/candidates-01 \
   --volume /mnt/qualification-ext4 \
@@ -546,7 +544,7 @@ Return the failing stage, command, actual exit status and relevant log excerpt.
 Use a fresh evidence directory for each diagnostic run:
 
 ```sh
-bash ops/qualify_v4_release.sh --from static --fix-format \
+bash ops/qualify_release.sh --from static --fix-format \
   --evidence /private/format-diagnostic-01 \
   --candidates /private/candidates-01 \
   --volume /mnt/qualification-ext4 \
@@ -601,7 +599,7 @@ not change any qualified package source.
 ```sh
 cd /absolute/med_fabric
 git status --short
-rm -- ops/qualify_v4_release.sh
+rm -- ops/qualify_release.sh
 git status --short
 # Both source checkouts must now be clean.
 cd /absolute/med_ex

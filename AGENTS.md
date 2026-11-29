@@ -16,7 +16,7 @@ test guarantees that can fail and report native evidence precisely.
 - Report checks blocked by missing services or tooling as NOT RUN. Do not
   publish, reset data, or activate any deployment without explicit authorization.
 
-## Revision 4 design / current API 3
+## Current contracts and SDK API 3
 
 - Exam is the host boundary. Domain is pure clinical policy; Store owns all SQL
   and explicit db/tx operations; Interop maps and sends only after native commit.

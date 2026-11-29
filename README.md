@@ -115,7 +115,7 @@ packages. Internal component paths stay fixed. Example for a sibling checkout:
 Source contexts isolate deps/build/locks; detached packages use normal Hex
 requirements. Do not fabricate candidate lock checksums. See the
 [release guide](guides/releasing_exam.md) for source freeze and exact artifacts.
-The [revision 4 engineering handoff](ENGINEERING_HANDOFF.md) records the complete
+The [release engineering handoff](ENGINEERING_HANDOFF.md) records the complete
 contract map, executed checks, remaining qualification and human release steps.
 
 ## Operations

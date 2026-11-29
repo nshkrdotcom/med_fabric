@@ -74,6 +74,6 @@ unit and real PostgreSQL integration tests, strict Credo, Dialyzer, ExDoc,
 installed-resource checks, browser/TLS/native faults and both complete native
 soaks. The strict release runner refuses missing prerequisites. Source checks
 alone do not qualify a deployment. See the repository release guide and the
-revision-4 implementation handoff for the exact run ledger.
+release engineering handoff for the exact run ledger.
 
 **License:** [MIT](LICENSE).

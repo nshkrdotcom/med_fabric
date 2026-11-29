@@ -1,7 +1,6 @@
 # Current acquisition contract — Med Fabric 0.4.0
 
-This is the implemented contract for architectural design revision 4, SDK API 3
-and `medfabric.acquisition.v3`. It replaces the earlier as-built description.
+This contract covers SDK API 3 and `medfabric.acquisition.v3`.
 The implementation and this contract do not by themselves establish executed
 release qualification, physical durability, an OEM device claim or clinical
 readiness. Refer to the engineering handoff and actual qualification reports for

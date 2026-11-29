@@ -2,7 +2,7 @@
 
 ## Fixed package train
 
-Revision 4 of the architectural design is authoritative. Current SDK API,
+The current SDK API,
 acquisition wire, journal/index, Fabric manifest/schema and Handheld spool are
 revision 3. MEX1/MEJ1 binary framing and Weld's own v2 composition/evidence
 formats retain their identities because those formats have not changed.
@@ -40,14 +40,14 @@ have their own deps/build/lock paths and do not rewrite the normal package
 locks. Never hand-edit checksums, generated projects or Weld receipts.
 
 Review all source and dependency changes and commit them yourself before a
-complete release run. Do not stage `med_fabric/ops/qualify_v4_release.sh`; it is a
+complete release run. Do not stage `med_fabric/ops/qualify_release.sh`; it is a
 temporary qualification driver. No implementation or qualification tool should
 make a source commit on your behalf. Normal publication and activation require
 separate authorization.
 
 ## Comprehensive driver
 
-The temporary `ops/qualify_v4_release.sh` in Fabric executes both repositories.
+The temporary `ops/qualify_release.sh` in Fabric executes both repositories.
 It prints its exact `tail -F -- .../qualification.log` command first. Run that
 command in a second terminal. The primary terminal prints stage summaries and
 the failing command; the consolidated log contains underlying output and actual
@@ -57,7 +57,7 @@ From the Fabric root:
 
 ```sh
 export MED_EX_OPUS_TARBALL=/absolute/path/opus-1.5.2.tar.gz
-bash ops/qualify_v4_release.sh \
+bash ops/qualify_release.sh \
   --evidence /private/new-complete-evidence \
   --candidates /private/new-candidates \
   --volume /mnt/owned-ext4-qualification \
@@ -101,7 +101,7 @@ existing native/soak report contracts. Both long soaks run last and sequentially
 Use the explicit repair mode only for diagnosis:
 
 ```sh
-bash ops/qualify_v4_release.sh --from static --fix-format \
+bash ops/qualify_release.sh --from static --fix-format \
   --evidence /private/new-format-diagnostic \
   --candidates /private/retained-candidates \
   --volume /mnt/owned-ext4-qualification \
@@ -190,7 +190,7 @@ result is never reported as proof of unchanged runtime bytes.
 2. Run the default complete qualification from the beginning on those exact
    identities. Confirm all six stage statuses, exit zero, complete native/soak
    reports and unchanged source/archive hashes. A diagnostic result is insufficient.
-3. Remove only the temporary `ops/qualify_v4_release.sh` after saving its evidence
+3. Remove only the temporary `ops/qualify_release.sh` after saving its evidence
    and command record. It was never part of either intended source commit.
 4. With both repositories clean, use the real maintainer/Weld commands and the
    preserved qualified upstream inputs to finalize the Fabric Weld. First inspect

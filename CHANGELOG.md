@@ -2,7 +2,7 @@
 
 ## 0.4.0 - 2026-11-28
 
-### Architectural design revision 4
+### Acquisition and storage
 
 - Implement the sole current Fabric acquisition wire, SQL/root/manifest and
   immutable batch spool contracts at revision 3, consuming MedEx 0.5.0.
@@ -37,8 +37,7 @@
   Require genuine Mix/Weld output and explicit review of candidate lock changes;
   remove automatic source commits from the soak wrapper.
 - Consolidate the prior unreleased acquisition specification and coordinated
-  hardening under this release. The specification now describes the current
-  v4 design; implementation is distinct from verified release readiness.
+  hardening under this release.
 - Complete source implementation does not claim unrun Elixir, native service,
   installed artifact, physical or clinical gates. Publication remains separate.
 
