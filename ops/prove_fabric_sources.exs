@@ -18,7 +18,7 @@ for app <- [:med_ex, :med_ex_opus, :med_ex_rtc] do
   end
 end
 
-unless MedEx.Contract.api_revision() == 2, do: raise("Wrong MedEx contract")
+unless MedEx.Contract.api_revision() == 3, do: raise("Wrong MedEx contract")
 
 for module <- [MedEx.StreamSpec, MedEx.SampleFrame, MedEx.StreamWriter, MedEx.ClockAlign] do
   unless Code.ensure_loaded?(module) and Application.get_application(module) == :med_ex,

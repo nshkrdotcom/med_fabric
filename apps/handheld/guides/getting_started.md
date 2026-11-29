@@ -1,6 +1,6 @@
 # Getting started
 
-Use an installed `mf_handheld ~> 0.3.0` consumer and the matching revision-2 Exam
+Use an installed `mf_handheld ~> 0.4.0` consumer and the matching revision-3 Exam
 release. A development checkout selects MedEx through the repository's single
 `.mix_sources.json` mechanism. Published package dependencies remain normal,
 bounded Hex requirements.
@@ -16,10 +16,9 @@ An example configuration, with operator-provisioned paths and enrolled identity:
   "encounter": "encounter-1",
   "acquisition": "acquisition-1",
   "spool_root": "/var/lib/med_fabric/handheld",
-  "spool_limit": 67108864,
   "seconds": 60,
   "seed": 7,
-  "max_credit_frames": 15,
+  "max_credit_frames": 32,
   "max_credit_bytes": 262144,
   "preview": false
 }
@@ -37,7 +36,7 @@ streams under one acquisition. PLX records discrete events and their final
 inventory, without inventing waveform streams. Browser microphone production
 belongs to Exam.
 
-The first authenticated hello fixes descriptors and advertises API revision 2.
+The first authenticated hello fixes descriptors and advertises API revision 3.
 Every later connection receives a unique server-issued incarnation. An uploader
 opens its own stream binding and receives a fully durable verified prefix.
 Lease validity is measured from the start of the admission/heartbeat request;
@@ -48,3 +47,17 @@ source boot identity and declared timing uncertainty. Its declared fixture
 calibration applies only to the simulator. Keep source files and reports for the
 exact native test run; `status: complete` in `result.json` requires a verified
 sealed host manifest, whereas `interrupted` preserves retained local evidence.
+
+Audio and ECG quotas are independent: 60 MiB / 90,000 retained records and
+4 MiB / 10,000 respectively. The event-only queue has a 64 MiB / 100,000-record
+bound. The source validates full maximum encoded records and batch headroom
+before starting. Lower advertised credits must still fit a legal frame and gap.
+Preview off still runs mandatory device command persistence; it creates no
+optional Monitor worker. Do not reuse a revision-2 spool root.
+
+Optional `spool_limits` selects lower real per-queue byte quotas, for example
+`{"audio":1100000,"ecg":4194304}`. Keys must belong to the chosen profile and
+values must be positive integers no greater than the reference maximum. The
+actual batch/event plus 1 MiB witness reserve must fit before admission to local
+production. Small quotas shorten tolerated outages; they do not authorize lost
+coverage. The old combined `spool_limit` option is refused.

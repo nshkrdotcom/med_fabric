@@ -1,27 +1,77 @@
 # Optional monitoring isolation
 
-mf_preview 0.3.0 runs in a separate BEAM, using med_ex_opus/med_ex_rtc 0.3.0
-concrete providers. Exam and Handheld never install native providers. Raw source
-spool/StreamWriter persistence happens before a latest-only disposable offer;
-viewer media cannot supply a receipt, clinical decision or source configuration.
+`mf_preview` 0.4.0 is a separate BEAM process using `med_ex_opus` 0.4.0 and the
+unchanged `med_ex_rtc` 0.3.0. Exam and Handheld do not install native providers.
+Monitoring is a disclosed, ephemeral, lossy derivative. No preview byte, RTP
+timestamp, listener, encoder or sidecar response is evidence or capture authority.
 
-Each authorized peer owns one encoder and opaque RTC handle. A finite feed slot
-and peer/request budget prevent mailbox/backlog growth. PCM format is validated
-against source descriptor, epoch and generation. Freshness is 200 ms and idle
-expiry 65 s; neither renews authority. Preview computes logical emitted sequence
-and elapsed 48 kHz ticks, including dropped intervals; RTC converts modulo wire
-counters. Unknown send/encode retires the peer.
+## Source and relay ownership
 
-Capabilities bind purpose, acquisition, source kind/profile, generation/epoch,
-descriptor, viewer/session, issued time, expiry and nonce. Default signed lifetime
-is 25 s with a maximum verified clock uncertainty of 2 s; local monotonic expiry
-is conservative and cannot exceed 30 s from the authorization check. Renewal
-requires a fresh Exam check. Recheck before allocation/feed/encode/send and at
-RTC submission. Expiry/replacement closes encoder, peer and slot; previously
-emitted network packets cannot be recalled.
+Handheld synchronizes each immutable raw batch before notifying mandatory
+`DeviceControl` of the exact committed boundary and offering an optional latest
+monitor batch. Preview disabled means no Monitor worker. The durable command
+ledger remains available independently of media. Pending derived configuration
+may cause the disposable rendition to drop a batch; raw evidence is unaffected.
 
-Qualify absent/invalid/stalled/killed sidecar, peer churn, encoder/RTC faults,
-expired delayed capability, ETS loss, bounded resources and raw byte equality
-using actual separate OS processes. Direct and relay-only media and full
-monitor-active 1740-second ext4 soak are mandatory; combined package smoke alone
-is not isolation proof.
+Exam uses bounded exact source registrations, not hash collision slots. A
+registration binds acquisition, kind/profile, generation, epoch, descriptor,
+current connection owner and unique token. Default relay concurrency is four
+workers (configurable 1–8), with at most 64 sources, one in-flight request per
+source and one latest replacement. Source offer never awaits HTTP or a media
+transaction. Browser frames are initially untrusted candidates; the optional
+worker performs a try-only current-binding authorization before publication.
+
+Named feed and signaling Finch pools are independent, finite HTTP/1 pools.
+Feed dispatch uses one absolute 200 ms budget, including authorization and
+connection/body work; redirects, retries and hidden waiting admission are not
+used. Signaling has its own finite 8-second offer / 2-second other-operation
+budgets. An unknown request remains unavailable until actual retirement; a Task
+timeout cannot grant replacement capacity. No optional check uses the reserved
+control database pool.
+
+## Sidecar bounds
+
+The authenticated loopback feed accepts exactly 1,968-byte mono 48 kHz s16le,
+960-sample MEX1 monitor frames with exact source kind/profile headers. Its
+source index visits only eligible viewer tickets. Each viewer owns one latest
+slot and coalesced wake, one encoder operation and one RTC submission. There is
+no media polling loop or raw payload mailbox stream. Intake limits are eight
+feed requests and four signaling requests, with finite listener connections.
+Peer defaults are 32 total / four per source, and the existing 100/s viewer
+rate cap remains.
+
+Peer operation IDs are consecutive positive u64 values in one Opus incarnation.
+The old unbounded ID history and arbitrary string identifiers are removed.
+Only successful admission advances the counter; exhaustion retires. On encoder
+replacement, old resources must quiesce and old completion messages are drained
+before restarting at 1. A caller timeout retains the actual owner and capacity;
+uncertain cleanup quarantines the reservation rather than spawning a replacement.
+RTC's existing acknowledged stats barrier remains unchanged.
+
+## Independent authorization and clocks
+
+Signed capabilities bind purpose, acquisition, source kind/profile, generation,
+epoch, descriptor, viewer/session, issue time, expiry and nonce. Maximum signed
+lifetime is 25 seconds, with verified clock uncertainty at most two seconds
+subtracted conservatively. Renewal requires a fresh Exam authorization for the
+same scope. Recheck before allocation, signaling, fanout, encoding and actual
+RTC submission. A changed grant cannot reuse an old pending packet. A tokenized
+expiry/idle timer closes silent peers; freshness is ≤200 ms locally and idle
+expiry is 65 seconds. Neither activity nor status renews authority.
+
+Monotonic timestamps are local to each process; sidecar receipt time does not
+prove capture wall-time freshness. Already admitted work or network packets can
+settle after revocation/expiry. The signed sidecar grant does not include Exam's
+connection incarnation: a prior request already sent may reach the same still
+valid source grant, but cannot cross changed source/generation/viewer claims.
+No claim of instantaneous remote per-connection revocation is made.
+
+## Qualification
+
+Run absent/invalid/stalled/killed sidecar, source/viewer churn, grant replacement,
+encoder/RTC faults, delayed expiry, exact wake races, saturated listener/pools,
+unknown cleanup and raw byte equality in separate OS processes. Verify the real
+pinned codec and receiver, direct and relay-only media, plus the full monitor-on
+1,740-second ext4 run. Package smoke or mocked native build tests do not prove
+these gates. Record PASS/FAIL/BLOCKED/NOT RUN and exact artifacts without treating
+missing prerequisites as success.

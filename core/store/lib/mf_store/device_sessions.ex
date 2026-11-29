@@ -28,8 +28,10 @@ defmodule MedFabric.Store.DeviceSessions do
   def authorize(db, enc, device, profile, site, actor)
       when profile in ["paired_exam", "plx_spot_check"] and is_binary(site) and
              byte_size(site) in 1..100 do
-    Postgrex.transaction(db, fn tx ->
+    with {:ok,ids} <- S.control_ids(db,enc) do
+      MedFabric.Store.Postgres.transaction(db, fn tx ->
       S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
+      S.exact_control_ids!(tx,enc,ids)
 
       S.rows(
         tx,
@@ -38,7 +40,8 @@ defmodule MedFabric.Store.DeviceSessions do
       )
 
       :ok
-    end)
+    end, acquisition_ids: ids)
+    end
   end
 
   def authorize(_, _, _, _, _, _), do: {:error, :denied}
@@ -56,8 +59,10 @@ defmodule MedFabric.Store.DeviceSessions do
       )
 
   def revoke(db, enc, device, profile, actor) do
-    Postgrex.transaction(db, fn tx ->
+    with {:ok,ids} <- S.control_ids(db,enc) do
+      MedFabric.Store.Postgres.transaction(db, fn tx ->
       S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
+      S.exact_control_ids!(tx,enc,ids)
 
       S.rows(
         tx,
@@ -72,6 +77,7 @@ defmodule MedFabric.Store.DeviceSessions do
       )
 
       :ok
-    end)
+    end, acquisition_ids: ids, control_class: :urgent)
+    end
   end
 end

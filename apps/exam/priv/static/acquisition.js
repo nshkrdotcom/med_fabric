@@ -1,7 +1,7 @@
-export const SCHEMA = "medex.acquisition.v2";
+export const SCHEMA = "medfabric.acquisition.v3";
 const MAX = (1n << 64n) - 1n;
-const keys = ["stream_id","source_epoch","descriptor_ref","fence","journal_id","journal_generation","journal_digest","accepted_sequence","accepted_sample","durable_sequence","durable_sample"];
-const counters = ["source_epoch","journal_generation","accepted_sequence","accepted_sample","durable_sequence","durable_sample"];
+const keys = ["stream_id","source_epoch","descriptor_ref","fence","journal_id","journal_generation","journal_digest","durable_sequence","durable_sample"];
+const counters = ["source_epoch","journal_generation","durable_sequence","durable_sample"];
 const hash = /^[0-9a-f]{64}$/;
 export function uint(value) {
   if (typeof value !== "string" || !/^(0|[1-9][0-9]{0,19})$/.test(value) || BigInt(value) > MAX) throw new Error("Invalid counter");
@@ -92,8 +92,7 @@ export function parseReceipt(value, durable = false) {
   for (const key of counters) uint(value[key]);
   for (const key of ["descriptor_ref","journal_digest"]) if (!hash.test(value[key])) receiptError("invalid_receipt");
   for (const key of ["stream_id","fence","journal_id"]) if (typeof value[key] !== "string" || !value[key].length || !value[key].isWellFormed() || new TextEncoder().encode(value[key]).length > 256) receiptError("invalid_receipt");
-  if (uint(value.source_epoch) > 0xffffffffn || uint(value.journal_generation) < 1n || uint(value.journal_generation) > 100000n || uint(value.accepted_sequence) < uint(value.durable_sequence) || uint(value.accepted_sample) < uint(value.durable_sample)) receiptError("invalid_receipt");
-  if (durable && (value.accepted_sequence !== value.durable_sequence || value.accepted_sample !== value.durable_sample)) receiptError("not_durable_receipt");
+  if (uint(value.source_epoch) > 0xffffffffn || uint(value.journal_generation) < 1n || uint(value.journal_generation) > 100000n) receiptError("invalid_receipt");
   return value;
   } catch(error) { if(error.code)throw error; receiptError("invalid_receipt"); }
 }
@@ -123,8 +122,8 @@ export class BrowserAcquisition {
     this.pending = new Map(); this.waiters = new Map(); this.binding = null; this.receipt = null;
     this.inflight = 0; this.inflightBytes = 0; this.produced = null; this.stopping = false; this.closed = false; this.reconnecting = false;
     this.authorityDeadline=0;this.authorityTimer=null;
-    this.poolCount = 30; this.wsBudget = 15 * 1968; this.gap = null; this.retryCount = 0;
-    this.finishPromise=null;this.stopPromise=null;this.recoveryPromise=null;this.terminal=null;
+    this.poolCount = 30; this.maximumWireFrame = 1968; this.wsBudget = 0; this.controlBudget = 16384; this.drainPromise = null; this.gap = null; this.retryCount = 0;
+    this.finishPromise=null;this.stopPromise=null;this.recoveryPromise=null;this.terminal=null;this.finalizing=false;
     this.finishDeadline=0;this.pumpTimer=null;this.deadlines=new Set();this.failure=null;
   }
   async start() {
@@ -132,13 +131,14 @@ export class BrowserAcquisition {
     this.media = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1,echoCancellation: false,noiseSuppression: false,autoGainControl: false,...(this.deviceId ? {deviceId: {exact: this.deviceId}} : {})}});
     if(this.closed){this.stopTracks();throw new Error("Closed");}
     this.context = new AudioContext({sampleRate: 48000});
+    this.context.onstatechange=()=>{if(this.worklet&&!this.stopping&&this.context?.state!=="running")this.interrupt("audio_context_suspended");};
     await this.context.audioWorklet.addModule("/assets/acquisition_worklet.js");
     if(this.closed)throw new Error("Closed");
     this.created = await this.create();
     this.descriptor = await this.makeDescriptor();
     await this.connect(this.created);
     if(this.closed||!this.authorityActive()||this.terminal)throw new Error("Producer admission ended");
-    this.worklet = new AudioWorkletNode(this.context,"medfabric-acquisition-v2",{numberOfInputs: 1,numberOfOutputs: 1,outputChannelCount: [1]});
+    this.worklet = new AudioWorkletNode(this.context,"medfabric-acquisition-v3",{numberOfInputs: 1,numberOfOutputs: 1,outputChannelCount: [1]});
     this.worklet.port.onmessage = ({data}) => this.fromWorklet(data);
     for (let n=0;n<this.poolCount;n++) {
       const buffer = new ArrayBuffer(1968);
@@ -189,20 +189,20 @@ export class BrowserAcquisition {
     socket.onclose=()=>this.disconnected(socket);
     socket.onerror=()=>this.disconnected(socket);
     this.binding=null;
-    const admitted=await this.request("hello",{api_revision:2,acquisition:created.acquisition,encounter:this.encounter,profile:"browser_microphone",boot:this.page,creation:created.creation,descriptors:{audio:this.descriptor},max_credit_frames:15,max_credit_bytes:262144},true);
+    const admitted=await this.request("hello",{api_revision:3,acquisition:created.acquisition,encounter:this.encounter,profile:"browser_microphone",boot:this.page,creation:created.creation,descriptors:{audio:this.descriptor},max_credit_frames:28,max_credit_bytes:262144},true);
     this.currentSocket(socket);
     if(admitted.binding?.acquisition!==created.acquisition||admitted.binding?.profile!=="browser_microphone"||
       uint(admitted.binding?.generation)<1n||typeof admitted.binding?.connection!=="string"||!/^[A-Za-z0-9_-]{1,96}$/.test(admitted.binding.connection)||
       Object.keys(admitted.binding).sort().join()!==["acquisition","connection","generation","profile"].join()||
       typeof admitted.lease!=="string"||!/^[A-Za-z0-9_-]{1,96}$/.test(admitted.lease)||
-      !Number.isInteger(admitted.credit_frames)||admitted.credit_frames<1||admitted.credit_frames>15||
+      !Number.isInteger(admitted.credit_frames)||admitted.credit_frames<1||admitted.credit_frames>28||
       !Number.isInteger(admitted.credit_bytes)||admitted.credit_bytes<1||admitted.credit_bytes>262144)throw new Error("Invalid admitted authority");
     this.binding=admitted.binding; this.lease=admitted.lease; this.frames=admitted.credit_frames; this.bytes=admitted.credit_bytes;
     const opened=await this.request("open_stream",{stream:"audio",descriptor_ref:this.descriptor.descriptor_ref,lease:this.lease,max_credit_frames:this.frames,max_credit_bytes:this.bytes},true);
     this.currentSocket(socket);
     const previous=this.receipt;
-    if(!Number.isInteger(opened.credit_frames)||opened.credit_frames<1||opened.credit_frames>this.frames||
-      !Number.isInteger(opened.credit_bytes)||opened.credit_bytes<1||opened.credit_bytes>this.bytes)throw new Error("Invalid stream credit");
+    if(!Number.isInteger(opened.credit_frames)||opened.credit_frames<(opened.type==="stream_closed"?0:1)||opened.credit_frames>this.frames||
+      !Number.isInteger(opened.credit_bytes)||opened.credit_bytes<(opened.type==="stream_closed"?0:1)||opened.credit_bytes>this.bytes)throw new Error("Invalid stream credit");
     const candidateBinding=opened.binding;
     if(!this.authorityActive()||["acquisition","profile","generation"].some(key=>candidateBinding?.[key]!==admitted.binding?.[key])||candidateBinding.stream!=="audio"||
       Object.keys(candidateBinding).sort().join()!==["acquisition","connection","fence","generation","journal_id","profile","stream"].join()||
@@ -215,17 +215,19 @@ export class BrowserAcquisition {
       observe(previous,parseReceipt(h.previous,true));
       handoff(h.previous,receipt,{authority:"authenticated_host",authenticated:true,quiescent:true,previous:h.previous,successor:h.successor,imported:h.imported});
     }else if(previous)observe(previous,receipt);
-    if(this.terminal&&(opened.type!=="stream_finished"||opened.index_digest!==this.terminal.index_digest||!exactPrefix(receipt,this.terminal.receipt)))throw new Error("Terminal proof changed");
-    if(opened.type==="stream_finished")this.verifyTerminal(opened,receipt);
+    if(this.terminal&&(opened.type!=="stream_closed"||opened.terminal!==this.terminal.terminal||!exactPrefix(receipt,this.terminal.receipt)))throw new Error("Terminal proof changed");
+    if(opened.type==="stream_closed")this.verifyTerminal(opened,receipt);
     this.cover(receipt);
     this.binding=candidateBinding;this.receipt=receipt;this.frames=opened.credit_frames;this.bytes=opened.credit_bytes;
+    this.wsBudget=Math.min(this.bytes,this.frames*this.maximumWireFrame);
     this.inflight=0;this.inflightBytes=0;
-    for(const entry of this.pending.values()){entry.sent=false;entry.refusedSocket=null;entry.retryAt=0;}
-    if(this.gapState){this.gapState.sent=false;this.gapState.refusedSocket=null;this.gapState.retryAt=0;}
-    this.terminal=opened.type==="stream_finished"?opened:null;
+    for(const entry of this.pending.values()){entry.sent=false;}
+    if(this.gapState){this.gapState.sent=false;}
+    this.terminal=opened.type==="stream_closed"?opened:null;
     this.reconnecting=false;
     clearInterval(this.heartbeat);
-    this.heartbeat=setInterval(()=>{const current=this.socket;this.request("heartbeat",{nonce:crypto.randomUUID()}).catch(()=>this.disconnected(current));},10000);
+    if(!this.finalizing)this.heartbeat=setInterval(()=>{const current=this.socket;this.request("heartbeat",{nonce:crypto.randomUUID()}).catch(()=>this.disconnected(current));},10000);
+    else clearTimeout(this.authorityTimer);
     this.pump();
   }
   identifier(value){return typeof value==="string"&&/^[A-Za-z0-9_-]{1,96}$/.test(value);}
@@ -246,11 +248,16 @@ export class BrowserAcquisition {
   }
   request(type,fields={},allowBindingChange=false) {
     if(this.closed)return Promise.reject(this.failure||new Error("Closed"));
-    if(type!=="hello"&&!this.authorityActive())return Promise.reject(this.transportError());
+    if(type!=="hello"&&!(type==="finish_acquisition"&&this.finalizing&&this.terminal)&&!this.authorityActive())return Promise.reject(this.transportError());
     if(!this.socket||this.socket.readyState!==WebSocket.OPEN||this.waiters.size>=4) return Promise.reject(this.transportError());
-    const operation_id=type === "gap" ? "gap-" + fields.id : crypto.randomUUID();
+    const operation_id=fields.operation_id||(type === "gap" ? "gap-" + fields.id : crypto.randomUUID());
     const envelope={schema:SCHEMA,type,operation_id,...(this.binding?{binding:this.binding}:{}),...fields};
     const raw=canonical(envelope),socket=this.socket;
+    const encodedBytes=new TextEncoder().encode(raw).length;
+    if(encodedBytes>16384)return Promise.reject(new Error("profile_message_limit"));
+    const queuedControl=[...this.waiters.values()].reduce((total,waiter)=>total+(waiter.controlBytes||0),0);
+    if(type!=="gap"&&(queuedControl+encodedBytes>this.controlBudget||socket.bufferedAmount+encodedBytes>this.wsBudget+this.controlBudget))
+      return Promise.reject(Object.assign(new Error("Control transport capacity"),{code:"capacity"}));
     if(this.waiters.has(operation_id))return Promise.reject(new Error("Operation already outstanding"));
     if(type==="gap"){
       const state=this.gapState,bytes=new TextEncoder().encode(raw).length;
@@ -260,7 +267,7 @@ export class BrowserAcquisition {
     }
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{this.waiters.delete(operation_id);reject(this.transportError());this.disconnected(socket);},Math.min(35000,this.finishDeadline?Math.max(0,this.finishDeadline-performance.now()):35000));
-      this.waiters.set(operation_id,{resolve,reject,timer,allowBindingChange,type,socket,nonce:fields.nonce,started:performance.now()});
+      this.waiters.set(operation_id,{resolve,reject,timer,allowBindingChange,type,socket,nonce:fields.nonce,started:performance.now(),controlBytes:type==="gap"?0:encodedBytes});
       try{socket.send(raw);}catch{clearTimeout(timer);this.waiters.delete(operation_id);reject(this.transportError());this.disconnected(socket);}
     });
   }
@@ -270,12 +277,13 @@ export class BrowserAcquisition {
       if(typeof raw!=="string"||raw.length>16384)throw new Error("Invalid reply");
       const msg=parseJSON(raw);if(msg.schema!==SCHEMA)throw new Error("Protocol mismatch");
       const waiter=this.waiters.get(msg.operation_id);
+      if(msg.type==="error"&&msg.binding===undefined){this.replyShape(msg);throw new Error("Source operation denied");}
       if(!waiter?.allowBindingChange&&canonical(msg.binding)!==canonical(this.binding))return;
-      if(!waiter?.allowBindingChange&&!this.authorityActive()){this.disconnected(socket);return;}
+      if(!waiter?.allowBindingChange&&!(waiter?.type==="finish_acquisition"&&this.finalizing&&this.terminal)&&!this.authorityActive()){this.disconnected(socket);return;}
       this.replyShape(msg);
       if(waiter&&waiter.socket!==socket)return;
       if(msg.type==="admitted"){
-        if(waiter?.type!=="hello"||msg.api_revision!==2||msg.binding.acquisition!==this.created.acquisition||msg.binding.profile!=="browser_microphone"||
+        if(waiter?.type!=="hello"||msg.api_revision!==3||msg.binding.acquisition!==this.created.acquisition||msg.binding.profile!=="browser_microphone"||
           !this.identifier(msg.binding.connection)||uint(msg.binding.generation)<1n||Object.keys(msg.binding).sort().join()!==["acquisition","connection","generation","profile"].join())throw new Error("Unexpected admission");
         this.grant(msg.authority_ms,waiter.started);
       }
@@ -283,30 +291,37 @@ export class BrowserAcquisition {
         if(waiter?.type!=="heartbeat"||msg.nonce!==waiter.nonce||msg.boot!==this.page||msg.generation!==this.binding?.generation)throw new Error("Wrong heartbeat binding");
         this.grant(msg.remaining_ms,waiter.started);
       }
-      const expected={hello:["admitted"],open_stream:["durable","stream_finished"],heartbeat:["heartbeat_reply"],checkpoint:["durable"],gap:["accepted","durable","refused"],finish:["stream_finished","refused"],finish_acquisition:["sealed","inventory_pending"]};
+      const expected={hello:["admitted"],open_stream:["durable","stream_closed"],heartbeat:["heartbeat_reply"],checkpoint:["durable"],gap:["durable","refused"],finish_stream:["stream_closed","refused"],finish_acquisition:["sealed","inventory_pending","settlement_pending","finalizing","verification_blocked","integrity_blocked"]};
       if(waiter&&!expected[waiter.type]?.includes(msg.type))throw new Error("Unexpected operation reply");
       if(msg.type==="error"||msg.type==="replay")throw new Error("Source operation denied");
-      if(msg.type==="durable"&&!waiter?.allowBindingChange){const r=parseReceipt(msg.receipt,true);observe(this.receipt,r);this.cover(r);this.receipt=r;this.pump();}
-      if(msg.type==="accepted"){
-        const r=parseReceipt(msg.receipt),state=this.recordState(msg.operation_id);
-        for(const key of ["stream_id","source_epoch","descriptor_ref","fence","journal_id"])if(r[key]!==this.receipt[key])throw new Error("Wrong accepted receipt");
-        if(!state&&!waiter&&uint(r.accepted_sequence)<=uint(this.receipt.durable_sequence)&&uint(r.accepted_sample)<=uint(this.receipt.durable_sample))return;
-        if(!state||!state.sent)throw new Error("Unknown accepted operation");
-        this.matchFingerprint(msg,state);
-      }
+      if(msg.type==="durable"&&!waiter?.allowBindingChange){
+        if(msg.operation_id!==undefined&&!waiter)throw new Error("Unknown durable correlation");
+        if(waiter?.type==="gap")this.matchFingerprint(msg,this.gapState);
+        const r=parseReceipt(msg.receipt,true);observe(this.receipt,r);this.cover(r);this.receipt=r;this.pump();}
       if(msg.type==="refused"&&!this.refused(socket,msg,waiter))return;
       if(waiter){clearTimeout(waiter.timer);this.waiters.delete(msg.operation_id);waiter.resolve(msg);}
     }catch(error){this.fail("interrupted; invalid acquisition reply",error);}
   }
   replyShape(msg){
     const allowed={admitted:"api_revision lease credit_frames credit_bytes authority_ms phase stream_numbers descriptors handoff",heartbeat_reply:"nonce boot generation remaining_ms command_remaining_ms command stop_requested phase",
-      durable:"receipt handoff credit_frames credit_bytes",accepted:"receipt transport_sha256 fingerprint",stream_finished:"receipt index_digest terminal handoff credit_frames credit_bytes",
-      refused:"reason retry transport_sha256 fingerprint",sealed:"digest",inventory_pending:"count digest",error:"reason retry",replay:"receipt"};
-    if(!Object.hasOwn(allowed,msg.type)||!this.identifier(msg.operation_id)||!msg.binding||typeof msg.binding!=="object"||Array.isArray(msg.binding)||
+      durable:"receipt handoff credit_frames credit_bytes fingerprint",stream_closed:"receipt terminal reason handoff credit_frames credit_bytes",
+      refused:"reason retry transport_sha256 fingerprint",sealed:"digest disposition",inventory_pending:"count digest",settlement_pending:"",finalizing:"",verification_blocked:"reason",integrity_blocked:"reason",error:"reason retry"};
+    if(!Object.hasOwn(allowed,msg.type)||(msg.operation_id!==undefined&&!this.identifier(msg.operation_id))||
+      (msg.type!=="durable"&&msg.type!=="error"&&!this.identifier(msg.operation_id))||(msg.type!=="error"&&(!msg.binding||typeof msg.binding!=="object"||Array.isArray(msg.binding)))||
       Object.keys(msg).some(key=>!["schema","type","operation_id","binding",...allowed[msg.type].split(" ")].includes(key)))throw new Error("Invalid reply shape");
-    if(["durable","stream_finished"].includes(msg.type))parseReceipt(msg.receipt,true);
-    if(msg.type==="stream_finished"&&(!hash.test(msg.index_digest)||!["finished","interrupted"].includes(msg.terminal)))throw new Error("Invalid terminal proof");
-    if(msg.type==="sealed"&&!hash.test(msg.digest))throw new Error("Invalid manifest proof");
+    if(msg.type==="admitted"&&(msg.api_revision!==3||!this.identifier(msg.lease)||
+      !["capturing","settlement_pending","finalizing","sealed","verification_blocked","integrity_blocked"].includes(msg.phase)||
+      !Number.isInteger(msg.credit_frames)||msg.credit_frames<1||msg.credit_frames>28||
+      !Number.isInteger(msg.credit_bytes)||msg.credit_bytes<1||msg.credit_bytes>262144||
+      !Number.isInteger(msg.authority_ms)||msg.authority_ms<1||msg.authority_ms>30000))throw new Error("Invalid admission envelope");
+    if(msg.type==="error"&&!this.identifier(msg.reason))throw new Error("Invalid error envelope");
+    if(["durable","stream_closed"].includes(msg.type))parseReceipt(msg.receipt);
+    if(msg.type==="durable"&&Object.hasOwn(msg,"fingerprint")&&(!String(msg.operation_id).startsWith("gap-")||!hash.test(msg.fingerprint)))throw new Error("Invalid gap correlation");
+    if(msg.type==="stream_closed"&&(!["finished","interrupted","failed"].includes(msg.terminal)||
+      (msg.credit_frames!==undefined&&msg.credit_frames!==0)||(msg.credit_bytes!==undefined&&msg.credit_bytes!==0)))throw new Error("Invalid terminal proof");
+    if(msg.type==="sealed"&&(!hash.test(msg.digest)||!["finished","interrupted","failed","no_evidence"].includes(msg.disposition)))throw new Error("Invalid manifest proof");
+    if(["verification_blocked","integrity_blocked"].includes(msg.type)&&(!this.identifier(msg.reason)))throw new Error("Invalid blocked reason");
+    if(msg.type==="refused"&&(typeof msg.retry!=="boolean"||!this.identifier(msg.reason)))throw new Error("Invalid refusal");
   }
   recordState(id){
     if(this.gap&&id==="gap-"+this.gap.id)return this.gapState;
@@ -317,27 +332,22 @@ export class BrowserAcquisition {
     if(!hash.test(msg[field])||msg[field]!==state.fingerprint||Object.hasOwn(msg,other))throw new Error("Wrong operation fingerprint");
   }
   refused(socket,msg,waiter){
-    if(msg.retry!==true)throw new Error("Source operation refused");
-    if(msg.reason==="durable_drain_required"&&!Object.hasOwn(msg,"fingerprint")&&!Object.hasOwn(msg,"transport_sha256")){
-      if(!waiter)return false;
-      if(waiter.type==="finish")return true;
-    }
     const state=this.recordState(msg.operation_id);
-    if(msg.reason!=="not_committed"||!state||waiter&&waiter.type!=="gap")throw new Error("Unexpected refusal");
+    if(!state||!state.sent||(waiter&&waiter.type!=="gap"))throw new Error("Unexpected refusal");
     this.matchFingerprint(msg,state);
-    if(state.refusedSocket===socket){
-      // The wire ID and digest identify source bytes, not retry incarnations.
-      // A second refusal after resend cannot safely release the new reservation.
-      if(state.sent)this.readmit();
-      return false;
-    }
-    if(!state.sent)throw new Error("Unreserved refusal");
-    state.sent=false;state.refusedSocket=socket;this.inflight--;this.inflightBytes-=state===this.gapState?state.bytes:48+state.count*2;
-    state.refusals=(state.refusals||0)+1;
-    if(state.refusals>3)throw new Error("Refusal attempt bound");
-    state.retryAt=performance.now()+250*2**(state.refusals-1);
-    if(state!==this.gapState)this.schedulePump(state.retryAt-performance.now());
-    return true;
+    // A fresh refusal retires the entire binding. No in-band suffix refund exists.
+    if(msg.retry!==true)throw new Error("Source profile or budget refused");
+    this.readmit();
+    return false;
+  }
+  drain(){
+    if(this.drainPromise)return this.drainPromise;
+    if(this.inflight===0)return Promise.resolve(null);
+    const promise=this.request("checkpoint");
+    this.drainPromise=promise;
+    promise.finally(()=>{if(this.drainPromise===promise){this.drainPromise=null;this.pump();}}).catch(()=>{});
+    promise.catch(error=>{if(error.code!=="transport_lost"&&!this.closed)this.fail("interrupted; drain unavailable",error);});
+    return promise;
   }
   fromWorklet(data) {
     if(this.closed)return;
@@ -384,7 +394,7 @@ export class BrowserAcquisition {
     this.pumpTimer=setTimeout(()=>{this.pumpTimer=null;this.pump();},Math.max(1,delay));
   }
   pump(){
-    if(!this.binding||!this.authorityActive()||!this.socket||this.socket.readyState!==WebSocket.OPEN||this.reconnecting)return;
+    if(!this.binding||!this.authorityActive()||!this.socket||this.socket.readyState!==WebSocket.OPEN||this.reconnecting||this.drainPromise||this.gapState?.sent||this.terminal)return;
     for(const entry of this.pending.values()){
       const bytes=48+entry.count*2;
       if(entry.sent)continue;
@@ -392,11 +402,14 @@ export class BrowserAcquisition {
         if(!entry.hashing)entry.hashing=digest(new Uint8Array(entry.buffer,0,bytes)).then(value=>{entry.fingerprint=value;if(!this.closed&&this.pending.get(entry.sequence)===entry)this.pump();},()=>this.fail("interrupted; source digest unavailable"));
         break;
       }
-      if(entry.retryAt>performance.now()){this.schedulePump(entry.retryAt-performance.now());break;}
-      if(this.inflight>=this.frames||this.inflightBytes+bytes>this.bytes)break;
+      if(this.inflight>=this.frames||this.inflightBytes+bytes>this.bytes){
+        if(this.inflight>0)this.drain();else this.fail("credit_limit");break;
+      }
       if(this.socket.bufferedAmount+bytes>this.wsBudget){this.schedulePump();break;}
       entry.sent=true;this.inflight++;this.inflightBytes+=bytes;
       try{this.socket.send(new Uint8Array(entry.buffer,0,bytes));}catch{this.disconnected(this.socket);break;}
+      // Last-credit drain is an edge even when there is no next producer buffer.
+      if(this.inflight===this.frames||this.inflightBytes===this.bytes){this.drain();break;}
     }
   }
   stopTracks(){if(this.media&&!this.tracksStopped){this.tracksStopped=true;this.media.getTracks().forEach(track=>track.stop());}}
@@ -419,6 +432,12 @@ export class BrowserAcquisition {
     })();
     this.stopPromise.catch(()=>{});return this.stopPromise;
   }
+  interrupt(reason){
+    if(this.closed||this.stopping)return;
+    this.interruption=this.interruption||reason;
+    this.stopTracks();
+    if(this.worklet)this.finish().catch(()=>{});else this.fail("interrupted; source unavailable");
+  }
   finish(){
     if(this.finishPromise)return this.finishPromise;
     if(this.closed){this.finishPromise=Promise.reject(this.failure||new Error("Closed"));this.finishPromise.catch(()=>{});return this.finishPromise;}
@@ -434,37 +453,36 @@ export class BrowserAcquisition {
       this.gap={id:crypto.randomUUID(),first:this.produced.loss.first,end:this.produced.loss.end,first_sequence:this.produced.sequence,next_sequence:this.produced.sequence,irreversible:true,cause:"producer_buffer_exhausted"};
       this.gapState={sent:false,fingerprint:await digest(canonical(this.gap))};
     }
-    let finishRefusals=0;
     for(;;){
       if(this.closed)throw this.failure||new Error("Closed");
       if(performance.now()>=this.finishDeadline)throw new Error("Durable drain timeout");
       try{
         if(this.recoveryPromise)await this.recoveryPromise;
-        if(!this.binding||!this.authorityActive())await this.recover();
+        if(!this.binding||(!this.finalizing&&!this.authorityActive()))await this.recover();
         if(this.pending.size){
-          this.pump();if(this.inflight>0)await this.request("checkpoint");
+          this.pump();if(this.inflight>0)await this.drain();
           else await this.pause(10);
           continue;
         }
         if(this.gap&&!this.gapCovered()){
           if(!this.gapState.sent){
-            if(this.gapState.retryAt>performance.now())await this.pause(this.gapState.retryAt-performance.now());
             const result=await this.request("gap",this.gap);
             if(result.type==="refused")continue;
           }
-          await this.request("checkpoint");continue;
+          continue;
         }
         if(!this.terminal){
-          const terminal=await this.request("finish",{sequence:this.produced.sequence,sample:this.produced.sample,...(this.interruption?{interruption:this.interruption}:{})});
-          if(terminal.type==="refused"){
-            if(++finishRefusals>3)throw new Error("Finish refusal attempt bound");
-            await this.request("checkpoint");await this.pause(250*2**(finishRefusals-1));continue;
-          }
+          const terminal=await this.request("finish_stream",{sequence:this.produced.sequence,sample:this.produced.sample,...(this.interruption?{interruption:this.interruption}:{})});
           const receipt=parseReceipt(terminal.receipt,true);
           committedSuccessor(this.receipt,receipt,{next_sequence:this.produced.sequence,next_sample:this.produced.sample});
           this.verifyTerminal(terminal,receipt);this.receipt=receipt;this.terminal=terminal;
         }
-        const sealed=await this.request("finish_acquisition");
+        this.finalizing=true;clearInterval(this.heartbeat);clearTimeout(this.authorityTimer);
+        const sealed=await this.request("finish_acquisition",{operation_id:this.finalOperation||(this.finalOperation=crypto.randomUUID())});
+        if(["inventory_pending","settlement_pending","finalizing"].includes(sealed.type)){
+          this.status(sealed.type,{acquisition:this.created.acquisition});await this.pause(1000);continue;
+        }
+        if(["verification_blocked","integrity_blocked"].includes(sealed.type))throw new Error(sealed.type+": "+sealed.reason);
         if(sealed.type!=="sealed"||!hash.test(sealed.digest))throw new Error("Manifest not promoted");
         this.status("sealed",{acquisition:this.created.acquisition,digest:sealed.digest});this.cleanup(true);return sealed;
       }catch(error){
@@ -476,14 +494,14 @@ export class BrowserAcquisition {
   }
   gapCovered(){return this.receipt&&uint(this.receipt.durable_sample)>=uint(this.gap.end)&&uint(this.receipt.durable_sequence)>=uint(this.gap.next_sequence);}
   verifyTerminal(terminal,receipt){
-    if(!this.produced||receipt.durable_sequence!==this.produced.sequence||receipt.durable_sample!==this.produced.sample||!hash.test(terminal.index_digest)||!["finished","interrupted"].includes(terminal.terminal))throw new Error("Terminal coverage mismatch");
+    if(!this.produced||receipt.durable_sequence!==this.produced.sequence||receipt.durable_sample!==this.produced.sample||!["finished","interrupted"].includes(terminal.terminal))throw new Error("Terminal coverage mismatch");
   }
   pause(ms){return new Promise((resolve,reject)=>{
     const pending={reject,timer:setTimeout(()=>{this.deadlines.delete(pending);resolve();},ms)};
     this.deadlines.add(pending);
   });}
   invalidate(){
-    this.reconnecting=true;this.binding=null;this.authorityDeadline=0;clearTimeout(this.authorityTimer);
+    this.drainPromise=null;this.reconnecting=true;this.binding=null;this.authorityDeadline=0;clearTimeout(this.authorityTimer);
     clearTimeout(this.pumpTimer);this.pumpTimer=null;
     const socket=this.socket;this.socket=null;socket?.close();
     for(const waiter of this.waiters.values()){clearTimeout(waiter.timer);waiter.reject(this.transportError());}this.waiters.clear();

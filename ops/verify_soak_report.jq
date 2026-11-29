@@ -4,7 +4,7 @@ def package_identity:
   .key as $name | .value as $p |
   ($p | keys | sort) == ["build", "prepared", "sha256", "source_revision", "version"] and
   ($p.sha256 | hex(64)) and ($p.source_revision | hex(40)) and
-  $p.version == (if $name == "med_ex" then "0.4.0" else "0.3.0" end) and
+  $p.version == (if $name == "med_ex" then "0.5.0" elif $name == "med_ex_rtc" then "0.3.0" else "0.4.0" end) and
   (if $name == "med_ex" or $name == "mf_exam" then
     $p.build == "weld" and ($p.prepared | keys | sort) == ["identity", "release_sha256"] and
     ($p.prepared.identity | hex(64)) and ($p.prepared.release_sha256 | hex(64))
@@ -47,7 +47,7 @@ installed_evidence and
   (.value | type) == "number" and .value >= 0 and .value <= $limits[.key]] | all) and
 (.scenarios.soak as $soak |
   $soak.requested_seconds == 1740 and $soak.stage == "complete" and
-  $soak.client_exit == 0 and $soak.progress.state == "promoted" and
+  $soak.client_exit == 0 and $soak.progress.state == "sealed" and
   $soak.streams.audio.samples == 83520000 and $soak.streams.ecg.samples == 435000 and
   $soak.raw_payload_digests == $soak.oracle_payload_digests and
   ($soak.raw_payload_digests | keys | sort) == ["audio", "ecg"] and

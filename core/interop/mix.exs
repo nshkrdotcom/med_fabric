@@ -2,7 +2,7 @@ defmodule MedFabric.Interop.MixProject do
   use Mix.Project
 
   @version Path.join(__DIR__, "VERSION") |> File.read!() |> String.trim()
-  @release_version "0.3.0"
+  @release_version "0.4.0"
   @source_url "https://github.com/nshkrdotcom/med_fabric"
 
   def project do

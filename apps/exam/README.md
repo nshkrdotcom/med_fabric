@@ -1,68 +1,79 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/nshkrdotcom/med_fabric/main/apps/exam/assets/exam.svg" alt="Med Fabric Exam logo" width="200" />
-</p>
-
 # Med Fabric Exam
 
-<p align="center">
-  <a href="https://github.com/nshkrdotcom/med_fabric/tree/main/apps/exam"><img src="https://img.shields.io/badge/GitHub-mf__exam-345366" alt="GitHub source" /></a>
-  <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/exam/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
-</p>
-
-`mf_exam` **0.3.0** is the Phoenix/LiveView host for revision-2 acquisition,
-verified evidence review, native clinical acceptance and independently durable
-FHIR delivery. It is the one Weld monolith in this repository: private Domain,
-Store and Interop components are composed into the installed `mf_exam` application.
-They are not separate public packages.
+`mf_exam` **0.4.0** is the Phoenix/LiveView host for Fabric acquisition v3,
+verified waveform and measurement evidence, native clinical acceptance and
+independently durable FHIR delivery. It composes the private Domain, Store and
+Interop components into one Weld application.
 
 ```elixir
-def deps, do: [{:mf_exam, "~> 0.3.0"}]
+def deps, do: [{:mf_exam, "~> 0.4.0"}]
 ```
 
-The package requires Elixir `~> 1.20`, its qualified OTP toolchain, PostgreSQL,
-base `med_ex ~> 0.4.0`, a dedicated service-owned artifact root and an immutable
-deployment UUID. Production capture requires the host's exclusive OS root lock.
-Use fresh revision-2 database/artifact/spool roots; startup rejects an older,
-partial, mismatched or modified schema rather than migrating it implicitly.
+Exam requires Elixir `~> 1.20`, the qualified OTP toolchain, PostgreSQL,
+`med_ex ~> 0.5.0`, an immutable deployment UUID and a dedicated service-owned
+artifact root. Only the fresh revision-3 SQL/artifact namespace is supported.
+Startup refuses an incompatible schema, deployment identity or unexplained
+artifact inventory. It performs no destructive reset or migration.
 
-## Workflows
+## Acquisition and evidence
 
-| Source | Evidence and authority |
+| Source | Authority and evidence |
 | --- | --- |
-| Paired handheld | Enrolled device, clinician grant, diagnostic audio and ECG through the common fenced writer |
-| Browser microphone | Patient session, server-created acquisition and same-page volatile MEX1 producer through that same writer |
-| PLX spot check | Canonical measurement events and immutable collection inventory; no dummy waveform stream |
-| Manual pulse | Immutable native manual evidence, followed by a separate clinician decision |
-| Talkback | Independent direct browser media with call/session-bound cooperative renewal |
-| Optional Preview | Separate `mf_preview ~> 0.3.0` process, bounded feed and signed viewer capability |
+| Paired Handheld | Enrolled device and clinician grant; native audio and ECG |
+| Browser microphone | Patient session and server-created acquisition; volatile page-local PCM |
+| PLX spot check | Canonical measurement events and exact collection inventory |
+| Manual pulse | Native immutable manual evidence, then a separate review decision |
 
-Waveform evidence consists of immutable raw segments, journal, verified index
-and deterministic manifest. Playback synthesizes a WAV header for one verified
-segment. It does not create a continuous-WAV evidence format, insert samples for
-gaps or turn a waveform review into a synthetic clinical observation.
+The host stages validated frames without SQL or filesystem work. A protected
+checkpoint authorizes one exact group, applies one original admission deadline,
+and waits for its bounded result while retaining authority locks. Only the
+nine-field durable receipt can acknowledge source evidence. A stream terminal
+records that same receipt plus its disposition; final index verification occurs
+later in a bounded worker.
 
-Clinical acceptance commits native decisions, observations and delivery intents
-atomically. Mapping, destination lookup and HTTP occur afterward. Missing export
-configuration or an unsupported representation blocks delivery while retaining
-valid native acceptance. Unknown remote effects remain unresolved until the
-outbox can prove a safe next action under the same external identifier.
+Finishing an acquisition returns `settlement_pending` or `finalizing`. The host
+settles all source effects, freezes one immutable bounded input, verifies the
+actual journals and objects outside SQL, installs canonical index and manifest
+files, and performs one exact SQL promotion to `sealed`. Repeated source polls
+read persisted status. Frozen evidence cannot receive late source facts.
 
-## Running and qualification
+Playback uses generic verified SDK reads and a descriptor-derived WAV header
+and required RIFF pad. No gap is filled with invented samples. Native review,
+observations and delivery intents commit atomically; mapping and HTTP happen
+afterward. An unavailable export destination does not erase native acceptance.
 
-See [Getting Started](guides/getting_started.md) for `/etc/med_fabric/exam.json`,
-release overlays and local operation, [Browser to Record](guides/browser_to_record.md)
-for capture/review semantics, [Handheld Integration](guides/handheld_integration.md)
-for source authority, and [Architecture](guides/architecture.md) for ownership.
+## Ownership and optional media
 
-The package contains its own `exam.js`, `acquisition.js` and
-`acquisition_worklet.js` assets. It has no codec/RTC runtime dependency. Preview
-is built and run separately with concrete `med_ex_opus` and `med_ex_rtc` packages.
+The root guard owns the OS lock, stream gates, exact control permits, writer and
+verification resource admission, and bounded live ECG slots. The control pool
+has four connections and the protected-effect pool has eight. Two ordinary
+control scopes and three total scopes may hold permits; urgent work has its
+own per-acquisition permit. An uncertain owner death does not return capacity.
+Loss of the root lock, effective UID, trusted path or root identity stops the
+writable service VM.
 
-Run formatting, warning-free compilation, unit/integration tests, strict Credo,
-Dialyzer and ExDoc before packaging. Required PostgreSQL/HAPI/TLS/browser/native
-fixtures must fail when absent from an explicitly selected qualification lane;
-a source-only test run does not qualify a deployment. Both Preview-off and
-isolated-Preview native runs, fault injection, ext4 exhaustion and the full
-1,740-second soak are release gates.
+Optional `mf_preview ~> 0.4.0` runs in a separate process without capture
+credentials. Exam uses independent bounded feed and signaling grants, exact
+source slots and absolute request deadlines. Unknown HTTP cleanup quarantines
+the slot until the optional subtree and pools restart. Diagnostic evidence does
+not depend on Preview. Direct talkback has independent cooperative renewal.
+
+## Guides and qualification
+
+- [Getting started](guides/getting_started.md): installed configuration and admission budgets.
+- [Architecture](guides/architecture.md): pools, phases, freeze and promotion.
+- [Browser to record](guides/browser_to_record.md): volatile capture, review and playback.
+- [Handheld integration](guides/handheld_integration.md): exact v3 binding and durable flow.
+
+The package includes its three browser assets and has no Opus/RTC runtime
+requirement. The shared Fabric wire schema and directional vectors live in the
+repository's `build_support` directory; each role has a small explicit codec.
+
+Release qualification requires formatting, compilation with warnings as errors,
+unit and real PostgreSQL integration tests, strict Credo, Dialyzer, ExDoc,
+installed-resource checks, browser/TLS/native faults and both complete native
+soaks. The strict release runner refuses missing prerequisites. Source checks
+alone do not qualify a deployment. See the repository release guide and the
+revision-4 implementation handoff for the exact run ledger.
 
 **License:** [MIT](LICENSE).

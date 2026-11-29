@@ -9,38 +9,56 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/preview/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-`mf_preview` 0.3.0 is an optional, disposable monitoring service in its own BEAM
-OS process. It composes `med_ex_opus ~> 0.3.0` and `med_ex_rtc ~> 0.3.0` directly,
-using `med_ex ~> 0.4.0` only for technical wire/contracts. It has no database,
-clinical decision, source spool or recording authority.
+`mf_preview` 0.4.0 is an optional monitoring service in a separate BEAM OS
+process. It directly composes `med_ex_opus ~> 0.4.0` and the unchanged
+`med_ex_rtc ~> 0.3.0`, with `med_ex ~> 0.5.0` for technical contracts. It has no
+database, evidence store, source queue or recording authority.
 
-## Runtime
+## Runtime and authority
 
-A validated explicit configuration starts a loopback Bandit listener, registry,
-a bounded feed owner and temporary media peers. Each viewer peer owns one
-concrete Opus encoder and one opaque concrete RTC handle. Encoder completion is
-matched by a unique bounded operation ID and source sample; RTC notifications
-are matched through the provider's peer-reference accessor. Replacement closes
-old resources and resets media origins. Failed or abandoned peers never restart
-automatically.
+The loopback Bandit listener, exact source-indexed Feed, Registry and temporary
+peer supervisor have finite admission limits. Defaults are 32 total peers and
+four per exact source. Each viewer has its own latest frame slot, coalesced wake,
+encoder and opaque RTC handle. A frame feed never creates a peer. Only mono
+48 kHz s16le, 960-sample, 1,968-byte MEX1 monitor frames are eligible.
 
-Exam authorizes eligible paired-device or browser-microphone monitoring. It
-signs a purpose/source/generation/descriptor/viewer/session-bound capability
-with a maximum 25-second lifetime. Preview requires a verified relative clock
-error of at most two seconds and conservatively subtracts it from the local
-monotonic deadline. Feed activity and status requests do not renew authority.
-A new Exam authorization is required for `POST /renew`.
+Exam signs a capability for acquisition, source kind/profile, generation,
+source epoch, descriptor, viewer and viewer session. Its lifetime is at most
+25 seconds. Preview requires a verified relative clock uncertainty of at most
+two seconds and subtracts it from the monotonic deadline. Feed, status, replayed
+tokens and media activity never extend authority. Renewal requires a newer
+Exam check for the exact same scope and a new nonce.
 
-Preview rechecks authority before negotiation, feed, encoding and sending. RTC
-receives the same local deadline and checks it at actual submission. No new
-packet is submitted after that deadline; an already emitted network packet
-cannot be recalled. Clock discontinuity or a lost renewal closes media.
+Authority and local 200 ms freshness are checked before encoding and again
+before the existing RTC submission barrier. Grant replacement cannot reuse a
+pending encoded packet. Silence still expires through a tokenized deadline
+and 65-second idle bound. Previously admitted work may settle or emit after
+expiry; this is no remote-packet recall guarantee.
 
-See [Getting started](guides/getting_started.md) for configuration and
-[Isolation model](guides/isolation_model.md) for precise resource, transport and
-failure boundaries. Build/package this application directly with Mix. Its real
-native encoder/receiver tests require the pinned native dependencies and local
-WebRTC; unit tests alone do not qualify separate-process failure isolation or
-relay-only TURN.
+## Bounded lifecycle
+
+Feed admission is capped at eight HTTP requests; signaling has four independent
+HTTP and operation slots. Authentication and admission precede body accumulation.
+The listener has a finite 12-connection HTTP/1 budget. Feed fanout visits only
+matching source tickets, overwrites one latest slot, and sends at most one wake.
+There is no periodic media polling, per-frame task or raw-payload mailbox stream.
+
+A peer admits one encode and one synchronous RTC submission at a time. Opus IDs
+are consecutive positive u64 integers, starting at 1 in each encoder incarnation;
+only successful admission consumes an ID. Replacement requires acknowledged
+old-media retirement and old completion drain before a new encoder exists.
+The RTP sequence/media timeline advances only after known successful submission.
+
+A signaling timeout retires admission while the actual owner settles and cleans
+up. It does not kill the owner and return a fresh slot. If resource quiescence
+cannot be proved, that peer/request capacity remains quarantined. Native/provider
+failures are disposable media failures and never block acquisition or change
+source evidence. Peers do not automatically restart with an old capability.
+
+See [Getting started](guides/getting_started.md) and
+[Isolation model](guides/isolation_model.md). Build and package directly with
+Mix. Actual native encoder/receiver, separate-process failure isolation and
+relay-only TURN require their own qualified environment; unit tests alone do
+not establish those results.
 
 **License:** [MIT](LICENSE).

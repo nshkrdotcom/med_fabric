@@ -16,7 +16,7 @@ test guarantees that can fail and report native evidence precisely.
 - Report checks blocked by missing services or tooling as NOT RUN. Do not
   publish, reset data, or activate any deployment without explicit authorization.
 
-## Revision 2 architecture
+## Revision 4 design / current API 3
 
 - Exam is the host boundary. Domain is pure clinical policy; Store owns all SQL
   and explicit db/tx operations; Interop maps and sends only after native commit.
@@ -25,12 +25,14 @@ test guarantees that can fail and report native evidence precisely.
 - Never duplicate SDK receipt/cursor rules or add another recorder. A durable
   ACK is historical evidence, not new authority; bind each response to the exact
   connection incarnation. Unknown effects require retirement and recovery.
+- Stage without SQL or accepted replies. Freeze one bounded finalization input.
+- Use separate reserved control/effect pools and root-owned try permits.
 - Hold the per-stream effect gate before SQL scope; wait for actual OS/storage
   quiescence before successor, terminal reconciliation or manifest promotion.
 - Clinical decisions, native observations and delivery intents commit atomically
   without FHIR mapping/configuration. Pin identity/resource/destination before
   dispatch; enforce distinct safe-repeat and safe-confirmation predicates.
-- Fresh revision-2 schema/root/spool only. Preserve immutable deployment UUID.
+- Fresh revision-3 schema/root/spool only. Preserve immutable deployment UUID.
   Restored snapshots require accounting for later irreversible effects.
 - One authoritative capture service owns the service filesystem and OS root lock.
   No simultaneous writable clones, distributed failover or automatic reset.

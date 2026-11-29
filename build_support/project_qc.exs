@@ -160,7 +160,7 @@ defmodule MedFabric.Build.ProjectQC do
       helper = Path.join(__DIR__, "receipt_fixture.sh")
 
       default =
-        Path.expand("../../med_ex/core/med_core/test/fixtures/receipt_vectors_v2.json", __DIR__)
+        Path.expand("../../med_ex/core/med_core/test/fixtures/receipt_vectors_v3.json", __DIR__)
 
       command =
         ~S(source "$1"; medex_receipt_fixture "$2" || exit $?; printf '%s' "$MEDEX_RECEIPT_VECTORS")
@@ -208,7 +208,7 @@ defmodule MedFabric.Build.ProjectQC do
     patterns =
       case Mix.Project.config()[:app] do
         :med_ex ->
-          ~w(mix.exs .formatter.exs .credo.exs core/*/{mix,.formatter}.exs core/*/{lib,test}/**/*.{ex,exs} test/**/*.{ex,exs} build_support/**/*.{ex,exs} tools/cli_recorder.exs tools/maintainer/**/*.{ex,exs})
+          ~w(mix.exs .formatter.exs .credo.exs core/*/{mix,.formatter}.exs core/*/{lib,test}/**/*.{ex,exs} test/**/*.{ex,exs} build_support/**/*.{ex,exs} tools/cli_recorder.exs tools/maintainer/**/*.{ex,exs} examples/standalone_owner/**/*.{ex,exs})
 
         @coordinator ->
           ~w(mix.exs .formatter.exs .credo.exs {config,build_support,ops,examples,tools}/**/*.{ex,exs})

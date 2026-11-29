@@ -5,12 +5,12 @@ defmodule MedFabric.Domain.MixProject do
   use Mix.Project
 
   @version Path.join(__DIR__, "VERSION") |> File.read!() |> String.trim()
-  @release_version "0.3.0"
+  @release_version "0.4.0"
   @source_url "https://github.com/nshkrdotcom/med_fabric"
 
   def project do
     defaults = [
-      {:med_ex, "~> 0.4.0"},
+      {:med_ex, "~> 0.5.0"},
       {:credo, "~> 1.7.19", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4.9", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.40.5", only: :dev, runtime: false}

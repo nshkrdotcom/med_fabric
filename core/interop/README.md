@@ -7,7 +7,7 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/core/interop/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-`mf_interop` 0.2.0 is a private component composed into `mf_exam` 0.3.0. It maps
+`mf_interop` 0.4.0 is a private component composed into `mf_exam` 0.4.0. It maps
 already committed native observations to FHIR R4, performs bounded HTTP and
 returns typed remote outcomes. It neither accepts clinical evidence nor chooses
 a reusable global database.

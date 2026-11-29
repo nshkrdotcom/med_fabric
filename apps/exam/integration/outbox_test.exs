@@ -264,7 +264,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
 
     expiry =
       Task.async(fn ->
-        Postgrex.transaction(c.db, fn tx ->
+        Postgrex.transaction(MedFabric.Store.Postgres.pool(c.db), fn tx ->
           result = Deliveries.expire_claim(tx, id)
           send(parent, {:expiry_fenced, result})
 
@@ -301,7 +301,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
 
     sender =
       Task.async(fn ->
-        Postgrex.transaction(c.db, fn tx ->
+        Postgrex.transaction(MedFabric.Store.Postgres.pool(c.db), fn tx ->
           assert {:ok, :ok} = Deliveries.before_dispatch(tx, claim)
           expire(%{c | db: tx}, id)
           send(parent, :send_recorded)

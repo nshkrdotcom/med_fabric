@@ -1,7 +1,7 @@
 defmodule MedFabric.Handheld.StartupPrivacyTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
-  alias MedFabric.Handheld.{Monitor, Spool}
+  alias MedFabric.Handheld.{DeviceControl, Paired, Spool}
 
   setup do
     root =
@@ -16,24 +16,25 @@ defmodule MedFabric.Handheld.StartupPrivacyTest do
     %{root: root}
   end
 
-  test "spool and monitor expected refusals preserve caller, shape and private diagnostics", %{
+  test "spool and control expected refusals preserve caller, shape and private diagnostics", %{
     root: root
   } do
     sentinel = "synthetic-startup-secret-591ea884"
     File.write!(Path.join(root, "monitor.json"), JSON.encode!(%{"secret" => sentinel}))
     table = :ets.new(:refusal_table, [:set, :public])
+    {_, source} = Paired.sources(%{"acquisition" => "acq", "device" => "device", "boot" => "boot", "seed" => 1})["audio"]
     before_links = links()
     before_ports = MapSet.new(Port.list())
 
     log =
       capture_log(fn ->
         assert {:error, :invalid_monitor_ledger} =
-                 Monitor.start_link({%{"spool" => root}, "boot", table})
+                 DeviceControl.start_link({%{"spool" => root, "source" => source}, "boot", table})
 
         assert {:error, :invalid_spool_options} = Spool.start_link(root: nil, secret: sentinel)
 
         assert {:error, :invalid_monitor_options} =
-                 Monitor.start_link({%{"secret" => sentinel}, "boot", table})
+                 DeviceControl.start_link({%{"secret" => sentinel}, "boot", table})
 
         require Logger
         Logger.warning("handheld_expected_refusal_test")
@@ -53,7 +54,7 @@ defmodule MedFabric.Handheld.StartupPrivacyTest do
   } do
     assert {:ok, spool} = Spool.start_link(root: root)
     assert :ok = GenServer.stop(spool)
-    record = Path.join([root, "audio", "0-0.rec"])
+    record = Path.join([root, "audio", "0-0.batch"])
     File.write!(record, "broken")
 
     # A valid namespace with a corrupt record fails after acquiring flock.

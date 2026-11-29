@@ -6,7 +6,7 @@ identity and root marker. Root-lock loss stops writable service activity; restar
 requires confirmed old-service/storage-worker/OS quiescence. No simultaneous
 writable clones, shared-filesystem failover or automatic root reacquisition.
 
-The schema bootstraps only empty or exactly current revision-2 state under an
+The schema bootstraps only empty or exactly current revision-3 state under an
 advisory lock. Partial/unsupported schema refuses without reset. SQL and browser
 assets resolve from the installed mf_exam application, not checkout paths.
 Validate required production runtime settings, TLS/CA, pool bounds, secrets and
@@ -34,7 +34,7 @@ the blocked SQL catalog, and returns canonical inventory bytes, digest and cut
 point. Preserve those exact bytes with the corresponding authoritative DB/WAL
 and spool inventory. `AcquisitionRecovery.reconcile(context, bytes, digest)`
 re-reads actual SDK recovery proofs under those gates and permits continuation
-only when deployment identity, migration, cut point, native catalog, attempt
+only when deployment identity, schema, cut point, native catalog, attempt
 history, journals and manifests agree. Unknown artifact directories, missing
 later facts or conflicting prefixes refuse recovery. The inventory is not an
 operator assertion that no later effects exist, and this operation does not
@@ -111,5 +111,5 @@ From the Fabric root, run `./ops/soak.sh`. At startup it prints one
 `tail -F` command for candidate preparation, capture and verification. During
 capture, `soak-samples.jsonl` records audio and ECG progress, lag, host pressure
 and database activity every five seconds. Each mode writes its verdict and
-sampled timing summaries to `native.json`. For the inputs, automatic lock
-commit and release gate selection, see `guides/releasing_exam.md`.
+sampled timing summaries to `native.json`. For the inputs, explicit lock review
+and release gate selection, see `guides/releasing_exam.md`.

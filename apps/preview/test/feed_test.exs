@@ -33,11 +33,13 @@ defmodule MedFabric.Preview.FeedTest do
       request
       |> Plug.Conn.put_req_header("authorization", "Bearer " <> @secret)
       |> Plug.Conn.put_req_header("x-generation", "1")
+      |> Plug.Conn.put_req_header("x-source-kind", "device")
+      |> Plug.Conn.put_req_header("x-profile", "paired_exam")
       |> Plug.Conn.put_req_header("x-source-epoch", "0")
       |> Plug.Conn.put_req_header("x-descriptor-ref", String.duplicate("a", 64))
 
     assert Endpoint.call(signed, config).status == 200
-    assert :ets.match_object(:mf_preview_feed, {{:frame, :_}, :_, :_, :_}) == []
+    assert :ets.match_object(:mf_preview_feed, {{:frame, :_, :_}, :_, :_, :_, :_}) == []
 
     assert Endpoint.call(Plug.Conn.put_req_header(signed, "x-generation", "01"), config).status ==
              403
@@ -123,21 +125,21 @@ defmodule MedFabric.Preview.FeedTest do
   end
 
   test "one request slot per viewer and finite global budget are released exactly once", %{
-    config: config
+    config: _config
   } do
     token = make_ref()
     key = {"budget", "viewer", "session"}
     assert Feed.enter(key, token)
     refute Feed.enter(key, make_ref())
-    before = :ets.lookup_element(:mf_preview_feed, :requests, 2)
+    before = :ets.lookup_element(:mf_preview_feed, :signal_requests, 2)
     assert :ok = Feed.leave(key, make_ref())
-    assert :ets.lookup_element(:mf_preview_feed, :requests, 2) == before
+    assert :ets.lookup_element(:mf_preview_feed, :signal_requests, 2) == before
     assert :ok = Feed.leave(key, token)
     assert :ok = Feed.leave(key, token)
-    assert :ets.lookup_element(:mf_preview_feed, :requests, 2) == before - 1
+    assert :ets.lookup_element(:mf_preview_feed, :signal_requests, 2) == before - 1
 
     slots =
-      for n <- 1..(config[:max_peers] * 2), do: {{"global", "viewer-#{n}", "session"}, make_ref()}
+      for n <- 1..4, do: {{"global", "viewer-#{n}", "session"}, make_ref()}
 
     try do
       for {id, ref} <- slots, do: assert(Feed.enter(id, ref))
@@ -172,10 +174,52 @@ defmodule MedFabric.Preview.FeedTest do
     }
 
     assert :ok = Feed.offer(source, frame)
-    assert {:ok, _, ^source, ^frame} = Feed.take(Capability.key(grant))
+    assert {:ok, _, ^source, _, ^frame} = Feed.take(Capability.key(grant), ticket)
     assert :ok = Feed.offer(Map.put(source, "generation", "2"), frame)
-    assert :empty = Feed.take(Capability.key(grant))
+    assert :empty = Feed.take(Capability.key(grant), ticket)
     Process.exit(peer, :kill)
+  end
+
+  test "one exact source wake survives replacement and stale tickets cannot remove it" do
+    authority = grant("coalesced", "session")
+    key = Capability.key(authority)
+    source = Capability.source(authority)
+    {:reserved, ticket} = Feed.reserve(authority, true)
+    :ok = Feed.attach(key, ticket, self())
+    :ok = Feed.update(key, ticket, self(), authority)
+    frame = %FrameV1{stream_number: 3, source_epoch: 0, config_epoch: 0, sequence: 0,
+      first_sample: 0, sample_count: 960, payload: :binary.copy(<<0>>, 1920)}
+    for q <- 0..9, do: Feed.offer(source, %{frame | sequence: q, first_sample: q * 960})
+    assert_receive {:preview_ready, ^ticket}
+    refute_receive {:preview_ready, ^ticket}, 10
+    Feed.release(key, make_ref())
+    assert {:ok, _, ^source, _, %{sequence: 9}} = Feed.take(key, ticket)
+    :ok = Feed.offer(source, %{frame | sequence: 10, first_sample: 9600})
+    assert_receive {:preview_ready, ^ticket}
+    assert {:ok, _, ^source, _, %{sequence: 10}} = Feed.take(key, ticket)
+    Feed.release(key, ticket)
+    eventually(fn -> Feed.reserve(authority, false) == :absent end)
+    assert :ets.lookup(:mf_preview_sources, source) == []
+  end
+
+  test "timed out negotiation retains its request and peer reservation until cleanup is acknowledged" do
+    authority = grant("cleanup", "session")
+    key = Capability.key(authority)
+    {:reserved, ticket} = Feed.reserve(authority, true)
+    :ok = Feed.attach(key, ticket, self())
+    :ok = Feed.update(key, ticket, self(), authority)
+    token = make_ref()
+    assert Feed.enter(key, token)
+    :ok = Feed.bind_request(key, token, self())
+    :ok = Feed.media_active(key, ticket)
+    :ok = Feed.retire_request(key, token, self())
+    assert {:error, :retiring} = Feed.reserve(authority, true)
+    refute Feed.enter(key, make_ref())
+    :ok = Feed.media_quiescent(key, ticket)
+    Feed.release(key, ticket)
+    eventually(fn -> Feed.reserve(authority, false) == :absent end)
+    assert Feed.enter(key, token)
+    Feed.leave(key, token)
   end
 
   defp grant(viewer, session) do

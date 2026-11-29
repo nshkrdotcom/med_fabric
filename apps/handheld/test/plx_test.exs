@@ -1,6 +1,6 @@
 defmodule MedFabric.Handheld.PLXAdapterTest do
   use ExUnit.Case, async: true
-  alias MedEx.Wire.Control
+  alias MedFabric.Handheld.Wire, as: Control
   alias MedFabric.Handheld.PLXAdapter, as: PLX
   alias MedFabric.Handheld.PLXPeripheral
 
@@ -104,7 +104,8 @@ defmodule MedFabric.Handheld.PLXAdapterTest do
                "event" => wire
              })
 
-    assert {:ok, %{"event" => ^wire}} = Control.decode(bytes, ["measurement"])
+    assert {:ok, %{"event" => ^wire}} = MedEx.CanonicalJSON.decode(bytes)
+    assert {:error, _} = Control.decode(bytes)
     unknown = PLXPeripheral.event(raw, "unknown-time", 2, nil, config)
     assert {:ok, %{device_time: :unknown}} = MedEx.Serialization.measurement(unknown)
   end

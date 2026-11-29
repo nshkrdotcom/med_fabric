@@ -17,27 +17,35 @@ defmodule MedFabric.Preview.Peer do
   def action(grant, operation, body, config) do
     key = Capability.key(grant)
     token = make_ref()
+    deadline = min(grant.deadline, now() + if(operation == "offer", do: 8_000, else: 2_000))
 
     if Feed.enter(key, token) do
-      try do
-        with {:ok, pid} <- find_peer(grant, operation, config) do
-          try do
-            GenServer.call(pid, {operation, grant, body}, 8_000)
-          catch
-            :exit, _ ->
-              # A timed-out negotiation is retired, never reused by a later request.
-              Process.exit(pid, :kill)
-              {:error, :media_outcome_unknown}
+      case find_peer(grant, operation, config) do
+        {:ok, pid} ->
+          case Feed.bind_request(key, token, pid) do
+            :ok -> call_peer(pid, key, token, operation, grant, body, deadline)
+            error -> Feed.leave(key, token); error
           end
-        end
-      after
-        Feed.leave(key, token)
+        error -> Feed.leave(key, token); error
       end
     else
       {:error, :busy}
     end
   catch
     :exit, _ -> {:error, :unavailable}
+  end
+
+  defp call_peer(pid, key, token, operation, grant, body, deadline) do
+    try do
+      GenServer.call(pid, {:action, token, operation, grant, body, deadline}, max(1, deadline - now()))
+    catch
+      :exit, _ ->
+        # The actual owner retains the slot while its bounded native call settles.
+        # Do not kill it or let a replacement allocate before cleanup is known.
+        Feed.retire_request(key, token, pid)
+        send(pid, {:retire_request, token})
+        {:error, :media_outcome_unknown}
+    end
   end
 
   defp find_peer(grant, operation, config) do
@@ -86,8 +94,9 @@ defmodule MedFabric.Preview.Peer do
     Process.flag(:trap_exit, true)
     key = Capability.key(opts.grant)
 
-    with true <- current?(opts.grant), :ok <- Feed.update(key, self(), opts.grant) do
-      timer = Process.send_after(self(), :feed, 20)
+    with true <- current?(opts.grant), :ok <- Feed.update(key, opts.ticket, self(), opts.grant) do
+      token = make_ref()
+      timer = Process.send_after(self(), {:deadline, token}, max(0, opts.grant.deadline - System.monotonic_time(:millisecond)))
 
       {:ok,
        %{
@@ -103,6 +112,9 @@ defmodule MedFabric.Preview.Peer do
          status: "disconnected",
          timeline: Timeline.new(),
          timer: timer,
+         timer_token: token,
+         last_operation: 0,
+         media_unknown: false,
          last_activity: System.monotonic_time(:millisecond),
          drops: 0
        }}
@@ -113,15 +125,30 @@ defmodule MedFabric.Preview.Peer do
     end
   end
 
-  def handle_call({"offer", grant, %{"sdp" => sdp}}, _, state) do
+  def handle_call({:action, token, operation, grant, body, deadline}, _from, state) do
+    result = if now() < deadline,
+      do: action_call({operation, grant, body}, deadline, state),
+      else: {:stop, :normal, {:error, :expired}, state}
+    case result do
+      {:reply, reply, next} ->
+        Feed.leave(state.key, token)
+        {:reply, reply, next}
+      stopped -> stopped
+    end
+  end
+  def handle_call(_, _, state), do: {:reply, {:error, :denied}, state}
+
+  defp action_call({"offer", grant, %{"sdp" => sdp}}, deadline, state) do
     with true <- current?(state.grant) and current?(grant),
          :ok <- replacement_allowed(state.grant, grant) do
-      stopped = retire_media(state)
+      with {:ok, stopped} <- retire_media(state),
+           true <- now() < deadline,
+           :ok <- Feed.media_active(state.key, state.ticket) do
       # Replaying an already checked token must retain its original monotonic deadline.
       grant = if state.grant.claims == grant.claims, do: state.grant, else: grant
-      Feed.clear(state.key)
+      Feed.clear(state.key, state.ticket)
 
-      case open_media(grant, sdp, stopped.config) do
+      case open_media(grant, sdp, stopped.config, deadline, state.ticket) do
         {:ok, encoder, peer, answer} ->
           next = %{
             stopped
@@ -132,30 +159,34 @@ defmodule MedFabric.Preview.Peer do
               peer_ref: RTC.peer_ref(peer),
               status: "connecting",
               timeline: Timeline.new(),
+              last_operation: 0,
               last_activity: System.monotonic_time(:millisecond)
           }
 
           accept_media(state.key, grant, answer, next)
 
-        {:error, _} ->
-          {:stop, :normal, {:error, :negotiation_failed}, stopped}
+        {:error, reason, cleanup} ->
+          {:stop, :normal, {:error, reason}, %{stopped | media_unknown: cleanup == :unknown}}
+      end
+      else
+        _ -> {:stop, :normal, {:error, :media_outcome_unknown}, state}
       end
     else
       _ -> {:reply, {:error, :denied}, state}
     end
   end
 
-  def handle_call({"renew", grant, _}, _, state) do
+  defp action_call({"renew", grant, _}, _, state) do
     with true <- current?(state.grant) and current?(grant),
          {:ok, fresh} <- Capability.renew(state.grant, grant),
-         :ok <- Feed.update(state.key, self(), fresh) do
-      {:reply, {:ok, %{"state" => state.status}}, %{state | grant: fresh}}
+         :ok <- Feed.update(state.key, state.ticket, self(), fresh) do
+      {:reply, {:ok, %{"state" => state.status}}, arm_deadline(%{state | grant: fresh})}
     else
       _ -> {:reply, {:error, :denied}, state}
     end
   end
 
-  def handle_call({operation, grant, _}, _, state) when operation in ["status", "close"] do
+  defp action_call({operation, grant, _}, _, state) when operation in ["status", "close"] do
     if current?(state.grant) and current?(grant) and
          Capability.key(state.grant) == Capability.key(grant) and
          Capability.source(state.grant) == Capability.source(grant) do
@@ -167,27 +198,21 @@ defmodule MedFabric.Preview.Peer do
     end
   end
 
-  def handle_call(_, _, state), do: {:reply, {:error, :denied}, state}
+  defp action_call(_, _, state), do: {:reply, {:error, :denied}, state}
 
-  def handle_info(:feed, state) do
-    now = System.monotonic_time(:millisecond)
+  def handle_info({:retire_request, _}, state), do: {:stop, :normal, state}
 
-    cond do
-      not current?(state.grant) ->
-        {:stop, :normal, state}
-
-      now - state.last_activity > 65_000 ->
-        {:stop, :normal, state}
-
-      true ->
-        next = feed(state, now)
-
-        case next do
-          {:stop, state} -> {:stop, :normal, state}
-          state -> {:noreply, %{state | timer: Process.send_after(self(), :feed, 15)}}
-        end
-    end
+  def handle_info({:preview_ready, ticket}, %{ticket: ticket, pending: nil} = state) do
+    advance_feed(state)
   end
+  # While encoding, leave one replacement in the slot; completion consumes it.
+  def handle_info({:preview_ready, _}, state), do: {:noreply, state}
+  def handle_info({:deadline, token}, %{timer_token: token} = state) do
+    now = System.monotonic_time(:millisecond)
+    if not current?(state.grant) or now - state.last_activity >= 65_000,
+      do: {:stop, :normal, state}, else: {:noreply, arm_deadline(state)}
+  end
+  def handle_info({:deadline, _}, state), do: {:noreply, state}
 
   def handle_info({:med_ex_rtc, ref, status}, %{peer_ref: ref} = state)
       when status in [:closed, :failed, :disconnected], do: {:stop, :normal, state}
@@ -217,8 +242,8 @@ defmodule MedFabric.Preview.Peer do
       not current?(state.grant) ->
         {:stop, :normal, state}
 
-      now - pending.at > 200 or state.status != "connected" ->
-        {:noreply, %{state | pending: nil, drops: state.drops + 1}}
+      now - pending.at > 200 or state.status != "connected" or pending.claims != state.grant.claims ->
+        advance_feed(%{state | pending: nil, drops: state.drops + 1})
 
       true ->
         case RTC.send_opus(
@@ -226,16 +251,11 @@ defmodule MedFabric.Preview.Peer do
                packet,
                pending.plan.sequence,
                pending.plan.tick,
-               state.grant.deadline
+               min(state.grant.deadline, pending.at + 200)
              ) do
           :ok ->
-            {:noreply,
-             %{
-               state
-               | pending: nil,
-                 timeline: Timeline.submitted(pending.plan),
-                 last_activity: now
-             }}
+            advance_feed(arm_deadline(%{state | pending: nil,
+              timeline: Timeline.submitted(pending.plan), last_activity: now}))
 
           _ ->
             {:stop, :normal, state}
@@ -243,19 +263,40 @@ defmodule MedFabric.Preview.Peer do
     end
   end
 
+  def handle_info({:med_ex_encoded, _, _, _}, state), do: {:stop, :normal, state}
+  def handle_info({:med_ex_encode_failed, _, _}, state), do: {:stop, :normal, state}
   def handle_info(_, state), do: {:noreply, state}
 
   defp accept_media(key, grant, answer, next) do
-    if current?(grant) and Feed.update(key, self(), grant) == :ok do
-      {:reply, {:ok, %{"sdp" => answer, "state" => "connecting"}}, next}
+    if current?(grant) and Feed.update(key, next.ticket, self(), grant) == :ok do
+      {:reply, {:ok, %{"sdp" => answer, "state" => "connecting"}}, arm_deadline(next)}
     else
       {:stop, :normal, {:error, :expired_authority}, next}
     end
   end
 
+  defp arm_deadline(state) do
+    Process.cancel_timer(state.timer)
+    token = make_ref()
+    deadline = min(state.grant.deadline, state.last_activity + 65_000)
+    timer = Process.send_after(self(), {:deadline, token}, max(0, deadline - System.monotonic_time(:millisecond)))
+    %{state | timer: timer, timer_token: token}
+  end
+  defp advance_feed(state) do
+    if current?(state.grant) do
+      case feed(state, System.monotonic_time(:millisecond)) do
+        {:stop, next} -> {:stop, :normal, next}
+        next -> {:noreply, next}
+      end
+    else
+      {:stop, :normal, state}
+    end
+  end
+
   defp feed(state, now) do
-    case Feed.take(state.key) do
-      {:ok, at, source, frame} -> admit_frame(state, now, at, source, frame)
+    case Feed.take(state.key, state.ticket) do
+      {:ok, at, source, claims, frame} ->
+        if claims == state.grant.claims, do: admit_frame(state, now, at, source, frame), else: %{state | drops: state.drops + 1}
       :empty -> state
     end
   end
@@ -289,11 +330,11 @@ defmodule MedFabric.Preview.Peer do
   end
 
   defp offer_frame(state, frame, at, plan) do
-    id = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
+    id = state.last_operation + 1
 
     case Opus.offer(state.encoder, id, frame.first_sample, frame.payload) do
       :ok ->
-        %{state | pending: %{id: id, sample: frame.first_sample, plan: plan, at: at}}
+        %{state | last_operation: id, pending: %{id: id, sample: frame.first_sample, plan: plan, at: at, claims: state.grant.claims}}
 
       {:error, :busy} ->
         %{state | drops: state.drops + 1}
@@ -330,23 +371,23 @@ defmodule MedFabric.Preview.Peer do
     end
   end
 
-  defp open_media(grant, sdp, config) do
-    if current?(grant) do
+  defp open_media(grant, sdp, config, deadline, ticket) do
+    if current?(grant) and now() < deadline do
       case Opus.start_link(owner: self()) do
         {:ok, encoder} ->
-          open_rtc(grant, sdp, config, encoder)
+          open_rtc(grant, sdp, config, encoder, deadline, ticket)
 
         _ ->
-          {:error, :encoder_unavailable}
+          {:error, :encoder_unavailable, :unknown}
       end
     else
-      {:error, :expired}
+      {:error, :expired, :quiescent}
     end
   end
 
-  defp open_rtc(grant, sdp, config, encoder) do
+  defp open_rtc(grant, sdp, config, encoder, deadline, ticket) do
     result =
-      if current?(grant),
+      if current?(grant) and now() < deadline,
         do:
           RTC.answer(sdp,
             owner: self(),
@@ -357,11 +398,22 @@ defmodule MedFabric.Preview.Peer do
 
     case result do
       {:ok, peer, answer} ->
-        {:ok, encoder, peer, answer}
+        if current?(grant) and now() < deadline do
+          {:ok, encoder, peer, answer}
+        else
+          rtc = RTC.close(peer)
+          opus = stop_encoder(encoder)
+          cleanup = if rtc == :ok and opus == :ok, do: :quiescent, else: :unknown
+          if cleanup == :quiescent, do: Feed.media_quiescent(Capability.key(grant), ticket)
+          {:error, :negotiation_failed, cleanup}
+        end
 
-      _ ->
-        Opus.stop(encoder)
-        {:error, :negotiation_failed}
+      {:error, reason} ->
+        opus = stop_encoder(encoder)
+        known_refusal = reason in [:expired, :invalid_offer, :invalid_owner_or_options, :invalid_offer_or_options]
+        cleanup = if opus == :ok and known_refusal, do: :quiescent, else: :unknown
+        if cleanup == :quiescent, do: Feed.media_quiescent(Capability.key(grant), ticket)
+        {:error, :negotiation_failed, cleanup}
     end
   end
 
@@ -373,27 +425,55 @@ defmodule MedFabric.Preview.Peer do
         System.system_time(:millisecond)
       )
 
+  defp retire_media(%{media_unknown: true}), do: {:error, :media_outcome_unknown}
   defp retire_media(state) do
-    if state.peer, do: RTC.close(state.peer)
-    if state.encoder, do: Opus.stop(state.encoder)
-    if state.encoder_ref, do: Process.demonitor(state.encoder_ref, [:flush])
-
-    %{
-      state
-      | peer: nil,
-        peer_ref: nil,
-        encoder: nil,
-        encoder_ref: nil,
-        pending: nil,
-        status: "disconnected"
-    }
+    rtc = if state.peer, do: RTC.close(state.peer), else: :ok
+    opus = if state.encoder, do: stop_encoder(state.encoder), else: :ok
+    if rtc == :ok and opus == :ok do
+      if state.encoder_ref, do: Process.demonitor(state.encoder_ref, [:flush])
+      # Old provider death precedes draining its untagged completion messages.
+      # No new encoder exists yet, so IDs from another incarnation cannot match.
+      flush_encoder_messages()
+      Feed.media_quiescent(state.key, state.ticket)
+      {:ok, %{state | peer: nil, peer_ref: nil, encoder: nil, encoder_ref: nil,
+        pending: nil, status: "disconnected", media_unknown: false}}
+    else
+      {:error, :media_outcome_unknown}
+    end
   end
+
+  defp stop_encoder(encoder) do
+    ref = Process.monitor(encoder)
+    result = Opus.stop(encoder)
+    stopped = if result == :ok do
+      receive do
+        {:DOWN, ^ref, :process, ^encoder, _} -> :ok
+      after
+        1_000 -> {:error, :encoder_cleanup_unknown}
+      end
+    else
+      result
+    end
+    Process.demonitor(ref, [:flush])
+    stopped
+  end
+  defp flush_encoder_messages do
+    receive do
+      {:med_ex_encoded, _, _, _} -> flush_encoder_messages()
+      {:med_ex_encode_failed, _, _} -> flush_encoder_messages()
+    after
+      0 -> :ok
+    end
+  end
+  defp now, do: System.monotonic_time(:millisecond)
 
   def terminate(_, state) do
     Process.cancel_timer(state.timer)
-    retire_media(state)
-    Feed.clear(state.key)
-    Feed.release(state.key, state.ticket)
+    case retire_media(state) do
+      {:ok, _} -> Feed.release(state.key, state.ticket)
+      _ -> :ok
+    end
+    Feed.clear(state.key, state.ticket)
     :ok
   end
 end

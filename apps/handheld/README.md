@@ -9,73 +9,82 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/handheld/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-`mf_handheld` 0.3.0 is a direct Mix package for a reference device producer,
-its durable local spool, authenticated TLS upload, and disposable local monitor.
-It depends on `med_ex ~> 0.4.0` and Gun. Run the reference paired acoustic/ECG
-profile or the PLXS spot-check profile with an explicitly configured Exam host.
-The reference sources demonstrate software behavior; they provide no physical
-device calibration or clinical qualification.
+`mf_handheld` 0.4.0 is a direct Mix package for a reference device producer,
+immutable local evidence queues, and authenticated TLS upload. It depends on
+`med_ex ~> 0.5.0` and Gun. The paired acoustic/ECG and PLXS spot-check fixtures
+exercise software contracts; they do not establish physical calibration or
+clinical qualification.
 
 ## Ownership
 
-`MedFabric.Handheld.Session` coordinates admission, reconnect and final drain.
-`MedFabric.Handheld.Paired` produces source records and uploads retained bytes.
-`MedFabric.Handheld.Spool` owns local durability and its single OS `flock`.
-`MedEx.Receipt`, `MedEx.StreamCursor` and `MedEx.Wire.Credit` own technical
-receipt, progression and credit rules. `MedFabric.Handheld.Monitor` owns a separate,
-bounded derived gain ledger and the latest disposable batch. Preview, codecs,
-RTC, clinical decisions and database access do not belong in this package.
+`Session` coordinates source admission, control and bounded reconnect. One
+session root owns the exclusive OS `flock`; one temporary `Spool` process owns
+each active audio, ECG or event queue. Independent producers and uploaders do
+not wait on another stream's queue owner. A failed queue is retired.
+
+`DeviceControl` is mandatory for the paired profile. It owns one command slot
+and the durable 4,096-entry exact result/readback ledger. `Monitor` is a separate,
+optional latest-batch rendition worker, allocated only when preview is enabled.
+Neither viewer availability nor native media can gate raw capture or command
+persistence. This package installs no Opus, RTC, database or clinical authority.
 
 ## Run
 
-Add the package to a consumer:
-
 ```elixir
-{:mf_handheld, "~> 0.3.0"}
+{:mf_handheld, "~> 0.4.0"}
 ```
-
-Start the consumer applications and invoke the packaged CLI:
 
 ```sh
 mix run -e 'MedFabric.Handheld.CLI.main(System.argv())' -- \
   --config /etc/med_fabric/handheld.json --scenario paired_exam
 ```
 
-The second scenario is `plx_spot_check`. The JSON configuration identifies an
-approved `wss://` server, absolute credential/CA paths, device, encounter,
-acquisition and an absolute new spool root. See [Getting started](guides/getting_started.md).
-TLS certificate and hostname verification remain enabled. A local source starts
-only after authenticated revision-2 admission. The credential is never written
-to reports or evidence.
+The other scenario is `plx_spot_check`. Configure an approved `wss://` endpoint,
+protected credential/CA files, enrolled source identity, and an absolute fresh
+spool root. TLS certificate and hostname verification remain enabled. Actual
+hello, descriptor, open, frame, gap and event sizes are checked before source
+production. The host must accept API revision 3 and
+`medfabric.acquisition.v3`; no old dialect or namespace is converted.
 
-## Durable boundaries
+## Durable source boundary
 
-A source batch contains at most five records. Each record is checksum verified,
-file synced and immutably installed before the source cursor advances. Audio is
-offered to the optional monitor only after the raw spool operation succeeds.
-A network connection permits up to 15 outstanding source records and 262,144
-encoded bytes; gaps consume both slot and byte credit. Volatile `accepted`
-messages release neither spool records nor credit.
+Reference audio commits five 20 ms frames in one immutable `MBQ1` file. ECG
+commits one 100 ms frame per file. A gap occupies its own batch. The complete
+batch is validated, written, synchronized and exclusively installed before the
+local cursor advances. A producer offers only metadata to `DeviceControl`
+immediately afterward, then optionally offers a disposable monitor batch.
 
-An authenticated `durable` reply carries the complete connection binding and a
-nested canonical receipt. The SDK checks identity/progression; the spool proves
-actual retained coverage, persists the receipt, then deletes exactly the covered
-records. A replaced or locally invalidated connection cannot update recovery
-state. A historical committed ACK can prove earlier durability while its local
-binding remains active; it never renews current authority.
+The selected budgets are 32 operations and 262,144 encoded bytes per waveform
+connection. The uploader holds one verified disk batch and a bounded ordered
+operation ledger. One coalesced spool wake drives progress. Immediately after a
+frame exhausts either credit dimension, or when the next known record cannot
+fit, it sends one independent explicit drain and waits for that exact response.
+The host owns nominal group checkpoint timing; the source does not poll it.
 
-Stop drains the final short source batch, checkpoints before waiting for durable
-coverage, then verifies the authenticated terminal receipt/index identity and
-requests acquisition finalization. A process restart interrupts at the recovered
-local tail; it does not regenerate an unobserved interval. See [Spool and recovery](guides/spool_and_recovery.md).
+Only a binding-matched nine-field `Receipt` proves remote durability. The spool
+verifies retained coverage and the complete relevant batches, synchronizes the
+new `ack.json` witness, and then reclaims wholly covered batches. A partial ACK
+never rewrites or deletes an uncovered batch suffix. Fresh admission refusal
+retires the entire binding and retains every uncovered byte for reconciliation.
 
-## Package verification
+Source stop drains the actual local tail, obtains `stream_closed`, then requests
+`finish_acquisition`. `settlement_pending` and `finalizing` are polled at least
+one second apart with the same operation identity. Frozen status polling does
+not renew capture. Only `sealed` with a manifest digest and disposition is
+completion; verification/integrity blocks remain explicit failures.
 
-Run `mix format --check-formatted`, `mix compile --warnings-as-errors`, `mix test`
-and `mix docs --warnings-as-errors` with the pinned toolchain. The test corpus
-uses the exact shared MedEx receipt vector file; detached qualification supplies
-`MEDEX_RECEIPT_VECTORS` with its SHA-256 verified by the test. Real TLS/Exam,
-PostgreSQL, filesystem-full and 1,740-second source-oracle lanes are separate
-required system gates; unit tests do not establish those results.
+## Guides and verification
+
+- [Getting started](guides/getting_started.md): source configuration and admission.
+- [Spool and recovery](guides/spool_and_recovery.md): binary batch format, P/L/D,
+  receipt persistence, command boundaries and event semantics.
+- [Deployment](guides/deployment.md): process/filesystem ownership and release gates.
+
+Run format, compile with warnings as errors, ExUnit and ExDoc with the pinned
+Elixir/OTP toolchain. Detached tests take `MEDEX_RECEIPT_VECTORS` and
+`FABRIC_WIRE_VECTORS`; each test checks its pinned SHA-256. TLS/Exam/PostgreSQL,
+actual ENOSPC/crash recovery, native media and 1,740-second ext4 qualification
+are separate gates. Missing prerequisites are **NOT RUN**, never inferred from
+unit results.
 
 **License:** [MIT](LICENSE).

@@ -1,7 +1,7 @@
 defmodule MedFabric.Handheld.Spool.Plan do
   @moduledoc false
   alias MedEx.{IntegritySpan, SampleFrame, Serialization, StreamCursor, StreamSpec}
-  alias MedEx.Wire.{Control, FrameV1}
+  alias MedEx.Wire.FrameV1
 
   def record(<<"MEX1", _::binary>> = raw, %StreamSpec{} = spec) do
     number = if spec.stream_id == "audio", do: 1, else: 2
@@ -23,6 +23,8 @@ defmodule MedFabric.Handheld.Spool.Plan do
            %{
              key: {frame.sequence, frame.first_sample},
              event: {:frame, value},
+             kind: :frame, config_epoch: frame.config_epoch,
+             ending: {frame.sequence + 1, frame.first_sample + frame.sample_count},
              id: "frame-#{frame.sequence}-#{frame.first_sample}",
              fingerprint: Serialization.sha256(raw),
              bytes: byte_size(raw)
@@ -36,6 +38,7 @@ defmodule MedFabric.Handheld.Spool.Plan do
 
   def record(raw, %StreamSpec{} = spec) when is_binary(raw) and byte_size(raw) <= 16_384 do
     with {:ok, gap} when is_map(gap) <- MedEx.CanonicalJSON.decode(raw),
+         true <- MedEx.CanonicalJSON.encode(gap) == raw,
          true <-
            Enum.sort(Map.keys(gap)) ==
              Enum.sort(~w(id irreversible cause first end first_sequence next_sequence)),
@@ -43,10 +46,10 @@ defmodule MedFabric.Handheld.Spool.Plan do
            gap["irreversible"] == true and MedEx.ContractRules.id?(gap["id"]) and
              byte_size(gap["id"]) <= 92 and
              MedEx.ContractRules.id?(gap["cause"]),
-         {:ok, first} <- Control.uint64(gap["first"]),
-         {:ok, ending} <- Control.uint64(gap["end"]),
-         {:ok, q} <- Control.uint64(gap["first_sequence"]),
-         {:ok, next} <- Control.uint64(gap["next_sequence"]) do
+         {:ok, first} <- Serialization.parse_uint64(gap["first"]),
+         {:ok, ending} <- Serialization.parse_uint64(gap["end"]),
+         {:ok, q} <- Serialization.parse_uint64(gap["first_sequence"]),
+         {:ok, next} <- Serialization.parse_uint64(gap["next_sequence"]) do
       span = %IntegritySpan{
         stream_id: spec.stream_id,
         source_epoch: spec.source_epoch,
@@ -70,6 +73,7 @@ defmodule MedFabric.Handheld.Spool.Plan do
          %{
            key: {q, first},
            event: {:gap, value},
+           kind: :gap, ending: {next, ending},
            id: "gap-" <> gap["id"],
            fingerprint: Serialization.sha256(MedEx.CanonicalJSON.encode(gap)),
            bytes: byte_size(raw),
@@ -84,6 +88,16 @@ defmodule MedFabric.Handheld.Spool.Plan do
   end
 
   def record(_, _), do: {:error, :invalid_source_record}
+
+  def compact(metadata), do: Map.drop(metadata, [:event, :gap])
+
+  def advance(%StreamCursor{} = cursor, %{key: key, ending: {q, sample}} = metadata)
+      when not is_map_key(metadata, :event) do
+    if key == {cursor.next_sequence, cursor.next_sample} and q >= cursor.next_sequence and
+         sample >= cursor.next_sample and {q, sample} != key,
+      do: {:ok, %{cursor | next_sequence: q, next_sample: sample}},
+      else: {:error, :source_discontinuity}
+  end
 
   def advance(%StreamCursor{} = cursor, metadata) do
     case StreamCursor.plan(cursor, metadata.event) do

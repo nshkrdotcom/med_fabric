@@ -1,6 +1,6 @@
 # Getting Started
 
-Exam 0.3.0 uses control/schema revision 2 and base MedEx 0.4.0. Choose the
+Exam 0.4.0 uses Fabric acquisition v3, SQL/artifact revision 3 and base MedEx 0.5.0. Choose the
 qualified Elixir `~> 1.20`/OTP toolchain, PostgreSQL and a local filesystem with
 working exclusive OS locking and durable sync. Create a new dedicated database,
 artifact directory and immutable deployment UUID. Preserve that UUID across
@@ -50,6 +50,12 @@ supporting a FHIR header is not proof of atomic safe repetition.
 | `device_tls_certfile`, `device_tls_keyfile`, `device_tls_port`, `device_bind_ip` | Dedicated authenticated device WSS listener |
 | `preview_url`, `preview_credential_file` | Same-host isolated Preview feed and shared private signing credential, at least 32 bytes |
 | `turn_urls`, `turn_secret_file`, `relay_only` | Direct browser talkback ICE configuration |
+| `verification_workers` | Finalization workers: default 2, allowed 1–8; at most 1 during capture |
+| `capture_memory_bytes` | Root memory admission: default 2 GiB, allowed 512 MiB–64 GiB |
+| `capture_disk_bytes` | Allocated blocks plus reservations: default 16 GiB, allowed 512 MiB–1 TiB |
+| `capture_disk_entries` | Retained entries plus reservations: default 4,000,000, allowed 120,000–4,000,000 |
+| `preview_feed_workers` | Optional feed owners: default 4, allowed 1–8 |
+| `preview_signal_workers` | Independent optional signaling owners: default 2, allowed 1–4 |
 
 The ordinary HTTP listener binds loopback. The exact encounter URL includes
 `/encounters/<id>`; `/` is not a landing route. Local keys establish a signed
@@ -108,7 +114,7 @@ automatically: the host must install and exercise the equivalent configuration.
 Startup acquires the actual root lock, validates package-relative SQL and all
 three browser assets, applies the single fresh SQL baseline transactionally,
 checks its checksum/schema fingerprint and deployment identity, reconciles
-settled acquisition state, then starts the listener. A locked, incompatible,
+actual journal prefixes, unpublished reservations and persisted finalization state, then starts the listener. A locked, incompatible,
 incomplete or restore-blocked deployment must remain unavailable. Never fix a
 startup refusal by deleting evidence or silently resetting the database.
 
@@ -120,3 +126,18 @@ unit tests, `credo --strict`, Dialyzer and `docs --warnings-as-errors`. Also run
 HAPI suites, `ops/verify_browser.sh` and the native acceptance driver. The release
 guide describes detached package testing and the independent clinical-core
 consumer. Source startup alone is not installed-resource qualification.
+
+
+Resource admission is fail-closed. Unknown filesystem or SQL cleanup retains
+its reservation; a later source request cannot reclaim it merely because a
+socket or coordinator exited. Root trust loss stops the writable VM. Retained
+artifacts count toward quota, and recovery never deletes them automatically.
+For deliberate operator retry, verify cleanup and the unchanged frozen digest
+before calling the current Store retry operation. A retry cannot rewrite source
+facts or manufacture missing authority.
+
+The production application contains no environment-controlled fault barriers.
+The strict fault lane constructs a separately identified in-memory qualification
+build from exact installed source and records its digest; published sources
+remain free of those selectors. Full service qualification is a distinct,
+explicit operation and is not implied by ordinary startup.

@@ -43,18 +43,18 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
 
   test "unexpected existing tables are refused without changing retained rows", %{tmp_dir: root} do
     c = F.context(root)
-    Postgrex.query!(c.db, "CREATE TABLE retained_data (value text NOT NULL)", [])
-    Postgrex.query!(c.db, "INSERT INTO retained_data VALUES ('retain')", [])
+    Postgrex.query!(MedFabric.Store.Postgres.pool(c.db), "CREATE TABLE retained_data (value text NOT NULL)", [])
+    Postgrex.query!(MedFabric.Store.Postgres.pool(c.db), "INSERT INTO retained_data VALUES ('retain')", [])
     before = Postgres.identity(c.db)
 
     tables =
       "SELECT tablename FROM pg_tables WHERE schemaname=current_schema() ORDER BY tablename"
 
-    expected = Postgrex.query!(c.db, tables, []).rows
+    expected = Postgrex.query!(MedFabric.Store.Postgres.pool(c.db), tables, []).rows
 
     assert {:error, :incompatible_schema} = Postgres.migrate(c.db, @uuid)
-    assert Postgrex.query!(c.db, tables, []).rows == expected
-    assert Postgrex.query!(c.db, "SELECT value FROM retained_data", []).rows == [["retain"]]
+    assert Postgrex.query!(MedFabric.Store.Postgres.pool(c.db), tables, []).rows == expected
+    assert Postgrex.query!(MedFabric.Store.Postgres.pool(c.db), "SELECT value FROM retained_data", []).rows == [["retain"]]
     assert Postgres.identity(c.db) == before
   end
 
@@ -169,13 +169,13 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     {:ok, _} = AcquisitionIngress.call(writer, {:frame, F.frame()})
     {:ok, _} = AcquisitionIngress.call(writer, :checkpoint)
     {:ok, _} = AcquisitionIngress.call(writer, {:finish, "1", "2", nil})
-    {:ok, _} = AcquisitionManifest.finish(c, bind, %{})
+    _digest = F.finalize(c,bind)
     [[cut]] = AcquisitionSessions.rows(c.db, "SELECT pg_current_wal_lsn()::text", [])
     {:ok, :ok} = Recovery.block(c.db, cut)
     assert {:ok, inventory} = AcquisitionRecovery.inventory(c)
     assert {:ok, _} = AcquisitionRecovery.reconcile(c, inventory.bytes, inventory.digest)
     {:ok, :ok} = Recovery.block(c.db, cut)
-    File.mkdir_p!(Path.join([root, "acquisitions-v2", String.duplicate("a", 64)]))
+    File.mkdir_p!(Path.join([root, "acquisitions-v3", String.duplicate("a", 64)]))
 
     assert {:error, :unaccounted_acquisition_artifacts} =
              AcquisitionRecovery.reconcile(c, inventory.bytes, inventory.digest)

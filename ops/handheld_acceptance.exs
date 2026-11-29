@@ -21,7 +21,7 @@ defmodule MedFabric.HandheldAcceptance do
     wire_frame_bytes: 65_584,
     metadata_records: 100_000
   }
-  @faults ~w(accepted_before_durable.audio durable_before_ack.audio journal_sync.audio after_object_install.audio manifest_install.all db_completion.all)
+  @faults ~w(staged_before_checkpoint.audio durable_before_projection.audio journal_sync.audio after_object_install.audio manifest_install.all db_completion.all)
 
   def main(args) do
     {opts, suite, preview, seconds, required} = options!(args)
@@ -186,7 +186,11 @@ defmodule MedFabric.HandheldAcceptance do
         lab
       end)
 
-    record(%{passed: true})
+    builds =
+      Path.wildcard(Path.join(directory, "qualification/build-*.json"))
+      |> Enum.map(&(File.read!(&1) |> JSON.decode!()))
+
+    record(%{passed: true, fault_builds: builds})
   rescue
     error -> report_failure(directory, error, __STACKTRACE__)
   after
@@ -312,6 +316,7 @@ defmodule MedFabric.HandheldAcceptance do
       client: client,
       env: env,
       server: nil,
+      fault_build?: false,
       preview: nil,
       preview?: preview == "isolated",
       installed_consumers: if(installed_consumers, do: Path.expand(installed_consumers))
@@ -348,7 +353,7 @@ defmodule MedFabric.HandheldAcceptance do
     lab = if "spot-check" in required, do: hapi!(lab), else: lab
     lab = if lab.preview?, do: start_preview!(lab), else: lab
 
-    lab = put_in(lab.cfg["checkpoint_timings"], at(lab, "barriers/checkpoint-timings.jsonl"))
+    lab = put_in(lab.cfg["checkpoint_timings"], at(lab, "qualification/checkpoint-timings.jsonl"))
 
     save(at(lab, "server.json"), lab.cfg)
     lab = start_server!(lab)
@@ -731,7 +736,7 @@ defmodule MedFabric.HandheldAcceptance do
       case role do
         "exam" ->
           {~w(server.json encounters.json cert.pem key.pem device.credential secondary.credential preview.credential),
-           ~w(artifact barriers)}
+           ~w(artifact qualification)}
 
         "preview" ->
           {["preview.credential", "preview.json"], []}
@@ -860,6 +865,16 @@ defmodule MedFabric.HandheldAcceptance do
     end
   end
 
+  defp fault_build(lab, enabled) when lab.fault_build? == enabled, do: lab
+
+  defp fault_build(lab, enabled) do
+    ProcessLab.kill!(lab.server)
+    cfg = Map.put(lab.cfg, "qualification_fault_build", if(enabled, do: at(lab, "qualification")))
+    lab = %{lab | cfg: cfg, fault_build?: enabled}
+    save(at(lab, "server.json"), cfg)
+    lab |> start_server!() |> login!()
+  end
+
   defp start_server!(lab) do
     save(at(lab, "encounters.json"), lab.cfg["encounters"])
 
@@ -971,17 +986,17 @@ defmodule MedFabric.HandheldAcceptance do
   end
 
   defp manifest!(lab, cfg) do
-    root = at(lab, "artifact/acquisitions-v2/" <> sha(cfg["acquisition"]))
-    bytes = File.read!(Path.join(root, "manifest.mej1"))
-    digest = sha(bytes)
+    root = at(lab, "artifact/acquisitions-v3/" <> sha(cfg["acquisition"]))
 
-    check!(
+    digest =
       sql!(
         lab,
         "SELECT digest FROM acquisition_manifests WHERE acquisition_id='#{cfg["acquisition"]}'"
-      ) == digest,
-      "Manifest DB digest differs"
-    )
+      )
+
+    check!(Regex.match?(~r/^[0-9a-f]{64}$/, digest), "Missing promoted manifest identity")
+    bytes = File.read!(Path.join(root, digest <> ".manifest.mej1"))
+    check!(sha(bytes) == digest, "Manifest DB digest differs")
 
     {root, digest, JSON.decode!(bytes)}
   end
@@ -989,7 +1004,7 @@ defmodule MedFabric.HandheldAcceptance do
   defp count!(lab, table, where),
     do: sql!(lab, "SELECT count(*) FROM #{table} WHERE #{where}") |> integer()
 
-  defp barrier(lab, name), do: at(lab, "barriers/#{name}.armed")
+  defp fault_seam(lab, name), do: at(lab, "qualification/#{name}.armed")
   defp reached(path), do: String.replace_suffix(path, ".armed", ".reached")
   defp arm!(path), do: File.write!(path, "", [:exclusive])
 
@@ -1046,7 +1061,7 @@ defmodule MedFabric.HandheldAcceptance do
       "applied monitor command"
     )
 
-    armed = barrier(lab, "writer_stall.ecg")
+    armed = fault_seam(lab, "writer_stall.ecg")
     arm!(armed)
     ProcessLab.wait!(fn -> File.regular?(reached(armed)) end, 30_000, child, "ECG writer stall")
 
@@ -1113,11 +1128,13 @@ defmodule MedFabric.HandheldAcceptance do
 
   defp paired_case!(lab, name, settings, fault \\ nil) do
     IO.puts("Paired fixture: #{name}")
-    armed = if fault, do: barrier(lab, fault)
+    lab = fault_build(lab, not is_nil(fault) or name == "baseline")
+    armed = if fault, do: fault_seam(lab, fault)
     if armed, do: arm!(armed)
     {cfg, child} = client!(lab, "paired_exam", name, settings)
 
     if cfg["local_monitor_fault"] == "stop", do: stop_monitor_fault!(lab, cfg, child)
+    if name == "spool-capacity", do: exhaust_source_quota!(lab, cfg, child)
 
     {lab, concurrent} =
       if name == "baseline" do
@@ -1147,20 +1164,29 @@ defmodule MedFabric.HandheldAcceptance do
       Oracle.verify!(lab.dir, cfg, root, manifest)
       |> Map.merge(%{
         manifest_digest: digest,
-        manifest_path: Path.relative_to(Path.join(root, "manifest.mej1"), lab.dir)
+        manifest_path: Path.relative_to(Path.join(root, digest <> ".manifest.mej1"), lab.dir)
       })
 
     result =
       if staged do
-        check!(
-          staged == {digest, File.read!(Path.join(root, "manifest.mej1"))},
-          "Staged manifest bytes changed after restart"
-        )
+        frozen =
+          sql!(
+            lab,
+            "SELECT digest,encode(bytes,'hex') FROM acquisition_frozen_inputs WHERE acquisition_id='#{cfg["acquisition"]}'"
+          )
 
-        Map.put(result, :staged_bytes_preserved, true)
+        check!(staged == frozen, "Immutable frozen input changed across restart")
+        Map.put(result, :frozen_bytes_preserved, true)
       else
         result
       end
+
+    result =
+      Map.put(
+        result,
+        :executable_kind,
+        if(lab.fault_build?, do: "instrumented-test-build", else: "installed-candidate")
+      )
 
     if name == "baseline", do: verify_baseline!(lab, cfg, manifest, result)
 
@@ -1203,6 +1229,48 @@ defmodule MedFabric.HandheldAcceptance do
     {lab, result}
   end
 
+  defp exhaust_source_quota!(lab, cfg, child) do
+    id = cfg["acquisition"]
+
+    ProcessLab.wait!(
+      fn ->
+        sql!(
+          lab,
+          "SELECT count(*) FROM stream_attempts WHERE acquisition_id='#{id}' AND (receipt->>'durable_sequence')::bigint>0"
+        ) == "2"
+      end,
+      15_000,
+      child,
+      "durable source admission before real network outage"
+    )
+
+    source = at(lab, "spool/#{id}/audio/source.json")
+
+    outage!(lab, fn ->
+      ProcessLab.wait!(
+        fn ->
+          case File.read(source) do
+            {:ok, bytes} ->
+              state = JSON.decode!(bytes)
+              state["done"] == true and state["interruption"] == "spool_full"
+
+            _ ->
+              false
+          end
+        end,
+        18_000,
+        child,
+        "actual bounded audio quota exhaustion"
+      )
+    end)
+
+    record(%{
+      source_quota_exhausted: true,
+      audio_quota_bytes: cfg["spool_limits"]["audio"],
+      failure_mechanism: "real_network_outage_with_declared_per_stream_quota"
+    })
+  end
+
   defp stop_monitor_fault!(lab, cfg, child) do
     marker = at(lab, "spool/#{cfg["acquisition"]}/monitor-fault.json")
 
@@ -1220,15 +1288,15 @@ defmodule MedFabric.HandheldAcceptance do
         count!(
           lab,
           "acquisition_facts",
-          "acquisition_id='#{cfg["acquisition"]}' AND kind='command_outcome_unknown'"
+          "acquisition_id='#{cfg["acquisition"]}' AND kind='command_applied'"
         ) > 0
       end,
       15_000,
       child,
-      "stalled monitor command remains unknown"
+      "independent command persists while optional monitor is stalled"
     )
 
-    record(%{unknown_command_outcome_exercised: true})
+    record(%{independent_command_applied_with_monitor_stalled: true})
     dir = Path.dirname(marker)
     File.write!(Path.join(dir, "check-monitor-queue"), "")
 
@@ -1250,16 +1318,20 @@ defmodule MedFabric.HandheldAcceptance do
 
     staged =
       if fault in ["manifest_install.all", "db_completion.all"] do
-        [digest, encoded] =
+        frozen =
           sql!(
             lab,
-            "SELECT digest,encode(bytes,'hex') FROM acquisition_manifest_staging WHERE acquisition_id='#{cfg["acquisition"]}'"
+            "SELECT digest,encode(bytes,'hex') FROM acquisition_frozen_inputs WHERE acquisition_id='#{cfg["acquisition"]}'"
           )
-          |> String.split("|")
 
-        bytes = Base.decode16!(encoded, case: :mixed)
-        check!(sha(bytes) == digest, "Staged manifest digest differs")
-        {digest, bytes}
+        [digest, encoded] = String.split(frozen, "|")
+
+        check!(
+          sha(Base.decode16!(encoded, case: :mixed)) == digest,
+          "Frozen input digest differs"
+        )
+
+        frozen
       end
 
     if fault == "journal_sync.audio" do
@@ -1583,10 +1655,12 @@ defmodule MedFabric.HandheldAcceptance do
         total + integer(read(Path.join([spool_root, name, "source.json"]))["sequence"])
       end)
 
-    visits = spool_result["spool"]["reclamation_visits"]
+    queues = Map.values(spool_result["spool"])
+    visits = Enum.reduce(queues, 0, fn queue, count -> count + queue["reclamation_visits"] end)
 
     check!(
-      is_integer(visits) and visits >= source_records and visits <= source_records * 2,
+      is_integer(visits) and visits >= div(source_records + 63, 64) and
+        visits <= source_records * 2,
       "Spool reclaim work exceeded the linear source-record bound"
     )
 
@@ -1613,7 +1687,7 @@ defmodule MedFabric.HandheldAcceptance do
       Map.merge(result, %{
         stage: "artifact_verification",
         manifest_digest: digest,
-        manifest_bytes: File.stat!(Path.join(root, "manifest.mej1")).size
+        manifest_bytes: File.stat!(Path.join(root, digest <> ".manifest.mej1")).size
       })
 
     scenario("soak", result)
@@ -1668,6 +1742,7 @@ defmodule MedFabric.HandheldAcceptance do
   end
 
   defp paired!(lab) do
+    lab = installed_process_fault!(lab)
     lab = monitor_faults!(lab)
 
     {lab, _} =
@@ -1686,13 +1761,56 @@ defmodule MedFabric.HandheldAcceptance do
         lab
       end)
 
-    {lab, _} = paired_case!(lab, "spool-capacity", %{"seconds" => 4, "spool_limit" => 1200})
+    {lab, _} =
+      paired_case!(lab, "spool-capacity", %{
+        "seconds" => 25,
+        "spool_limits" => %{"audio" => 1_100_000}
+      })
+
     network_denials!(lab)
     {lab, reset} = paired_case!(lab, "source-reset", %{"seconds" => 4, "reset" => true})
     check!(reset.coverage["ecg"].samples == 75, "ECG reset cutoff differs")
     paired_restart!(lab, reserved_repeat!(lab, reset.manifest_digest))
 
     measured_bounds!(lab)
+    builds = Path.wildcard(at(lab, "qualification/build-*.json")) |> Enum.map(&read/1)
+    check!(builds != [], "Missing separately identified deterministic fault builds")
+    record(%{fault_builds: builds})
+    fault_build(lab, false)
+  end
+
+  defp installed_process_fault!(lab) do
+    lab = fault_build(lab, false)
+    {cfg, child} = client!(lab, "paired_exam", "installed-process-fault", %{"seconds" => 8})
+    id = cfg["acquisition"]
+
+    ProcessLab.wait!(
+      fn ->
+        sql!(
+          lab,
+          "SELECT count(*) FROM stream_attempts WHERE acquisition_id='#{id}' AND (receipt->>'durable_sequence')::bigint>0"
+        ) == "2"
+      end,
+      30_000,
+      child,
+      "actual installed durable prefixes"
+    )
+
+    outage!(lab, fn -> ProcessLab.kill!(lab.server) end)
+    lab = lab |> start_server!() |> login!()
+    ProcessLab.await_success!(child, 180_000)
+    {root, digest, manifest} = manifest!(lab, cfg)
+    result = Oracle.verify!(lab.dir, cfg, root, manifest)
+
+    scenario(
+      "installed-process-fault",
+      Map.merge(result, %{
+        manifest_digest: digest,
+        executable_kind: "installed-candidate",
+        real_process_kill: true
+      })
+    )
+
     lab
   end
 
@@ -1708,7 +1826,11 @@ defmodule MedFabric.HandheldAcceptance do
 
     spool =
       Path.wildcard(at(lab, "spool/*/result.json"))
-      |> Enum.map(&read(&1)["spool"]["maximum"])
+      |> Enum.map(fn path ->
+        read(path)["spool"]
+        |> Map.values()
+        |> Enum.reduce(0, fn queue, sum -> sum + queue["maximum"] end)
+      end)
       |> Enum.max()
 
     metadata =
@@ -1792,7 +1914,7 @@ defmodule MedFabric.HandheldAcceptance do
 
   defp restart_records_ready?(root, names) do
     Enum.all?(names, fn name ->
-      length(Path.wildcard(Path.join([root, name, "*.rec"]))) >= 3
+      length(Path.wildcard(Path.join([root, name, "*.batch"]))) >= 3
     end)
   end
 
@@ -1881,6 +2003,8 @@ defmodule MedFabric.HandheldAcceptance do
   end
 
   defp spot!(lab) do
+    lab = fault_build(lab, true)
+
     {cfg, child} =
       client!(lab, "plx_spot_check", "plx", %{
         "offline_finish" => true,
@@ -1905,7 +2029,7 @@ defmodule MedFabric.HandheldAcceptance do
     )
 
     outage!(lab, fn -> ProcessLab.kill!(child) end)
-    armed = barrier(lab, "measurement_commit.all")
+    armed = fault_seam(lab, "measurement_commit.all")
     arm!(armed)
     resumed = run_client!(lab, cfg, "plx_spot_check")
 
@@ -1918,7 +2042,7 @@ defmodule MedFabric.HandheldAcceptance do
 
     check!(
       count!(lab, "measurement_events", "acquisition_id='#{cfg["acquisition"]}'") == 1,
-      "Measurement commit barrier did not expose exactly one persisted event"
+      "Qualification seam did not expose exactly one committed event"
     )
 
     final =
@@ -2090,6 +2214,8 @@ defmodule MedFabric.HandheldAcceptance do
   end
 
   defp browser!(lab) do
+    lab = fault_build(lab, false)
+
     run!(
       lab,
       "browser-capture",

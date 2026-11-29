@@ -12,8 +12,8 @@ cd "$root"
 }
 test -z "$(git status --porcelain)"
 source "$root/build_support/receipt_fixture.sh"
-medex_receipt_fixture "$sdk/core/med_core/test/fixtures/receipt_vectors_v2.json"
-test -f core/store/priv/sql/001_schema_v2.sql
+medex_receipt_fixture "$sdk/core/med_core/test/fixtures/receipt_vectors_v3.json"
+test -f core/store/priv/sql/001_schema_v3.sql
 test -f apps/exam/priv/static/acquisition.js
 test -f apps/exam/priv/static/exam.js
 mkdir -m 0700 -- "$evidence"

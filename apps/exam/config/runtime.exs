@@ -56,6 +56,15 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
     if settings, do: Map.get(settings, key, default), else: System.get_env(env, default)
   end
 
+  budget = fn key,env,default,minimum,maximum ->
+    value=get.(key,env,default)
+    parsed=if is_integer(value),do: {value,""},else: if(is_binary(value),do: Integer.parse(value),else: :error)
+    case parsed do
+      {number,""} when number>=minimum and number<=maximum -> number
+      _ -> raise "Invalid Exam resource budget"
+    end
+  end
+
   required = fn key, env ->
     value = if settings, do: Map.get(settings, key), else: System.get_env(env)
 
@@ -196,7 +205,9 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
       |> String.trim()
 
     if byte_size(preview_secret) < 32, do: raise("Preview credential requires at least 32 bytes")
-    config :mf_exam, :sidecar, %{url: sidecar, secret: preview_secret}
+    config :mf_exam, :sidecar, %{url: sidecar,secret: preview_secret,
+      feed_workers: budget.("preview_feed_workers","MF_PREVIEW_FEED_WORKERS",4,1,8),
+      signal_workers: budget.("preview_signal_workers","MF_PREVIEW_SIGNAL_WORKERS",2,1,4)}
   end
 
   deployment_uuid = required.("deployment_uuid", "MF_DEPLOYMENT_UUID")
@@ -210,6 +221,10 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
 
   config :mf_exam, :lab, %{
     deployment_uuid: deployment_uuid,
+    verification_workers: budget.("verification_workers","MF_VERIFICATION_WORKERS",2,1,8),
+    capture_memory_bytes: budget.("capture_memory_bytes","MF_CAPTURE_MEMORY_BYTES",2_147_483_648,536_870_912,68_719_476_736),
+    capture_disk_bytes: budget.("capture_disk_bytes","MF_CAPTURE_DISK_BYTES",17_179_869_184,536_870_912,1_099_511_627_776),
+    capture_disk_entries: budget.("capture_disk_entries","MF_CAPTURE_DISK_ENTRIES",4_000_000,120_000,4_000_000),
     public_origin: origin,
     device_enabled: not is_nil(cert),
     encounters: entries,

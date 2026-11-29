@@ -30,7 +30,7 @@ exam_docs = guide_paths ++ release_docs
           [
             "apps/exam/VERSION",
             "build_support/docs_hook.html",
-            "core/store/priv/sql/001_schema_v2.sql",
+            "core/store/priv/sql/001_schema_v3.sql",
             "config/sources.exs",
             "core/domain/VERSION",
             "core/store/VERSION",

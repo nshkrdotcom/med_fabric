@@ -5,7 +5,7 @@ defmodule MedFabric.Store.DeviceCommands do
   alias MedFabric.Store.AcquisitionSessions, as: S
 
   def request(db, enc, id, actor, gain) when gain in ["unity", "half"] do
-    Postgrex.transaction(db, fn tx ->
+    MedFabric.Store.Postgres.transaction(db, fn tx ->
       S.writable!(tx)
       s = S.snapshot!(tx, id, :share)
 
@@ -51,6 +51,8 @@ defmodule MedFabric.Store.DeviceCommands do
 
       case ControlInterlock.request(state, command(request, fingerprint), watermarks) do
         {:ok, _, _} ->
+          unless S.rows(tx,"SELECT count(*) FROM device_commands WHERE acquisition_id=$1",[id]) < [[4096]], do: S.abort(tx,:command_capacity)
+          S.charge!(tx,id,%{"request"=>request,"result"=>nil,"state"=>"requested"},:command)
           S.rows(
             tx,
             "INSERT INTO device_commands(id,acquisition_id,fingerprint,request,state,expires_at) VALUES($1,$2,$3,$4,'requested',clock_timestamp()+interval '30 seconds')",
@@ -62,13 +64,14 @@ defmodule MedFabric.Store.DeviceCommands do
         _ ->
           S.abort(tx, :invalid_command)
       end
-    end)
+    end, acquisition_ids: [id])
   end
 
   def request(_, _, _, _, _), do: {:error, :invalid_command}
 
   def poll(db, bind, nonce) do
     S.scoped(db, bind, fn tx, s ->
+      S.evidence_phase!(tx,s.id,:ordinary)
       base = %{
         "type" => "heartbeat_reply",
         "nonce" => nonce,
@@ -143,6 +146,8 @@ defmodule MedFabric.Store.DeviceCommands do
   end
 
   defp readback_command(tx, base, id, fp, request) do
+    [[acq]] = S.rows(tx,"SELECT acquisition_id FROM device_commands WHERE id=$1",[id])
+    S.evidence_phase!(tx,acq,:ordinary)
     if S.rows(
          tx,
          "UPDATE device_commands SET readback_count=readback_count+1,updated_at=clock_timestamp() WHERE id=$1 AND readback_count<3 AND updated_at<clock_timestamp()-interval '1 second' RETURNING id",
@@ -217,8 +222,8 @@ defmodule MedFabric.Store.DeviceCommands do
         do:
           transition(tx, id, command, "rejected", %{
             "reason" => "collection_ended_before_dispatch"
-          }),
-        else: transition(tx, id, command, "outcome_unknown", %{"reason" => "collection_ended"})
+          }, :settlement),
+        else: transition(tx, id, command, "outcome_unknown", %{"reason" => "collection_ended"}, :settlement)
     end
 
     :ok
@@ -286,14 +291,16 @@ defmodule MedFabric.Store.DeviceCommands do
     end
   end
 
-  defp transition(tx, acq, id, state, result) do
+  defp transition(tx, acq, id, state, result, mode \\ :ordinary) do
+    [[request,previous,previous_state]] = S.rows(tx,"SELECT request,result,state FROM device_commands WHERE id=$1 FOR UPDATE",[id])
+    S.charge!(tx,acq,%{"request"=>request,"result"=>result,"state"=>state},:command,mode,%{"request"=>request,"result"=>previous,"state"=>previous_state})
     S.rows(
       tx,
       "UPDATE device_commands SET state=$2,result=$3,updated_at=clock_timestamp() WHERE id=$1",
       [id, state, result]
     )
 
-    S.fact(tx, acq, "command_" <> state, Map.put(result || %{}, "id", id))
+    S.fact(tx, acq, "command_" <> state, Map.put(result || %{}, "id", id), mode)
   end
 
   defp authorize_request!(tx, s, enc, id, actor) do

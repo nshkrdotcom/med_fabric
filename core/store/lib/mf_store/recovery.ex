@@ -2,11 +2,12 @@ defmodule MedFabric.Store.Recovery do
   @moduledoc "Checksummed current-revision recovery inventory. Missing later native facts never become an operator-approved absence."
   alias MedEx.{CanonicalJSON, Receipt}
   alias MedFabric.Store.AcquisitionSessions, as: S
-  @maximum_inventory 16_777_216
+  @maximum_inventory 268_435_456
+  @catalog_tables ~w(encounters acquisitions acquisition_sessions stream_attempts acquisition_facts acquisition_frozen_inputs device_commands measurement_events acquisition_manifests manual_evidence reviews observations outbox_deliveries delivery_attempts)
 
   def block(db, cut_point) when is_binary(cut_point) do
     if lsn?(cut_point) do
-      Postgrex.transaction(db, fn tx ->
+      MedFabric.Store.Postgres.transaction(db, fn tx ->
         S.rows(tx, "SELECT singleton FROM deployment_identity WHERE singleton FOR UPDATE", [])
 
         S.rows(
@@ -24,7 +25,7 @@ defmodule MedFabric.Store.Recovery do
 
   @doc "Capture the complete quiesced authority catalog to preserve with a current DB/WAL backup; never a claim that an older backup is current."
   def inventory(db) do
-    Postgrex.transaction(db, fn tx ->
+    MedFabric.Store.Postgres.transaction(db, fn tx ->
       [[uuid, revision, migration, state]] =
         S.rows(
           tx,
@@ -37,7 +38,7 @@ defmodule MedFabric.Store.Recovery do
       [[lsn]] = S.rows(tx, "SELECT pg_current_wal_lsn()::text", [])
 
       value = %{
-        "schema" => "medfabric.recovery-inventory.v2",
+        "schema" => "medfabric.recovery-inventory.v3",
         "scope" => "whole_deployment",
         "deployment_uuid" => uuid,
         "revision" => to_string(revision),
@@ -57,9 +58,9 @@ defmodule MedFabric.Store.Recovery do
     with true <- S.hash(bytes) == digest,
          {:ok,
           %{
-            "schema" => "medfabric.recovery-inventory.v2",
+            "schema" => "medfabric.recovery-inventory.v3",
             "scope" => "whole_deployment",
-            "revision" => "2"
+            "revision" => "3"
           } = value} <- CanonicalJSON.decode(bytes),
          true <-
            Enum.sort(Map.keys(value)) ==
@@ -74,30 +75,28 @@ defmodule MedFabric.Store.Recovery do
   def inspect_inventory(_, _), do: {:error, :invalid_authority_inventory}
 
   @doc "Read the explicit artifact identities needed by the host to obtain actual recovery proofs while admissions remain blocked."
-  def artifact_catalog(db) do
-    Postgrex.transaction(db, fn tx ->
-      unless S.rows(
-               tx,
-               "SELECT recovery_state FROM deployment_identity WHERE singleton FOR SHARE",
-               []
-             ) == [["blocked"]], do: S.abort(tx, :admissions_must_be_blocked)
+  def artifact_catalog(db, mode \\ :blocked) do
+    MedFabric.Store.Postgres.transaction(db, fn tx ->
+      if mode == :blocked do
+        unless S.rows(tx,"SELECT recovery_state FROM deployment_identity WHERE singleton FOR SHARE",[]) == [["blocked"]], do: S.abort(tx,:admissions_must_be_blocked)
+        require_quiesced!(tx)
+      end
 
-      require_quiesced!(tx)
-
+      bounded_catalog!(tx)
       acquisitions =
-        for [id, descriptors] <-
+        for [id, descriptors, state] <-
               S.rows(
                 tx,
-                "SELECT a.id,COALESCE(s.descriptors,'{}'::jsonb) FROM acquisitions a LEFT JOIN acquisition_sessions s USING(id) ORDER BY a.id",
+                "SELECT a.id,COALESCE(s.descriptors,'{}'::jsonb),a.state FROM acquisitions a LEFT JOIN acquisition_sessions s USING(id) ORDER BY a.id",
                 []
               ),
-            do: %{id: id, descriptors: descriptors}
+            do: %{id: id, descriptors: descriptors, state: state}
 
       attempts =
-        for [id, stream, fence, receipt, digest, descriptor] <-
+        for [id, stream, fence, receipt, digest, descriptor, state] <-
               S.rows(
                 tx,
-                "SELECT a.acquisition_id,a.stream,a.fence,a.receipt,a.index_digest,s.descriptors->a.stream FROM stream_attempts a JOIN acquisition_sessions s ON s.id=a.acquisition_id ORDER BY a.acquisition_id,a.stream,a.generation",
+                "SELECT a.acquisition_id,a.stream,a.fence,a.receipt,a.index_digest,s.descriptors->a.stream,a.attempt_state FROM stream_attempts a JOIN acquisition_sessions s ON s.id=a.acquisition_id ORDER BY a.acquisition_id,a.stream,a.generation",
                 []
               ),
             do: %{
@@ -106,7 +105,8 @@ defmodule MedFabric.Store.Recovery do
               fence: fence,
               receipt: receipt,
               index_digest: digest,
-              descriptor: descriptor
+              descriptor: descriptor,
+              state: state
             }
 
       manifests =
@@ -118,14 +118,15 @@ defmodule MedFabric.Store.Recovery do
               ),
             do: %{acquisition: id, digest: digest, body: body}
 
-      %{acquisitions: acquisitions, attempts: attempts, manifests: manifests}
+      frozen = for [id,freeze_id,digest,bytes] <- S.rows(tx,"SELECT acquisition_id,freeze_id,digest,bytes FROM acquisition_frozen_inputs ORDER BY acquisition_id",[]), do: %{acquisition: id,freeze_id: freeze_id,digest: digest,bytes: bytes}
+      %{acquisitions: acquisitions,attempts: attempts,manifests: manifests,frozen: frozen}
     end)
   end
 
   @doc "Resume only the exact later authoritative catalog, with actual root-bound recovered journals and installed manifest bytes. No reconstruction from remote records."
   def reconcile(db, bytes, digest, proof) do
     with {:ok, inventory} <- inspect_inventory(bytes, digest), :ok <- root_proof(proof) do
-      Postgrex.transaction(db, fn tx ->
+      MedFabric.Store.Postgres.transaction(db, fn tx ->
         reconcile_inventory(tx, inventory, digest, proof)
       end)
     end
@@ -175,7 +176,7 @@ defmodule MedFabric.Store.Recovery do
            ) == [[0]] and
              S.rows(
                tx,
-               "SELECT count(*) FROM acquisitions WHERE state IN ('reserved','capturing','finalizing','staged')",
+               "SELECT count(*) FROM acquisitions WHERE state IN ('reserved','capturing','settlement_pending')",
                []
              ) == [[0]] and
              S.rows(tx, "SELECT count(*) FROM outbox_deliveries WHERE status='dispatching'", []) ==
@@ -186,19 +187,22 @@ defmodule MedFabric.Store.Recovery do
   # Full native bodies and append-only attempt history prevent absent post-cut-point
   # acquisitions, decisions or possibly sent intents from masquerading as absence.
   defp catalog(tx) do
+    bounded_catalog!(tx)
     queries = [
       {"encounters",
        "SELECT id,patient_actor,clinician_actor,closed_at FROM encounters ORDER BY id"},
       {"acquisitions",
-       "SELECT id,encounter_id,source_kind,principal,profile,state,parent_acquisition_id,created_at FROM acquisitions ORDER BY id"},
+       "SELECT id,encounter_id,source_kind,principal,profile,state,disposition,blocked_reason,verification_attempts,evidence_bytes,fact_count,event_count,parent_acquisition_id,created_at FROM acquisitions ORDER BY id"},
       {"sessions",
        "SELECT id,encounter_id,source_kind,principal,profile,boot,site,descriptors,generation,authority_state,final_inventory,frozen_at,frozen_generation FROM acquisition_sessions ORDER BY id"},
       {"attempts",
-       "SELECT acquisition_id,stream,number,generation,fence,attempt_state,receipt,sealed_index,index_digest FROM stream_attempts ORDER BY acquisition_id,stream,generation"},
+       "SELECT acquisition_id,stream,number,generation,fence,attempt_state,receipt,sealed_index,index_digest,terminal_status,terminal_reason FROM stream_attempts ORDER BY acquisition_id,stream,generation"},
       {"facts",
        "SELECT ordinal,acquisition_id,kind,fact,recorded_at FROM acquisition_facts ORDER BY ordinal"},
-      {"transport",
-       "SELECT fence,sequence,raw_digest,received_at FROM transport_observations ORDER BY fence,sequence"},
+      {"frozen_inputs",
+       "SELECT acquisition_id,freeze_id,digest,encode(bytes,'base64'),frozen_at FROM acquisition_frozen_inputs ORDER BY acquisition_id"},
+      {"commands",
+       "SELECT acquisition_id,id,fingerprint,request,state,result,readback_count FROM device_commands ORDER BY acquisition_id,id"},
       {"events",
        "SELECT acquisition_id,event_id,seq,fingerprint,body,received_at FROM measurement_events ORDER BY acquisition_id,seq"},
       {"manifests",
@@ -216,6 +220,18 @@ defmodule MedFabric.Store.Recovery do
     ]
 
     Map.new(queries, fn {name, query} -> {name, normalize(S.rows(tx, query, []))} end)
+  end
+
+  defp bounded_catalog!(tx) do
+    Enum.reduce(@catalog_tables,0,fn table,total ->
+      [[count,bytes]]=S.rows(tx,"SELECT count(*),COALESCE(sum(octet_length(row_to_json(t)::text)),0)::bigint FROM "<>table<>" t",[])
+      # SQL JSON includes all native values; charge additional canonical scalar
+      # wrappers and inventory envelopes before allocating the decoded catalog.
+      charge=total+bytes+count*1024
+      unless charge<=@maximum_inventory,do: S.abort(tx,:inventory_capacity)
+      charge
+    end)
+    :ok
   end
 
   defp normalize(%DateTime{} = value), do: DateTime.to_iso8601(value)
@@ -246,7 +262,7 @@ defmodule MedFabric.Store.Recovery do
     expected =
       S.rows(
         tx,
-        "SELECT fence,receipt,index_digest FROM stream_attempts WHERE receipt IS NOT NULL ORDER BY fence",
+        "SELECT fence,receipt,index_digest,attempt_state FROM stream_attempts WHERE receipt IS NOT NULL ORDER BY fence",
         []
       )
 
@@ -277,12 +293,12 @@ defmodule MedFabric.Store.Recovery do
   defp verify_prefix!(
          tx,
          proof,
-         {[fence, receipt, digest], %MedEx.Storage.RecoveredPrefix{} = prefix}
+         {[fence, receipt, digest, state], %MedEx.Storage.RecoveredPrefix{} = prefix}
        ) do
     provenance = prefix.provenance
 
     unless prefix.fence == fence and Receipt.exact_prefix?(receipt, prefix.receipt) and
-             prefix.index_digest == digest and
+             (state != "terminal" or (prefix.sealed and prefix.index_digest == digest)) and
              provenance[:scope] == :full_journal and provenance[:receipt] == prefix.receipt and
              provenance[:root_owner] == proof.root_owner and
              provenance[:root_token] == proof.root_token and provenance[:root] == proof.root,

@@ -1,6 +1,6 @@
 defmodule MedFabric.Exam.GapCorrelationTest do
   use ExUnit.Case, async: true
-  alias MedEx.Wire.Control
+  alias MedFabric.Exam.AcquisitionWire, as: Control
   alias MedFabric.ExamWeb.AcquisitionSocket
 
   test "noncanonical and overlong gap operations are denied before reserving credit" do
@@ -23,7 +23,7 @@ defmodule MedFabric.Exam.GapCorrelationTest do
     for {id, operation_id} <- [{"loss", "different"}, {String.duplicate("a", 93), "gap-request"}] do
       raw =
         MedEx.CanonicalJSON.encode(%{
-          "schema" => "medex.acquisition.v2",
+          "schema" => "medfabric.acquisition.v3",
           "type" => "gap",
           "binding" => binding,
           "operation_id" => operation_id,
@@ -45,7 +45,7 @@ defmodule MedFabric.Exam.GapCorrelationTest do
     assert {:error, :invalid_message} =
              Control.decode(
                MedEx.CanonicalJSON.encode(%{
-                 "schema" => "medex.acquisition.v2",
+                 "schema" => "medfabric.acquisition.v3",
                  "type" => "gap",
                  "binding" => binding,
                  "operation_id" => "gap-request",

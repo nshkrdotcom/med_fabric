@@ -354,11 +354,7 @@ echo 'Starting detached Handheld acquisition'
 )
 
 artifact_name=$(printf '%s' "$acquisition" | openssl dgst -sha256 -r)
-artifact="$MF_ARTIFACT_DIR/acquisitions-v2/${artifact_name%% *}"
-manifest="$artifact/manifest.mej1"
-
-manifest_digest=$(openssl dgst -sha256 -r "$manifest")
-manifest_digest=${manifest_digest%% *}
+artifact="$MF_ARTIFACT_DIR/acquisitions-v3/${artifact_name%% *}"
 
 client_digest=$(jq -er .manifest_digest \
     "$lab/spool/$acquisition/result.json")
@@ -368,6 +364,11 @@ database_digest=$(psql "$DATABASE_URL" -XAt \
 SELECT digest FROM acquisition_manifests WHERE acquisition_id = :'acquisition';
 SQL
 )
+
+[[ "$database_digest" =~ ^[a-f0-9]{64}$ ]]
+manifest="$artifact/$database_digest.manifest.mej1"
+manifest_digest=$(openssl dgst -sha256 -r "$manifest")
+manifest_digest=${manifest_digest%% *}
 
 test "$manifest_digest" = "$client_digest"
 test "$manifest_digest" = "$database_digest"

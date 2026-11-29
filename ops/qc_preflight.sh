@@ -27,7 +27,7 @@ initdb --version | grep -Eq '^initdb \(PostgreSQL\) 18\.' || {
   echo 'Preflight requires the existing PostgreSQL 18 contract.' >&2; exit 2;
 }
 source build_support/receipt_fixture.sh
-medex_receipt_fixture "$root/../med_ex/core/med_core/test/fixtures/receipt_vectors_v2.json"
+medex_receipt_fixture "$root/../med_ex/core/med_core/test/fixtures/receipt_vectors_v3.json"
 elixir --version
 python3 --version
 node --version

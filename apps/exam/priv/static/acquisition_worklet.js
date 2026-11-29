@@ -84,4 +84,4 @@ export class AcquisitionProcessor extends AudioWorkletProcessor {
     return true;
   }
 }
-registerProcessor("medfabric-acquisition-v2", AcquisitionProcessor);
+registerProcessor("medfabric-acquisition-v3", AcquisitionProcessor);

@@ -56,15 +56,9 @@ trap 'exit 143' TERM
 trap 'status=$?; if (( status != 0 )); then printf "Soak stopped (%s). See %s\n" "$status" "$log" >&3; else printf "Soak passed. Full log: %s\n" "$log" >&3; fi' EXIT
 exec 3>&2 > >(tee -a "$log") 2>&1
 export PATH="$(pg_config --bindir):$PATH"
-# Fallback for the owned, private coturn installation retained on the original QC host.
-tools_dir=/tmp/med-release-qc.6XQST7
-if ! command -v turnserver >/dev/null && [[ ! -L "$tools_dir" && -O "$tools_dir" &&
-    $(stat -c %a "$tools_dir") == 700 && -x "$tools_dir/native-tools/bin/turnserver" ]]; then
-  export PATH="$tools_dir/native-tools/bin:$PATH"
-fi
 command -v turnserver >/dev/null || { echo "Put the installed turnserver on PATH." >&2; exit 2; }
 export MED_EX_OPUS_TARBALL="${MED_EX_OPUS_TARBALL:-${XDG_CACHE_HOME:-$HOME/.cache}/med_ex_opus/opus-1.5.2.tar.gz}"
-export MEDEX_RECEIPT_VECTORS="$sdk/core/med_core/test/fixtures/receipt_vectors_v2.json"
+export MEDEX_RECEIPT_VECTORS="$sdk/core/med_core/test/fixtures/receipt_vectors_v3.json"
 [[ -r "$MED_EX_OPUS_TARBALL" ]] || { echo "Set MED_EX_OPUS_TARBALL to the pinned Opus archive." >&2; exit 2; }
 printf '%s\n' "$volume" > "$qc/soak-volume-path"
 printf 'Private labs %s\n' "$volume"
@@ -84,7 +78,9 @@ sha256sum -c "$out/upstream-locks.sha256"
 git -C "$fab" diff --check
 git -C "$fab" diff --stat -- "${locks[@]}"
 if ! git -C "$fab" diff --quiet -- "${locks[@]}"; then
-  git -C "$fab" commit --only -m "Lock verified upstream soak candidates" -- "${locks[@]}"
+  printf 'Review and commit the genuine lock changes, then use retained candidates at %s\n' "$out" >&2
+  printf 'Resume with prepare_candidates.sh build and the explicit native soak commands in the release guide.\n' >&2
+  exit 2
 fi
 build_support/prepare_candidates.sh build "$out"
 manifest="$out/candidate-inputs.json"

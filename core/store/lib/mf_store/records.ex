@@ -23,7 +23,7 @@ defmodule MedFabric.Store.Records do
   def member?(_, _, _, _, _), do: false
 
   def put_manual(db, enc, id, actor, evidence) do
-    Postgrex.transaction(db, fn tx ->
+    S.encounter_scope(db,enc,fn tx ->
       S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
       S.writable!(tx)
 
@@ -54,7 +54,7 @@ defmodule MedFabric.Store.Records do
   end
 
   def manual(db, enc, id, actor) do
-    Postgrex.transaction(db, fn tx ->
+    S.encounter_scope(db,enc,fn tx ->
       S.authorize_encounter!(tx, enc, actor, :clinician, :read, :share)
 
       case S.rows(tx, "SELECT body,digest FROM manual_evidence WHERE encounter_id=$1 AND id=$2", [
@@ -78,8 +78,8 @@ defmodule MedFabric.Store.Records do
   end
 
   def accept_plan(db, plan) do
-    Postgrex.transaction(db, fn tx ->
-      enc = plan.source.encounter
+    enc=plan.source.encounter
+    S.encounter_scope(db,enc,fn tx ->
       S.authorize_encounter!(tx, enc, plan.actor, :clinician, :read)
 
       case S.rows(
@@ -209,7 +209,7 @@ defmodule MedFabric.Store.Records do
   end
 
   def list(db, enc, actor) do
-    Postgrex.transaction(db, fn tx ->
+    S.encounter_scope(db,enc,fn tx ->
       S.authorize_encounter!(tx, enc, actor, :clinician, :read, :share)
 
       for [id, body, digest, decision, observation, status, remote] <-

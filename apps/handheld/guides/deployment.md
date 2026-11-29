@@ -15,7 +15,7 @@ multiple writable processes for the same acquisition.
 Before the breaking release, inventory old databases, spool/evidence roots and
 credential authorities by metadata only. Protect non-disposable state in
 approved checksummed offline archives and verify recoverability. Provision a
-new namespace for revision 2. A reset or deletion requires explicit operator
+new namespace for revision 3. A reset or deletion requires explicit operator
 approval; the application never performs one.
 
 A coordinated restore compares deployment identity, server journal/index and
@@ -30,7 +30,10 @@ Qualify the actual direct package tar, exact dependency locks and source oracle.
 Required system lanes include TLS denial, two competing spool owners, lost ACK,
 source/ACK/install/deletion crashes, real filesystem exhaustion, monitor kill and
 suspension, unknown command/readback, reconnect, and clean 1,740-second ext4 runs
-with Preview off and isolated Preview on. Preserve the 15-slot negotiated window,
-five-frame source batch, 2,000 ms lag guard and measured queue/reclamation work.
+with Preview off and isolated Preview on. Use the 32-slot negotiated reference window, independent audio/ECG owners,
+five-frame immutable audio batches, one-frame ECG batches, 2,000 ms lag guard,
+and measured bounded wake/reclamation work. Include partially covered batch
+recovery, P ahead of L, source/indexed wake races, zero-credit drain without a
+next frame, and loss of the mandatory DeviceControl owner.
 Record outcomes as PASS/FAIL/BLOCKED/NOT RUN with exact artifact identities. A
 synthetic source test does not establish clinical or physical-device readiness.

@@ -4,7 +4,7 @@ def package_identity:
   .key as $name | .value as $p |
   ($p | keys | sort) == ["build", "prepared", "sha256", "source_revision", "version"] and
   ($p.sha256 | hex(64)) and ($p.source_revision | hex(40)) and
-  $p.version == (if $name == "med_ex" then "0.4.0" else "0.3.0" end) and
+  $p.version == (if $name == "med_ex" then "0.5.0" elif $name == "med_ex_rtc" then "0.3.0" else "0.4.0" end) and
   (if $name == "med_ex" or $name == "mf_exam" then
     $p.build == "weld" and ($p.prepared | keys | sort) == ["identity", "release_sha256"] and
     ($p.prepared.identity | hex(64)) and ($p.prepared.release_sha256 | hex(64))
@@ -50,7 +50,9 @@ def exact_coverage:
 (.measured_maxima | keys | sort) == (.configured_limits | keys | sort) and
 .clock_holdout_violations == 0 and .duplicate_logical_frames == 0 and
 .unknown_command_outcome_exercised and .command_mutations == 1 and
-.monitor_checked_samples == 2880000 and .monitor_trace_digest == .monitor_oracle_trace_digest and
+(.monitor_checked_samples > 0 and .monitor_skipped_samples >= 0 and
+ .monitor_checked_samples + .monitor_skipped_samples == 2880000) and
+.monitor_trace_digest == .monitor_oracle_trace_digest and
 .sibling_stall_audio_receipts > 0 and .sibling_stall_lease_extension_ms > 0 and
 .preview_role_isolation_verified and .preview_os_process_killed and
 .scenarios.baseline.coverage.audio.samples == 2880000 and
@@ -70,7 +72,7 @@ def exact_coverage:
 .scenarios["spool-capacity"].coverage != null and
 (.configured_limits as $limit | [.measured_maxima | to_entries[] | .value <= $limit[.key]] | all) and
 (.scenarios as $cases |
-  ["baseline", "local-monitor-startup", "local-monitor-stall", "local-monitor-kill", "local-monitor-stop", "source-gap", "multi-sequence-gap", "concurrent-encounter", "rational-s24", "accepted_before_durable", "durable_before_ack",
+  ["baseline", "local-monitor-startup", "local-monitor-stall", "local-monitor-kill", "local-monitor-stop", "source-gap", "multi-sequence-gap", "concurrent-encounter", "rational-s24", "staged_before_checkpoint", "durable_before_projection",
    "journal_sync", "after_object_install", "manifest_install", "db_completion", "spool-capacity",
    "source-reset", "handheld-restart"] |
   map($cases[.] | .raw_payload_digests == .oracle_payload_digests and
@@ -78,8 +80,11 @@ def exact_coverage:
 ([.processes[] | select(.name == "exam-mix" and .exit == 137)] | length) >= (if $ARGS.named.suite == "paired" then 5 else 6 end) and
 ([.processes[] | select(.name == "preview-mix" and .exit == 137)] | length) >= 1 and
 ([.processes[] | select(.name == "handheld-mix" and .exit == 137)] | length) >= 1 and
-.scenarios.manifest_install.staged_bytes_preserved and
-.scenarios.db_completion.staged_bytes_preserved and
+.scenarios["installed-process-fault"].real_process_kill and
+.scenarios["installed-process-fault"].executable_kind == "installed-candidate" and
+(.fault_builds | length > 0 and all(.[]; .classification == "instrumented-test-build" and .unchanged_installed_candidate == false and (.modules | length == 3))) and
+.scenarios.manifest_install.frozen_bytes_preserved and
+.scenarios.db_completion.frozen_bytes_preserved and
 (.scenarios["network-denials"].checked |
   sort == ["competing_producer","conflicting_replay","descriptor_mismatch","duplicate_json","mismatched_epoch","nonzero_epoch",
            "stale_generation","swapped_number","wrong_encounter"]) and

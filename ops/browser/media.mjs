@@ -122,7 +122,7 @@ export function captureWire(patient) {
   const records = new Map();
   let finish = false, terminal = null, failure = null;
   const keys = ["stream_id", "source_epoch", "descriptor_ref", "fence", "journal_id",
-    "journal_generation", "journal_digest", "accepted_sequence", "accepted_sample",
+    "journal_generation", "journal_digest",
     "durable_sequence", "durable_sample"].sort();
   patient.on("websocket", socket => {
     if (!new URL(socket.url()).pathname.endsWith("/acquisitions/browser/stream")) return;
@@ -130,8 +130,8 @@ export function captureWire(patient) {
       try {
         if (!Buffer.isBuffer(payload)) {
           const value = JSON.parse(payload);
-          assert.equal(value.schema, "medex.acquisition.v2");
-          if (value.type === "finish") finish = true;
+          assert.equal(value.schema, "medfabric.acquisition.v3");
+          if (value.type === "finish_stream") finish = true;
           if (value.type === "gap") throw new Error("Clean microphone fixture lost source samples");
           return;
         }
@@ -157,15 +157,13 @@ export function captureWire(patient) {
       try {
         if (Buffer.isBuffer(payload)) return;
         const value = JSON.parse(payload);
-        assert.equal(value.schema, "medex.acquisition.v2");
-        if (value.type === "stream_finished") {
+        assert.equal(value.schema, "medfabric.acquisition.v3");
+        if (value.type === "stream_closed") {
           assert.deepEqual(Object.keys(value.receipt).sort(), keys);
-          for (const key of ["source_epoch", "journal_generation", "accepted_sequence",
-            "accepted_sample", "durable_sequence", "durable_sample"]) {
+          for (const key of ["source_epoch", "journal_generation", "durable_sequence", "durable_sample"]) {
             assert.match(value.receipt[key], /^(0|[1-9][0-9]*)$/);
           }
-          assert.equal(value.receipt.accepted_sequence, value.receipt.durable_sequence);
-          assert.equal(value.receipt.accepted_sample, value.receipt.durable_sample);
+          assert.ok(!Object.hasOwn(value, "index_digest"), "terminal is not a verified index");
           terminal = value.receipt;
         }
       } catch (error) { failure ||= error; }

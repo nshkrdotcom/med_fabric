@@ -5,14 +5,9 @@ cfg = opts[:config] |> File.read!() |> JSON.decode!()
 root = Path.join(cfg["spool_root"], cfg["acquisition"])
 
 if cfg["local_monitor_fault"] == "startup" do
-  File.mkdir_p!(root)
-
-  File.write!(
-    Path.join(root, "namespace.json"),
-    JSON.encode!(%{"schema" => "mf_handheld.spool", "revision" => 2})
-  )
-
-  File.write!(Path.join(root, "monitor.json"), "{")
+  # Commands are no longer optional media state. Disabled preview is the no-process lane.
+  cfg = Map.put(cfg, "preview", false)
+  File.write!(opts[:config], JSON.encode!(cfg))
 end
 
 session = Task.async(fn -> MedFabric.Handheld.CLI.main(args) end)

@@ -1,74 +1,89 @@
-<p align="center"><img src="assets/store.svg" width="200" alt="Clinical persistence and audit" /></p>
-
 # Private native Store
 
-<p align="center">
-  <a href="https://github.com/nshkrdotcom/med_fabric"><img src="https://img.shields.io/badge/GitHub-med_fabric-345366" alt="GitHub repository" /></a>
-  <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/core/store/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
-</p>
+`mf_store` **0.4.0** is composed into public `mf_exam` 0.4.0. Reusable operations
+receive an explicit database or transaction. Store owns SQL authority, immutable
+native facts and exact external-effect accounting.
 
-`mf_store` 0.2.0 is a private component composed into public `mf_exam` 0.3.0.
-Every reusable operation receives an explicit database or transaction. Store
-owns SQL; hosts supply authority/evidence inputs and use the public operations.
-There is no reusable global pool selection.
+## Current baseline
 
-## Schema and deployment
+`Postgres.migrate(db, deployment_uuid)` installs only
+`priv/sql/001_schema_v3.sql`, transactionally under the advisory migration lock,
+in a genuinely empty schema. Existing schemas must match the revision, exact
+migration checksum, schema fingerprint and immutable deployment UUID. Partial,
+changed, older or extra-table namespaces are rejected. No migration chain,
+legacy reader or automatic cleanup is shipped.
 
-`Postgres.start_link/1` starts the caller-configured connection. Call
-`Postgres.migrate(db, deployment_uuid)` explicitly. The one installed
-`priv/sql/001_schema_v2.sql` baseline runs transactionally under an advisory lock
-only in an empty schema. A current schema must have the exact revision,
-migration checksum, schema fingerprint and immutable deployment UUID. An older,
-partial, extra-table or changed schema is rejected; there is no migration chain
-or legacy artifact reader.
+An Exam database handle identifies its concrete pool, root owner and control or
+effect lane. Control transactions reserve root-owned permits before checkout;
+encounter-wide scopes preselect and atomically reserve the exact bounded
+acquisition set, then recheck it under the encounter lock. The fixed control and
+effect pools cannot borrow each other's connections. Lock waits, checkout and
+transaction outcome waits are bounded. Uncertain check-in does not return a
+permit on the strength of a caller timeout.
 
-The host independently holds the actual filesystem root lock and matches root
-and database deployment identity. Use a dedicated service filesystem and one
-capture service. Preserve the database, immutable objects/journals/indexes,
-manifest files, producer ACK/spool state and external attempt inventory together.
+## Acquisition facts
 
-## Ownership
-
-| Module | Durable facts |
+| Owner | Durable responsibility |
 | --- | --- |
-| `Encounters` | Membership, browser sessions, closure and optional export configuration |
-| `DeviceSessions` | Device enrollment, authentication and clinician grants |
-| `AcquisitionSessions` | Common source authority, reservations, attempts, scoped effects, frozen facts and manifest staging/promotion |
-| `MeasurementEvents` | Exact canonical event identity/fingerprint and collection inventory |
-| `DeviceCommands` | Bounded command grants, exact outcomes and settlement |
-| `Records` | Manual evidence, review request replay, native observations and atomic intent creation |
-| `Deliveries` | Mapping pins, claims/attempts, dispatch, confirmation, conflict, unresolved and remediation |
-| `Recovery` | Checksum-bound authoritative restore inventory and fail-closed reconciliation |
+| `Encounters` | Membership, browser sessions, closure and export configuration |
+| `DeviceSessions` | Credential identity and current clinician grants |
+| `AcquisitionSessions` | Admission, exact protected scopes, durable receipts, phase and one frozen input |
+| `MeasurementEvents` | Canonical event identity, exact retries and final inventory |
+| `DeviceCommands` | Exact command fingerprints, bounded results and closure of pending outcomes |
+| `Records` | Manual evidence, exact review replay, native decisions/observations and atomic intents |
+| `Deliveries` | Pinned mapping/destination, claims, dispatch, confirmation and unresolved remote effects |
+| `Recovery` | Bounded authoritative inventory, checksums and exact restore reconciliation |
 
-## Transactions and external effects
+Staging never enters Store. A checkpoint uses one current locked authority scope
+and one original monotonic `admit_by`; its exact physical result is projected
+before commit. Historical synced bytes may outlive SQL rollback and require
+actual SDK recovery. Receipt rows contain exactly the durable nine-field value.
+A recorded terminal has a receipt, status and reason but no published index.
 
-The host takes its stream effect gate before entering Store's acquisition scope.
-A failed SQL transaction cannot erase already synced journal bytes; unknown
-outcomes require real writer retirement and storage recovery. Only committed
-native observations can produce delivery intents. Acceptance has no mapping or
-destination dependency.
+`settlement_pending` rejects new ordinary source facts. The host settles old
+effects and stores one immutable canonical input, then moves to `finalizing`.
+Byte/row accounting charges actual canonical payloads and fixed row overhead,
+reserving closure headroom. Frozen input is capped at 16 MiB, source events at
+4,096 and facts/commands at 16,384, with bounded attempts and selected probes.
+Terminal index bodies are excluded from the input to avoid duplicating verified
+output. Frozen source evidence cannot be rewritten by heartbeat, retries,
+clock observations, command outcomes or later transport responses.
 
-Evidence and decision foreign keys include encounter and exact digest identity.
-Manual evidence is exclusive with acquisition/manifest evidence. Immutable rows
-and repeat/request identity prevent altered replay, cross-encounter evidence or
-duplicate child decisions. Closure blocks new mutation while an authorized exact
-committed request can return its original outcome.
+Verification reads that snapshot once outside SQL. Promotion checks the current
+root incarnation, phase, freeze identity/digest, exact receipts and installed
+index/manifest proofs in one compare-and-set. The only persisted publication is
+the resulting sealed manifest. There is no manifest staging table or transport
+observation audit stream. Verification retries name the same frozen input.
+Resource refusals share the same persisted two-attempt ceiling as verification
+starts. Exhaustion before freeze becomes `integrity_blocked` with the explicit
+`settlement_resource_capacity` reason; after freeze it becomes
+`verification_blocked`. Only the exact frozen digest authorizes a retry.
+Uncertain physical cleanup keeps the root worker and effect gates unavailable.
 
-Delivery state preserves pinned resource/destination/external identity and
-attempt history. It distinguishes safe repetition from safe confirmation and
-rejects stale result downgrade. A remote timeout or matching remote observation
-is insufficient to erase a possible outstanding unsafe sender. Recovering a
-backup requires accounting for post-backup native and remote effects, including
-facts missing from restored rows; Boolean operator assertions alone cannot
-establish that proof.
+## Native acceptance and delivery
+
+Evidence foreign keys include encounter and exact digest. Manual evidence and
+acquisition evidence are mutually exclusive. Review identity binds actor,
+request and content; an exact authorized replay returns its original outcome.
+Closure prevents a new decision. Native review, all selected observations and
+pending delivery intents commit in one transaction without destination or FHIR
+dependencies.
+
+External preparation and dispatch preserve canonical resource bytes, mapping
+version, destination, external identifier and attempt history. Confirmation is
+monotonic. A timeout or one matching remote record cannot erase an outstanding
+unsafe sender. Recovery must account for later native and remote effects beyond
+a restored database cut point; it does not reconstruct clinical authority from
+untrusted files or Boolean operator assertions.
 
 ## Verification
 
-Run unit tests and `mix test integration` against a disposable dedicated real
-PostgreSQL database, then strict Credo, Dialyzer and ExDoc. Exercise actual backend
-termination, concurrent closure/review, immutable constraints, delayed dispatch,
-post-cutpoint restore gaps and two independent database contexts. The separate
-`examples/clinical_core` host also uses real FHIR and never imports Exam. Do not
-point destructive fixture setup at a retained deployment.
+Run unit tests and `mix test integration` against a dedicated disposable real
+PostgreSQL instance, then compilation with warnings as errors, strict Credo,
+Dialyzer and ExDoc. Exercise rollback after physical durability, frozen phase
+mutation denial, exact promotion, concurrent urgent control, native atomic
+review and restore accounting. The independent clinical-core consumer must also
+pass with real destination behavior. Missing required service prerequisites are
+failures in an explicitly selected qualification lane.
 
 **License:** [MIT](LICENSE).

@@ -31,7 +31,7 @@ defmodule MedFabric.HandheldDemo do
     unless File.ls!(directory) == [], do: raise("Choose a new empty demo directory")
     File.chmod!(directory, 0o700)
 
-    for name <- ~w(artifact spool barriers logs pghost oracle) do
+    for name <- ~w(artifact spool qualification logs pghost oracle) do
       path = Path.join(directory, name)
       File.mkdir!(path)
       File.chmod!(path, 0o700)
@@ -81,7 +81,6 @@ defmodule MedFabric.HandheldDemo do
       database_url: "postgres://lab:#{password}@127.0.0.1:#{postgres}/postgres",
       cookie_secret: token(64),
       artifact_dir: Path.join(directory, "artifact"),
-      barrier_dir: Path.join(directory, "barriers"),
       cert: cert,
       key: key,
       encounters: [encounter, secondary],
@@ -104,7 +103,6 @@ defmodule MedFabric.HandheldDemo do
       seed: 37,
       seconds: 60,
       spool_root: Path.join(directory, "spool"),
-      spool_limit: 67_108_864,
       preview: false
     }
 

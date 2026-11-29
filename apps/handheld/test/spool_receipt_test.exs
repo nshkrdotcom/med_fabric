@@ -3,7 +3,7 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
   alias MedEx.Receipt
   alias MedEx.Wire.FrameV1
   alias MedFabric.Handheld.{Paired, Spool}
-  alias MedFabric.Handheld.Spool.Plan
+  alias MedFabric.Handheld.Spool.{Batch, Plan}
 
   setup do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
@@ -41,6 +41,19 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     assert :absent = Spool.get(c.spool, "audio", {0, 0})
   end
 
+  test "an absent production authority stops before the first sample even with negative monotonic time", c do
+    hub = :ets.new(:missing_source_authority, [:set, :public])
+    on_exit(fn -> if :ets.info(hub) != :undefined, do: :ets.delete(hub) end)
+    config = %{"device" => "fixture", "acquisition" => "acq", "boot" => "gateway-boot", "seed" => 1,
+      "spool" => c.root, "seconds" => 1, "origin_mono_us" => System.monotonic_time(:microsecond)}
+    source = Paired.sources(config)["audio"]
+    assert :ok = Paired.produce(config, c.spool, nil, hub, "audio", source)
+    assert %{"sequence" => 0, "sample" => 0, "done" => true, "interruption" => "authority_expired"} =
+      Spool.watermark(c.spool, "audio")
+    assert :absent = Spool.get(c.spool, "audio", {0, 0})
+    assert Spool.stats(c.spool).bytes == 0
+  end
+
   test "late committed ACK after local invalidation cannot reclaim or change watermark", c do
     put(c, 0, 0)
     initial = reply(receipt(c.spec, 0, 0, 1), 1, "old")
@@ -70,10 +83,10 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
 
     assert :ok =
              Spool.put_batch_and_advance(c.spool, c.root, "audio", [
-               {0, gap, 0, 4},
-               {0, frame(0, 4), 1, 5}
+               {0, gap, 0, 4}
              ])
 
+    assert :ok = Spool.put_batch_and_advance(c.spool, c.root, "audio", [{0, frame(0, 4), 1, 5}])
     initial = reply(receipt(c.spec, 0, 0, 1), 1, "current")
     assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, initial)
     assert :ok = Spool.ack(c.spool, "audio", initial["binding"], receipt(c.spec, 0, 4, 2))
@@ -206,7 +219,7 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     assert {:error, _} = Spool.start_link(root: c.root, limit: 4096)
     put(c, 0, 0)
     stop_supervised!(Spool)
-    path = Path.join([c.root, "audio", "0-0.rec"])
+    path = Path.join([c.root, "audio", "0-0.batch"])
     File.write!(path, "broken")
     assert {:error, _} = Spool.start_link(root: c.root, limit: 4096)
     assert File.read!(path) == "broken"
@@ -226,10 +239,11 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, initial)
     ack_path = Path.join([c.root, "audio", "ack.json"])
     persisted = File.read!(ack_path)
-    record = Path.join([c.root, "audio", "0-0.rec"])
+    record = Path.join([c.root, "audio", "0-0.batch"])
     {:ok, decoded} = FrameV1.decode(frame(0, 0))
     {:ok, changed} = FrameV1.encode(%{decoded | payload: <<7, 0>>})
-    File.write!(record, :crypto.hash(:sha256, changed) <> changed)
+    {:ok, bytes} = Batch.encode([changed])
+    File.write!(record, bytes)
 
     assert {:error, :source_record_changed} =
              Spool.ack(c.spool, "audio", initial["binding"], receipt(c.spec, 1, 1, 2))
@@ -241,7 +255,7 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
   test "an exact record replay still has to name its exact ending cursor", c do
     put(c, 0, 0)
 
-    assert {:error, :spool_conflict} =
+    assert {:error, :invalid_source_batch} =
              Spool.put_batch_and_advance(c.spool, c.root, "audio", [{0, frame(0, 0), 2, 99}])
 
     assert %{"sequence" => 1, "sample" => 1} = Spool.watermark(c.spool, "audio")
@@ -304,9 +318,9 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     end
   end
 
-  test "a partially installed capacity-limited batch recovers its actual prefix", c do
+  test "a capacity-limited batch refuses atomically with no successful prefix", c do
     stop_supervised!(Spool)
-    size = byte_size(frame(0, 0)) + 32
+    size = byte_size(frame(0, 0)) + 44
     spool = start_supervised!({Spool, root: c.root, limit: size})
     assert :ok = Spool.register(spool, c.spec)
 
@@ -316,15 +330,15 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
                {1, frame(1, 1), 2, 2}
              ])
 
-    assert %{"sequence" => 1, "sample" => 1} = Spool.watermark(spool, "audio")
-    assert {:ok, _} = Spool.get(spool, "audio", {0, 0})
+    assert %{"sequence" => 0, "sample" => 0} = Spool.watermark(spool, "audio")
+    assert :absent = Spool.get(spool, "audio", {0, 0})
     assert :absent = Spool.get(spool, "audio", {1, 1})
     stop_supervised!(Spool)
     spool = start_supervised!({Spool, root: c.root, limit: size})
     assert :ok = Spool.register(spool, c.spec)
     assert :ok = Paired.interrupt_after_restart(%{}, spool, "audio", c.spec)
 
-    assert %{"sequence" => 1, "sample" => 1, "interruption" => "source_reset"} =
+    assert %{"sequence" => 0, "sample" => 0, "interruption" => "source_reset"} =
              Spool.watermark(spool, "audio")
   end
 
@@ -336,8 +350,8 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
       raw = frame(seq, seq)
 
       File.write!(
-        Path.join([c.root, "audio", "#{seq}-#{seq}.rec"]),
-        :crypto.hash(:sha256, raw) <> raw
+        Path.join([c.root, "audio", "#{seq}-#{seq}.batch"]),
+        elem(Batch.encode([raw]), 1)
       )
     end
 
@@ -355,13 +369,90 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
   test "restart removes only uncommitted staging names and never installs their bytes", c do
     put(c, 0, 0)
     stop_supervised!(Spool)
-    pending = Path.join([c.root, "audio", "1-1.rec.tmp.AAAAAAAAAAAAAAAA"])
+    pending = Path.join([c.root, "audio", "1-1.batch.tmp.AAAAAAAAAAAAAAAA"])
     File.write!(pending, "partial bytes")
     spool = start_supervised!({Spool, root: c.root})
     assert :ok = Spool.register(spool, c.spec)
     assert %{"sequence" => 1, "sample" => 1} = Spool.watermark(spool, "audio")
     refute File.exists?(pending)
     assert {:ok, _} = Spool.get(spool, "audio", {0, 0})
+  end
+
+  test "partial ACK retains the immutable batch and restart replays its exact uncovered suffix", c do
+    items = for q <- 0..4, do: {q, frame(q, q), q + 1, q + 1}
+    assert :ok = Spool.put_batch_and_advance(c.spool, c.root, "audio", items)
+    path = Path.join([c.root, "audio", "0-0.batch"])
+    original = File.read!(path)
+    initial = reply(receipt(c.spec, 0, 0, 1), 1, "old")
+    assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, initial)
+    assert :ok = Spool.ack(c.spool, "audio", initial["binding"], receipt(c.spec, 2, 2, 2))
+    assert File.read!(path) == original
+    assert :sys.get_state(c.spool).files |> Map.values() |> Enum.all?(&(not Map.has_key?(&1, :raw)))
+    stop_supervised!(Spool)
+    spool = start_supervised!({Spool, root: c.root})
+    assert :ok = Spool.register(spool, c.spec)
+    assert {:ok, records} = Spool.read_batch(spool, "audio", {2, 2})
+    assert Enum.map(records, &elem(&1, 0)) == [{2, 2}, {3, 3}, {4, 4}]
+    assert File.read!(path) == original
+    fresh = reply(receipt(c.spec, 2, 2, 2), 1, "fresh")
+    assert {:ok, _} = Spool.activate(spool, "audio", c.spec, fresh)
+    assert :ok = Spool.ack(spool, "audio", fresh["binding"], receipt(c.spec, 5, 5, 3))
+    refute File.exists?(path)
+  end
+
+  test "wake registration coalesces commits and atomically clears a snapshot", c do
+    initial = reply(receipt(c.spec, 0, 0, 1), 1, "current")
+    assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, initial)
+    assert {:ok, token, _} = Spool.subscribe(c.spool, "audio", initial["binding"])
+    put(c, 0, 0)
+    put(c, 1, 1)
+    assert_receive {:spool_ready, _, ^token}
+    refute_receive {:spool_ready, _, ^token}, 10
+    assert {:ok, %{"sequence" => 2}} = Spool.snapshot(c.spool, token)
+    put(c, 2, 2)
+    assert_receive {:spool_ready, _, ^token}
+    assert :ok = Spool.invalidate(c.spool, initial["binding"])
+    assert {:error, :stale_subscription} = Spool.snapshot(c.spool, token)
+  end
+
+  test "MBQ1 checks count hash record framing and no trailing bytes", c do
+    raws = [frame(0, 0), frame(1, 1)]
+    assert {:ok, bytes} = Batch.encode(raws)
+    assert <<"MBQ1", 2::unsigned-big-32, _::binary>> = bytes
+    assert {:ok, records, _} = Batch.decode(bytes)
+    assert Enum.map(records, & &1.raw) == raws
+    for invalid <- [bytes <> <<0>>, binary_part(bytes, 0, byte_size(bytes) - 1), <<"MBQ1", 0::32, 0::256>>],
+      do: assert({:error, _} = Batch.decode(invalid))
+    assert {:error, :invalid_source_batch} = Spool.put_batch_and_advance(c.spool, c.root, "audio", [{0, frame(0, 0), 1, 1}, {3, frame(3, 3), 4, 4}])
+    assert %{"sequence" => 0} = Spool.watermark(c.spool, "audio")
+  end
+
+  test "produced watermark survives a full spool without pretending an uninstalled tail is local", c do
+    put(c, 0, 0)
+    assert :ok = Spool.finish_source(c.spool, "audio", 5, 5, "spool_full")
+    assert %{"sequence" => 1, "sample" => 1, "done" => true} = Spool.watermark(c.spool, "audio")
+    saved = Spool.read_json(Path.join([c.root, "audio", "source.json"]), nil)
+    assert saved["sequence"] == 5 and saved["sample"] == 5 and saved["interruption"] == "spool_full"
+  end
+
+  test "one root lock hosts independent exact stream owners", c do
+    root = Path.join(c.root, "independent")
+    {:ok, owner} = Spool.start_link(root: root, queue: "root")
+    {:ok, audio} = Spool.start_link(root: root, root_owner: owner, queue: "audio", limit: 62_914_560, record_limit: 90_000)
+    {:ok, ecg} = Spool.start_link(root: root, root_owner: owner, queue: "ecg", limit: 4_194_304, record_limit: 10_000)
+    try do
+      assert {:error, _} = Spool.start_link(root: root, root_owner: owner, queue: "audio")
+      assert :ok = Spool.register(audio, c.spec)
+      {_, ecg_spec} = Paired.sources(%{"device" => "fixture", "acquisition" => "acq", "boot" => "gateway-boot", "seed" => 1})["ecg"]
+      assert :ok = Spool.register(ecg, ecg_spec)
+      :ok = :sys.suspend(ecg)
+      assert :ok = Spool.put_batch_and_advance(audio, root, "audio", [{0, frame(0, 0), 1, 1}], 1000)
+      assert %{"sequence" => 1} = Spool.watermark(audio, "audio")
+      assert Spool.stats(audio).bytes > 0
+    after
+      if Process.alive?(ecg), do: :sys.resume(ecg)
+      for pid <- [audio, ecg, owner], Process.alive?(pid), do: GenServer.stop(pid)
+    end
   end
 
   defp put(c, q, first),
@@ -397,8 +488,6 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
       "journal_id" => "journal",
       "journal_generation" => to_string(gen),
       "journal_digest" => MedEx.Serialization.sha256(to_string(gen)),
-      "accepted_sequence" => to_string(q),
-      "accepted_sample" => to_string(sample),
       "durable_sequence" => to_string(q),
       "durable_sample" => to_string(sample)
     }

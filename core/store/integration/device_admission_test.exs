@@ -27,7 +27,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     tasks = for _ <- 1..2, do: Task.async(fn -> Postgres.migrate(c.db, c.uuid) end)
     assert Enum.map(tasks, &Task.await(&1, 10_000)) == [{:ok, :ok}, {:ok, :ok}]
 
-    assert {:ok, %{deployment_uuid: uuid, revision: 2, recovery_state: "current"}} =
+    assert {:ok, %{deployment_uuid: uuid, revision: 3, recovery_state: "current"}} =
              Postgres.identity(c.db)
 
     assert uuid == c.uuid
@@ -98,8 +98,8 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
              {:error, :active_profile_busy}
            ]
 
-    assert {:ok, :ok} =
-             AcquisitionSessions.freeze(c.db, paired, %{}, %{"fixture" => "explicit_clock"})
+    assert {:ok,%{phase: "settlement_pending"}} =
+             AcquisitionSessions.stop(c.db,"encounter",paired.id,"clinician")
 
     assert {:error, :active_profile_busy} =
              AcquisitionSessions.admit(
@@ -201,11 +201,11 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
       [resumed.id]
     )
 
-    assert {:error, :stale_binding} = AcquisitionSessions.heartbeat(c.db, resumed, "expired_poll")
-    assert {:error, :stale_binding} = DeviceCommands.poll(c.db, resumed, "expired_command_poll")
+    assert {:error, :authority_ended} = AcquisitionSessions.heartbeat(c.db, resumed, "expired_poll")
+    assert {:error, :authority_ended} = DeviceCommands.poll(c.db, resumed, "expired_command_poll")
   end
 
-  test "repeated open receipt keeps its row version and can still reopen a quiescent attempt",
+  test "repeated receipt is a no-op and never reopens a retired fence",
        c do
     {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello())
 
@@ -227,8 +227,6 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
       journal_id: "journal",
       journal_generation: 1,
       journal_digest: Serialization.sha256("initial"),
-      accepted_sequence: 0,
-      accepted_sample: 0,
       durable_sequence: 0,
       durable_sample: 0
     }
@@ -248,9 +246,10 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
 
     assert [[version, "open"]] = record.()
     assert [[^version, "open"]] = record.()
-    AcquisitionSessions.mark_attempt(c.db, attempt.fence, "quiescent")
-    assert [[new_version, "open"]] = record.()
-    refute new_version == version
+    assert {:ok,_}=AcquisitionSessions.settlement(c.db,bind.id,fn tx,_->AcquisitionSessions.mark_attempt(tx,attempt.fence,"quiescent") end)
+    assert [[retired_version,"quiescent"]]=record.()
+    refute retired_version==version
+    assert [[^retired_version,"quiescent"]]=record.()
   end
 
   test "a quiescent used fence needs a new admission generation before another writable attempt",
@@ -339,57 +338,23 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
              AcquisitionSessions.scoped(c.db, bind, fn _, _ -> :obsolete end)
   end
 
-  test "heartbeat and command exchange progress during a stalled admitted effect while revoke waits",
-       c do
-    {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello())
-    parent = self()
-
-    effect =
-      Task.async(fn ->
-        AcquisitionSessions.scoped(c.db, bind, fn tx, _ ->
-          send(parent, {:effect_locked, Postgres.backend_id(tx)})
-
-          receive do
-            :release -> :settled
-          after
-            10_000 -> raise "effect barrier was not released"
-          end
-        end)
-      end)
-
-    assert_receive {:effect_locked, backend}, 3000
-    heartbeat = Task.async(fn -> AcquisitionSessions.heartbeat(c.db, bind, "during_effect") end)
-    assert {:ok, %{nonce: "during_effect", remaining_ms: remaining}} = Task.await(heartbeat, 3000)
-    assert remaining in 1..30_000
-
-    request =
-      Task.async(fn ->
-        DeviceCommands.request(c.db, "encounter", bind.id, "clinician", "half")
-      end)
-
-    assert {:ok, :ok} = Task.await(request, 3000)
-    poll = Task.async(fn -> DeviceCommands.poll(c.db, bind, "command_during_effect") end)
-    assert {:ok, %{"type" => "command", "command" => command}} = Task.await(poll, 3000)
-    result = Task.async(fn -> DeviceCommands.result(c.db, bind, F.applied(command)) end)
-    assert {:ok, :ok} = Task.await(result, 3000)
-
-    revoke =
-      Task.async(fn ->
-        DeviceSessions.revoke(c.db, "encounter", "gateway", "paired_exam", "clinician")
-      end)
-
-    assert F.blocked_by?(c.db, backend)
-    send(effect.pid, :release)
-    assert {:ok, :settled} = Task.await(effect, 10_000)
-    assert {:ok, :ok} = Task.await(revoke, 10_000)
-    assert {:error, :stale_binding} = AcquisitionSessions.heartbeat(c.db, bind, "after_revoke")
-    assert {:error, :stale_binding} = DeviceCommands.poll(c.db, bind, "after_revoke")
-    assert {:error, :stale_binding} = DeviceCommands.result(c.db, bind, F.applied(command))
-
-    assert [["applied"]] =
-             AcquisitionSessions.rows(c.db, "SELECT state FROM device_commands WHERE id=$1", [
-               command["id"]
-             ])
+  test "same-acquisition lock waits time out without pretending revoke or renewal succeeded",c do
+    {:ok,bind}=AcquisitionSessions.admit(c.db,c.principal,F.hello())
+    parent=self()
+    holder=Task.async(fn ->
+      AcquisitionSessions.scoped(c.db,bind,fn tx,_ ->
+        send(parent,{:locked,Postgres.backend_id(tx)})
+        receive do :release -> :settled after 1_800 -> :settled end
+      end,:update)
+    end)
+    assert_receive {:locked,_},1_000
+    assert {:error,{:database_busy,:lock_not_available}}=AcquisitionSessions.heartbeat(c.db,bind,"waiter")
+    send(holder.pid,:release)
+    assert {:ok,:settled}=Task.await(holder,3_000)
+    assert {:ok,%{remaining_ms: remaining}}=AcquisitionSessions.heartbeat(c.db,bind,"after_return")
+    assert remaining>0
+    assert {:ok,:ok}=DeviceSessions.revoke(c.db,"encounter","gateway","paired_exam","clinician")
+    assert {:error,:stale_binding}=AcquisitionSessions.heartbeat(c.db,bind,"after_revoke")
   end
 
   test "typed PLX events replay exactly and conflicting identities cannot alter the frozen inventory",
@@ -411,12 +376,12 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
       "digest" => Serialization.digest([[event["event_id"], ack.fingerprint]])
     }
 
-    assert {:ok, :ok} =
-             AcquisitionSessions.freeze(c.db, bind, final, %{"fixture" => "explicit_clock"})
+    assert {:ok,%{phase: "settlement_pending"}} =
+             AcquisitionSessions.accept_final(c.db,bind,final,%{"fixture"=>"explicit_clock"})
+    assert {:ok,_}=AcquisitionSessions.settlement(c.db,bind.id,fn tx,s->AcquisitionSessions.freeze(tx,s) end)
+    assert {:error,:frozen_evidence}=MeasurementEvents.put(c.db,bind,event)
 
-    assert {:ok, ^ack} = MeasurementEvents.put(c.db, bind, event)
-
-    assert {:error, :inventory_conflict} =
+    assert {:error, :frozen_evidence} =
              MeasurementEvents.put(c.db, bind, F.event(bind.id, "late_event", 1))
 
     assert [[1]] = AcquisitionSessions.rows(c.db, "SELECT count(*) FROM measurement_events", [])
@@ -583,18 +548,16 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
           command
         end
 
-      assert {:ok, :ok} =
-               AcquisitionSessions.freeze(local.db, bind, %{}, %{"fixture" => "explicit_clock"})
+      assert {:ok,%{phase: "settlement_pending"}} =
+               AcquisitionSessions.stop(local.db,"encounter",bind.id,"clinician")
 
       {:ok, before} =
         AcquisitionSessions.settlement(local.db, bind.id, fn tx, _ ->
           AcquisitionSessions.facts(tx, bind.id)
         end)
 
-      assert {:ok, :ok} =
-               AcquisitionSessions.freeze(local.db, bind, %{}, %{
-                 "fixture" => "ignored_on_exact_retry"
-               })
+      assert {:ok,%{phase: "settlement_pending"}} =
+               AcquisitionSessions.completed(local.db,bind,%{})
 
       {:ok, after_retry} =
         AcquisitionSessions.settlement(local.db, bind.id, fn tx, _ ->

@@ -58,7 +58,9 @@ defmodule MedFabric.Acceptance.Soak do
     source = read_json(Path.join(dir, "source.json"))
     receipt = read_json(Path.join(dir, "ack.json"))["receipt"] || %{}
     durable = String.to_integer(receipt["durable_sample"] || "0")
-    produced = max(source["sample"] || 0, durable)
+    watermark = source["sample"] || 0
+    # P is sampled independently and may lag D; expose it separately from the proven lower bound.
+    produced = max(watermark, durable)
     target = seconds * hz
     expected = min(div((capture_ms || 0) * hz, 1_000), target)
 
@@ -66,6 +68,7 @@ defmodule MedFabric.Acceptance.Soak do
       target_samples: target,
       expected_samples: expected,
       produced_samples: produced,
+      produced_watermark_samples: watermark,
       durable_samples: durable,
       capture_lag_ms: lag(expected - produced, hz),
       durable_lag_ms: lag(expected - durable, hz),

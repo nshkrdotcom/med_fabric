@@ -44,7 +44,7 @@ defmodule MedFabric.Store.MeasurementEvents do
 
   defp active_event?(s, event),
     do:
-      s.profile == "plx_spot_check" and s.state in ["capturing", "finalizing"] and
+      s.profile == "plx_spot_check" and s.state == "capturing" and
         event["acquisition_id"] == s.id and event["source_ref"] == s.principal and
         event["boot_id"] == s.boot
 
@@ -52,6 +52,7 @@ defmodule MedFabric.Store.MeasurementEvents do
     if s.final_inventory && sequence >= String.to_integer(s.final_inventory["count"]),
       do: S.abort(tx, :inventory_conflict)
 
+    S.charge!(tx,s.id,event,:event)
     S.rows(
       tx,
       "INSERT INTO measurement_events(acquisition_id,event_id,seq,fingerprint,body) VALUES($1,$2,$3,$4,$5)",

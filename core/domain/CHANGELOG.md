@@ -1,3 +1,10 @@
+# Domain changelog
+
+## 0.4.0 - 2026-11-28
+
+Preserve pure native evidence/review semantics while binding current MedEx 0.5.0 typed contracts and the Exam 0.4.0 composition.
+
+This is a private component version, not a new public package.
 
 ## 0.2.0 - 2026-11-26
 

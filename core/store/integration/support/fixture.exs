@@ -94,7 +94,7 @@ defmodule MedFabric.Store.IntegrationFixture do
       end)
 
     %{
-      "api_revision" => 2,
+      "api_revision" => 3,
       "acquisition" => id,
       "encounter" => "encounter",
       "boot" => boot,
@@ -122,8 +122,8 @@ defmodule MedFabric.Store.IntegrationFixture do
       channels: [%{id: name, label: name, unit: :unknown, calibration: :unknown}],
       capabilities: %{
         encodings: [:s16le],
-        max_frame_samples: 960,
-        max_payload_bytes: 1920,
+        max_frame_samples: if(name == "audio",do: 960,else: 25),
+        max_payload_bytes: if(name == "audio",do: 1920,else: 50),
         replay: if(profile == "browser_microphone", do: :none, else: :durable_spool),
         commands: []
       }

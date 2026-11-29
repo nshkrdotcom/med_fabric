@@ -8,12 +8,10 @@ const asset=new URL("../priv/static/acquisition.js",import.meta.url);
 const module=await import("data:text/javascript;base64,"+Buffer.from(await readFile(asset,"utf8")+"\n//# sourceURL=browser-acquisition.js").toString("base64"));
 const {parseJSON,parseReceipt,observe,committedSuccessor,exactPrefix,handoff,frameHeader,BrowserAcquisition}=module;
 if(!globalThis.crypto)Object.defineProperty(globalThis,"crypto",{value:webcrypto});
-const path=process.env.MEDEX_RECEIPT_VECTORS||fileURLToPath(new URL("../../../../med_ex/core/med_core/test/fixtures/receipt_vectors_v2.json",import.meta.url));
-const corpusBytes=await readFile(path);
-assert.equal(createHash("sha256").update(corpusBytes).digest("hex"),"00e4b87285b26e995f5f0e3bff01c3cce5a8f3c4701e41d9f3981b73a197901b");
+const corpusBytes=await readFile(process.env.MEDEX_RECEIPT_VECTORS||fileURLToPath(new URL("../../../../med_ex/core/med_core/test/fixtures/receipt_vectors_v3.json",import.meta.url)));
+assert.equal(createHash("sha256").update(corpusBytes).digest("hex"),"36abb605ece072b8ad59e47c119975abb0c8bd17921605e707aac74e7d1adae7");
 const corpus=JSON.parse(corpusBytes);
-assert.equal(corpus.cases.length,51);
-for(const vector of corpus.cases)test("shared receipt corpus: "+vector.id,()=>{
+for(const vector of corpus.cases)test("shared nine-field receipt corpus: "+vector.id,()=>{
   let actual;
   try {
     switch(vector.operation){
@@ -24,13 +22,13 @@ for(const vector of corpus.cases)test("shared receipt corpus: "+vector.id,()=>{
       case "handoff":handoff(vector.previous,vector.proposed,vector.binding);actual="ok";break;
       default:throw new Error("Unknown corpus operation");
     }
-  } catch(error){actual=error.code||error.message;}
+  }catch(error){actual=error.code||error.message;}
   assert.equal(actual,vector.expected);
 });
-const base=corpus.cases[0].previous;
-const receipt=(q,n,g="3")=>({...base,accepted_sequence:String(q),durable_sequence:String(q),accepted_sample:String(n),durable_sample:String(n),journal_generation:g,journal_digest:"c".repeat(64)});
-const zero={...base,accepted_sequence:"0",durable_sequence:"0",accepted_sample:"0",durable_sample:"0",journal_generation:"1"};
-function acquisition(){const a=new BrowserAcquisition({encounter:"e",csrf:"test"});a.receipt=zero;a.authorityDeadline=performance.now()+30000;a.frames=15;a.bytes=262144;return a;}
+const base={stream_id:"audio",source_epoch:"0",descriptor_ref:"a".repeat(64),fence:"f",journal_id:"j",journal_generation:"1",journal_digest:"b".repeat(64),durable_sequence:"0",durable_sample:"0"};
+const receipt=(q,n,g="3")=>({...base,durable_sequence:String(q),durable_sample:String(n),journal_generation:g,journal_digest:"c".repeat(64)});
+const zero={...base};
+function acquisition(){const a=new BrowserAcquisition({encounter:"e",csrf:"test"});a.receipt=zero;a.authorityDeadline=performance.now()+30000;a.frames=28;a.wsBudget=28*1968;a.bytes=262144;return a;}
 function entry(q,first,count=960){const buffer=new ArrayBuffer(1968);return {sequence:String(q),first:String(first),count,buffer,sent:true,fingerprint:createHash("sha256").update(new Uint8Array(buffer,0,48+count*2)).digest("hex")};}
 test("strict bounded JSON rejects duplicates at every nesting depth and trailing/oversized/inexact data",()=>{
   for(const invalid of ['{"type":"durable","type":"accepted"}','{"receipt":{"fence":"a","fence":"b"}}','{"x":1,"\\u0078":2}','{} {}','{"x":9007199254740993}','{"x":1.0}','['.repeat(20)+'0'+']'.repeat(20),'"'+"a".repeat(16385)+'"'])assert.throws(()=>parseJSON(invalid));
@@ -55,8 +53,8 @@ test("stale connection replies cannot reclaim retained frames or change current 
   a.message(currentSocket,JSON.stringify({schema:module.SCHEMA,type:"durable",receipt:receipt(1,960),binding:{...a.binding,connection:"old"}}));
   assert.equal(a.pending.size,1);assert.equal(a.receipt,zero);
 });
-test("volatile accepted receipt never grants credit or reclaims a buffer",()=>{
-  const a=acquisition();a.socket={};a.binding={acquisition:"a",generation:"1",connection:"c"};a.pending.set("0",entry(0,0));a.inflight=1;
+test("obsolete accepted reply is rejected without granting credit or reclaiming buffers",()=>{
+  const a=acquisition();a.socket={close(){}};a.binding={acquisition:"a",generation:"1",connection:"c"};a.pending.set("0",entry(0,0));a.inflight=1;
   a.message(a.socket,JSON.stringify({schema:module.SCHEMA,type:"accepted",operation_id:"frame-0-0",transport_sha256:a.pending.get("0").fingerprint,binding:a.binding,receipt:{...zero,accepted_sequence:"1",accepted_sample:"960"}}));
   assert.equal(a.pending.size,1);assert.equal(a.inflight,1);
 });
@@ -69,7 +67,7 @@ test("MEX1 counters above 2^53 round trip exactly and overflow refuses before wr
 test("transport buffering and source-record credit are separate finite bounds",()=>{
   globalThis.WebSocket={OPEN:1};const a=acquisition();const sent=[];a.binding={};a.socket={readyState:1,bufferedAmount:0,send:bytes=>sent.push(bytes.length),close(){}};
   for(let q=0;q<30;q++)a.pending.set(String(q),entry(q,q*960));for(const e of a.pending.values())e.sent=false;
-  a.pump();assert.equal(sent.length,15);assert.equal(a.inflight,15);assert.equal(a.pending.size,30);
+  a.pump();assert.equal(sent.filter(v=>v!==undefined).length,29);assert.equal(a.inflight,28);assert.equal(a.pending.size,30);
   const blocked=acquisition();blocked.binding={};blocked.socket={readyState:1,bufferedAmount:blocked.wsBudget,send:()=>assert.fail("buffer limit ignored"),close(){}};blocked.pending.set("0",{...entry(0,0),sent:false});blocked.pump();assert.equal(blocked.inflight,0);
   a.cleanup();blocked.cleanup();
 });
@@ -100,7 +98,7 @@ test("producer does not start before its complete pool is admitted",()=>{
 test("historical ACK before local invalidation proves coverage but never extends authority",()=>{
   const a=acquisition();a.socket={};a.binding={acquisition:"a",generation:"1",connection:"old"};a.pending.set("0",entry(0,0));a.inflight=1;a.inflightBytes=1968;
   const deadline=a.authorityDeadline;
-  a.message(a.socket,JSON.stringify({schema:module.SCHEMA,type:"durable",operation_id:"checkpoint-current",binding:a.binding,receipt:receipt(1,960)}));
+  a.message(a.socket,JSON.stringify({schema:module.SCHEMA,type:"durable",binding:a.binding,receipt:receipt(1,960)}));
   assert.equal(a.pending.size,0);assert.equal(a.authorityDeadline,deadline);
   a.binding={...a.binding,connection:"new"};a.pending.set("1",entry(1,960));
   a.message(a.socket,JSON.stringify({schema:module.SCHEMA,type:"durable",binding:{...a.binding,connection:"old"},receipt:receipt(2,1920,"4")}));
@@ -123,4 +121,12 @@ test("stale heartbeat cannot renew authority before its full connection binding 
 test("malformed Unicode is rejected in strict JSON and receipt identity strings",()=>{
   assert.throws(()=>parseJSON('{"fence":"\\ud800"}'),/Unicode/);
   assert.throws(()=>parseReceipt({...zero,journal_id:"\ud800"}),/invalid_receipt/);
+});
+
+const wireBytes=await readFile(process.env.FABRIC_WIRE_VECTORS||fileURLToPath(new URL("../../../build_support/acquisition_vectors_v3.json",import.meta.url)));
+assert.equal(createHash("sha256").update(wireBytes).digest("hex"),"261cd30d8746a949f12dd858495bc728ff8156ee216704e8e94d384613513bae");
+for(const vector of JSON.parse(wireBytes).cases.filter(v=>v.browser))test("shared v3 host reply: "+vector.id,()=>{
+  const a=acquisition();
+  const validate=()=>a.replyShape(parseJSON(vector.raw));
+  if(vector.valid)assert.doesNotThrow(validate);else assert.throws(validate);
 });

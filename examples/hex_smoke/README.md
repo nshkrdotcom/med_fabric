@@ -4,12 +4,12 @@ This private Mix consumer installs exact coordinated candidates:
 
 | Package | Version | Artifact owner |
 |---|---|---|
-| med_ex | 0.4.0 | Weld prepared SDK |
-| med_ex_opus | 0.3.0 | Direct Mix provider |
+| med_ex | 0.5.0 | Weld prepared SDK |
+| med_ex_opus | 0.4.0 | Direct Mix provider |
 | med_ex_rtc | 0.3.0 | Direct Mix provider |
-| mf_exam | 0.3.0 | Weld prepared monolith |
-| mf_handheld | 0.3.0 | Direct Mix client |
-| mf_preview | 0.3.0 | Direct Mix sidecar |
+| mf_exam | 0.4.0 | Weld prepared monolith |
+| mf_handheld | 0.4.0 | Direct Mix client |
+| mf_preview | 0.4.0 | Direct Mix sidecar |
 
 Copy this directory to a directory outside both repositories. Resolve it against
 the authenticated signed candidate registry during qualification, then against
@@ -29,7 +29,7 @@ headers and loopback UDP are required. The Opus package verifies its pinned sour
 before every cache use. An explicitly selected offline source must be absolute,
 readable and match the pin.
 
-Tests check API revision 2, Exam-owned browser assets, absence of SDK browser
+Tests check API revision 3, Exam-owned browser assets, absence of SDK browser
 assets, a synthetic PLX reading through the SDK codec, and actual PCM encoding
 and RTP delivery through isolated Preview ownership and the concrete Opus/RTC
 capabilities. Preview uses a bounded purpose/source/generation/viewer capability;

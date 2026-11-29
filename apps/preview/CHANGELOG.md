@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-11-28
+
+- Select MedEx 0.5.0 and Opus 0.4.0 while retaining unchanged RTC 0.3.0.
+- Replace media polling/full subscriber scans with exact source-indexed latest
+  slots and bounded coalesced wakes/fanout.
+- Bind capabilities to current source kind/profile, generation, descriptor,
+  purpose and expiry; keep media distinct from authoritative evidence.
+- Bound request workers and preserve uncertain HTTP/peer/native cleanup capacity
+  until actual quiescence; remove timeout-based slot recycling.
+- Update generic frame/uint64 parsing, consecutive Opus operations, runtime
+  composition, isolation tests and current deployment documentation.
+
+All mandatory runtime/installed/native/soak gates must pass before publication.
+
 ## [0.3.0] - 2026-11-26
 
 ### Breaking changes
@@ -65,3 +79,5 @@ All notable changes to `mf_preview` will be documented in this file.
 [0.2.0]: https://github.com/nshkrdotcom/med_fabric/compare/mf_preview-v0.1.1...mf_preview-v0.2.0
 [0.1.1]: https://github.com/nshkrdotcom/med_fabric/compare/mf_preview-v0.1.0...mf_preview-v0.1.1
 [0.1.0]: https://github.com/nshkrdotcom/med_fabric/releases/tag/mf_preview-v0.1.0
+
+[0.4.0]: https://github.com/nshkrdotcom/med_fabric/compare/mf_preview-v0.3.0...mf_preview-v0.4.0

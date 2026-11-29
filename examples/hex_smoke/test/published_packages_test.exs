@@ -17,7 +17,7 @@ defmodule FabricHexSmoke.PublishedPackagesTest do
 
     assert Exam.call(Plug.Test.conn(:get, "/med_ex/pcm_worklet.js"), Exam.init([])).status == 404
     refute File.dir?(Application.app_dir(:med_ex, "priv/static/med_web"))
-    assert MedEx.Contract.api_revision() == 2
+    assert MedEx.Contract.api_revision() == 3
   end
 
   test "Handheld reads a synthetic spot check that round-trips through MedEx" do
@@ -130,6 +130,8 @@ defmodule FabricHexSmoke.PublishedPackagesTest do
       |> put_req_header("authorization", "Bearer " <> secret)
       |> put_req_header("x-acquisition", "hex-smoke")
       |> put_req_header("x-generation", "1")
+      |> put_req_header("x-source-kind", "device")
+      |> put_req_header("x-profile", "paired_exam")
       |> put_req_header("x-source-epoch", "0")
       |> put_req_header("x-descriptor-ref", String.duplicate("a", 64))
       |> Preview.call(Preview.init(config))

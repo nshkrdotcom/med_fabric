@@ -1,84 +1,118 @@
 # Exam architecture
 
-The package is composed once by Weld from Exam plus private Domain, Store and
-Interop. Handheld and Preview are direct Mix packages. Only base MedEx supplies
-shared technical receipt, stream, cursor, limit and immutable storage semantics.
+Exam 0.4.0 composes private Domain, Store and Interop through Weld. MedEx 0.5.0
+owns the generic stream, receipt, writer, storage, clock and verified-read
+contracts. Fabric owns acquisition v3, clinical authority, SQL and application
+phases. Handheld and Preview remain independent packages.
 
-| Owner | Responsibilities |
+## Effect admission
+
+The root guard holds a trusted service UID/path/inode identity, immutable
+`deployment-v3.json`, an exclusive OS lock and a fresh process incarnation.
+An independent guardian owns the lock helper before admission and monitors the
+root coordinator. Coordinator death cannot release the lock while detached
+filesystem workers remain alive. The coordinator monitors the guardian in turn.
+Both the lock file and marker are regular service-owned files with pinned inode
+identity. Trust or lock loss stops the writable VM. Graceful shutdown waits for
+actual proof callers and manifest installers to complete normally, then waits
+for the lock helper's successful exit. Abnormal physical-owner death remains
+fail-stop. A fresh startup must reacquire and reconcile the root.
+
+A stream owner takes its root gate before any acquisition scope. `push/3` and
+`record_gap/3` validate and stage in memory and return `Staged`; they do not
+checkout SQL or publish a receipt. `CheckpointSchedule` flushes the oldest
+pending group within 250 ms and drains immediately when pressure would make
+the next dequeue unsafe. Empty checkpoints return the existing durable receipt.
+
+Each nonempty group enters the eight-connection effect pool. Its monotonic
+admission start is captured before checkout and lock acquisition. Under the
+locked current principal, encounter, grant/session, generation and lease, Exam
+computes the one cutoff from the earliest remaining database authority and the
+short admission budget. It passes that original `admit_by`, plus a separate
+bounded `wait_until`, to the SDK. The transaction remains open while the admitted
+exact group finishes and its receipt is projected. Later groups require new
+authorization. A SQL rollback cannot undo physical journal progress.
+
+Recovery retires actual writer ownership and takes the SDK attempt lock before
+interpreting storage. A timed-out worker or dead coordinator does not prove
+quiescence. Gates and reservations remain unavailable until actual recovery
+proves cleanup. Even an unpublished attempt with no journal must acquire the
+SDK recovery lock before being classified as inactive; its retained files are
+charged to physical quota and are not source evidence.
+
+## Reserved resources
+
+The four-connection control pool is separate from the effect pool. Try-only
+root permits are acquired before checkout: at most two ordinary scopes and
+three total scopes, and at most one ordinary and one urgent scope for each
+exact acquisition. Encounter-wide operations reserve the complete bounded set
+and recheck it after the encounter lock. PostgreSQL lock waits are bounded.
+Normal commit/rollback and check-in release permits; uncertain cleanup retains
+them. Stop, expiry, closure and revocation use the urgent class.
+
+Only one active acquisition is admitted at a root, with at most two native
+writers. Finalization concurrency defaults to two, is configurable from one
+to eight, and is limited to one while capture is active. Memory, allocated disk
+blocks and directory entries are checked together with outstanding reservations.
+Retained attempts and unknown files are never silently deleted for quota.
+The default memory budget is 2 GiB; disk defaults to 16 GiB and four million
+entries. The 512 MiB per-owner admission allowance is a conservative engineering
+budget that must be measured in native qualification.
+
+## Persisted phases
+
+| Phase | Allowed durable work |
 | --- | --- |
-| `MedFabric.Domain` | Pure native evidence validation, exact values and review plans |
-| `MedFabric.Store` | Explicit `db`/`tx`, all SQL, revision-2 authority, immutable native facts, outbox attempts and restore accounting |
-| `MedFabric.Interop` | Mapping after native commit, bounded HTTP and typed remote confirmation |
-| `MedFabric.Exam` | Authentication, common acquisition effects, root ownership, manifest installation, UI and worker composition |
-| `MedEx` | Canonical technical receipt/limits, one fenced writer and verified file evidence |
-| `mf_preview` | Optional media process with its own concrete codec/RTC resources |
+| `capturing` | Authorized source events, controls and exact waveform groups |
+| `settlement_pending` | Quiescence, recovery of already admitted effects, command closure, terminal settlement and the one freeze |
+| `finalizing` | Verification attempt metadata and exact promotion; frozen evidence is immutable |
+| `verification_blocked` | Read-only disclosure or an explicit retry of the same frozen digest |
+| `integrity_blocked` | Read-only disclosure; pre-freeze historical recovery may still establish actual quiescence |
+| `sealed` | Read-only evidence/status and separately authorized clinical review |
 
-## Acquisition lifecycle
+A reserved acquisition exists before source admission and is not a wire capture
+phase. An expired reservation with no source evidence cannot invent a waveform.
+Source hello and terminal status may rebind to a current authorized disclosure
+session after capture has frozen; they do not renew the expired capture lease.
 
-`MedFabric.Exam.Acquisition` is the pure host transition owner. Store persists the
-source-principal model, authority/generation, attempt reservations, receipts and
-frozen source facts. `AcquisitionIngress` runs explicit side effects through
-MedEx. Device and browser sockets enforce their transport/authentication details
-and use that shared protocol; neither implements a second recorder or technical
-receipt progression policy.
+Final acceptance checks the exact waveform terminals or PLX inventory before
+closing new source admission. Requested commands close as rejected; dispatched
+commands without a proven outcome close as unknown. The finalizer settles old
+effects, then stores exactly one canonical input of at most 16 MiB containing
+frozen authority, source descriptors, attempt receipts, events, commands and
+clock facts. Ordinary mutations reserve 64 KiB and 16 rows for closure.
 
-The lock order is stream effect gate, then Store scope. A PostgreSQL rollback
-does not undo journal bytes. After an unknown effect, retire the old writer,
-prove actual worker/OS quiescence and recover storage before issuing new
-ownership or promoting a manifest. A database reservation without actual storage
-is not a predecessor. An old authenticated acknowledgment proves historical
-coverage only while its exact local binding remains active.
+A bounded worker reads that input once and verifies each terminal journal and
+all referenced objects outside SQL. The SDK installs a canonical terminal
+index. Exam builds and installs one canonical manifest of at most 64 MiB.
+A single SQL compare-and-set checks the root incarnation, freeze identity and
+digest, phase, exact terminal receipts and exact installed outputs, then writes
+the final manifest reference and `sealed` phase. There is no candidate/staging
+table and no durable transport observation table. Source polling never reruns
+verification. Automatic verification and known resource refusals share one persisted budget
+of two attempts. Exhaustion after freeze becomes `verification_blocked`, and an
+operator retry must name the same frozen digest. Exhaustion before freeze is
+unavailable settlement: `integrity_blocked` with `settlement_resource_capacity`.
+It cannot enter verification without a frozen input or use a nil-digest retry.
+An absolute five-minute deadline quarantines a still running physical owner;
+a late result cannot promote the blocked phase.
 
-## Evidence and decisions
+## Clinical and optional work
 
-`AcquisitionManifest` builds canonical bytes from verified terminal indexes and
-frozen authoritative facts. Stage, immutable install and database promotion are
-separate recovery-aware steps. `AcquisitionWorkflow` serves exact verified
-segments with descriptor-derived headers; the immutable manifest digest binds
-review ranges. The host never reads private journal formats to bypass SDK proof.
+Domain creates pure native review plans. Store locks exact evidence and commits
+review, observations and pending delivery intents together. Interop maps only
+committed observations; the outbox preserves exact destinations, resources,
+external identifiers and attempt history across uncertain remote outcomes.
 
-Domain produces native review plans without database or FHIR effects. Store
-locks the encounter and exact evidence, checks content/actor/request identity,
-then commits decision, observations and pending delivery intents together.
-Manual evidence uses native foreign keys and source XOR constraints rather than
-a fake acquisition. Closed encounters deny new decisions while preserving exact
-authorized replay of already committed outcomes.
+Live ECG is published only after authoritative commit to exact registered
+source slots. Optional Preview has source-indexed latest slots, payload-free
+coalesced wakes, fixed feed workers and separate signaling grants. Feed
+candidates older than 200 ms are dropped. An absolute watchdog stops the actual
+HTTP owner; an unknown cleanup quarantines that slot. Linked request owners
+cannot survive a Gateway restart and overlap replacement capacity.
 
-## Outbox and external effects
-
-`DeliveryWorker` maps native observations outside the acceptance transaction.
-Store pins destination, references, mapping version, canonical resource bytes,
-fingerprint and the deployment-scoped external identifier before dispatch.
-Claims and results are bound to an immutable attempt ID. Confirmation is
-monotonic, and conflict/unresolved/blocked/retryable are distinct persistent
-outcomes.
-
-Safe repeat requires proven noncommit with no stale sender, or qualified atomic
-conditional create covering every possible outstanding request. Safe confirmation
-also requires exact remote identity/content and no outstanding unsafe duplicate
-possibility. One matching remote record does not alone settle a delayed unsafe
-sender. Recovery and remediation preserve all pins and external identifiers.
-
-`AcquisitionRecovery` is the non-listening host entry point for a blocked restore.
-It gathers actual root-bound SDK journal proofs and installed manifest bytes
-under the same stream effect gates, detects unknown artifact directories and
-passes the verified inventory to Store's exact catalog reconciliation. A coherent
-older database alone cannot authorize writable continuation.
-
-## Startup, restore and optional effects
-
-The host is the sole capture service holding its service-owned filesystem root
-and real OS lock. Startup validates installed SQL/assets, schema fingerprint,
-deployment UUID, root epoch and recovery state before enabling the listener.
-There is no simultaneous writable clone or multi-node failover. A restore must
-account for later durable native/remote effects and reclaimed producer records;
-missing authoritative accounting blocks the scope or entire deployment.
-
-Preview feed and ECG publication follow authoritative commit. Their loss cannot
-prevent raw acquisition. Preview has short-lived signed, actor/session/source-
-bound authority and a deadline checked at actual RTC submission. Direct browser
-talkback is independently renewed cooperative media and cannot promise forced
-server termination of an established noncooperating peer-to-peer connection.
-
-See the repository failure matrix and release guide for the concrete fault,
-independent-host, detached-archive and native performance acceptance gates.
+Recovery uses the current SQL catalog and public SDK proofs under stream gates.
+It refuses unexplained namespace entries and post-cutpoint effects. A valid
+orphan manifest must match the one known frozen input and exact actual evidence;
+it is never publication authority by itself. Restoring an older database cannot
+erase later native, source or remote effects.

@@ -51,7 +51,7 @@ defmodule MedFabric.Exam.MixProject do
     med_ex_dep =
       if Code.ensure_loaded?(MedFabric.BuildSources),
         do: MedFabric.BuildSources.med_ex_dependency(:med_ex),
-        else: {:med_ex, "~> 0.4.0"}
+        else: {:med_ex, "~> 0.5.0"}
 
     [
       {:mf_domain, path: "../../core/domain"},
@@ -59,6 +59,8 @@ defmodule MedFabric.Exam.MixProject do
       {:mf_interop, path: "../../core/interop"},
       med_ex_dep,
       {:decimal, "~> 3.2.0"},
+      {:req, "~> 0.7.5"},
+      {:finch, "~> 0.25.0"},
       {:phoenix, "~> 1.8.17"},
       {:phoenix_html, "~> 4.4"},
       {:phoenix_live_view, "~> 1.2.15"},

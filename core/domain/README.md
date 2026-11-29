@@ -7,8 +7,8 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/core/domain/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-`mf_domain` 0.2.0 is a private source component composed into public `mf_exam`
-0.3.0. It is not a seventh package. Its pure functions own native clinical
+`mf_domain` 0.4.0 is a private source component composed into public `mf_exam`
+0.4.0. It is not a seventh package. Its pure functions own native clinical
 eligibility and review plans, without PostgreSQL, Phoenix or HTTP effects.
 
 - `Evidence` constructs and validates immutable manual pulse evidence with
@@ -36,6 +36,6 @@ later in Interop does not retroactively invalidate native acceptance.
 Run `mix test`, `mix credo --strict`, Dialyzer and ExDoc in this component. The
 private `examples/clinical_core` consumer exercises Domain/Store/Interop with two
 explicit databases and real FHIR without importing Exam. See the repository
-[clinical-core guide](https://github.com/nshkrdotcom/med_fabric/blob/mf_exam-v0.3.0/guides/clinical_core.md).
+[clinical-core guide](https://github.com/nshkrdotcom/med_fabric/blob/mf_exam-v0.4.0/guides/clinical_core.md).
 
 **License:** [MIT](LICENSE).

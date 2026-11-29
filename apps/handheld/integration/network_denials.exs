@@ -14,7 +14,7 @@ descriptors =
   end)
 
 hello = %{
-  "api_revision" => 2,
+  "api_revision" => 3,
   "acquisition" => config["acquisition"],
   "encounter" => config["encounter"],
   "profile" => "paired_exam",
@@ -40,7 +40,7 @@ Transport.close(wrong)
 :ok =
   Transport.send_frame(
     invalid,
-    {:text, ~s({"schema":"medex.acquisition.v2","type":"hello","type":"heartbeat"})}
+    {:text, ~s({"schema":"medfabric.acquisition.v3","type":"hello","type":"heartbeat"})}
   )
 
 denied.(Transport.recv(invalid))
@@ -114,14 +114,13 @@ end
 {final_control, final_admission} = readmit.()
 {{:ok, %{"type" => "durable", "binding" => binding}}, stream} = open.(fields.(final_admission))
 :ok = Transport.send_frame(stream, {:binary, raw})
-{:ok, %{"type" => "accepted", "binding" => ^binding}} = Transport.recv(stream)
 
 {:ok,
  %{
    "type" => "durable",
    "binding" => ^binding,
    "receipt" => %{"durable_sample" => "1", "source_epoch" => "2"}
- }} = Transport.recv(stream)
+ }} = Transport.request(stream, "checkpoint", %{"binding" => binding})
 
 {:ok, changed} = FrameV1.encode(%{frame | payload: <<6::little-16>>})
 :ok = Transport.send_frame(stream, {:binary, changed})

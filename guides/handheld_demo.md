@@ -14,7 +14,7 @@ spot-check delivery proof.
 
 Full native and 1740-second soak runs require `--artifacts` with all six exact
 archive identities and the two prepared Weld identities, as described in the
-[release guide](releasing_exam.md#exact-archive-inputs-for-native-gates). The
+[release guide](releasing_exam.md#candidate-construction-and-installed-proof). The
 runner creates external Hex consumers and rechecks their installed bytes before
 starting each role. The direct acceptance entry point receives those directories
 through `--installed-consumers`; it cannot label source-only full or long soak
@@ -31,7 +31,7 @@ publication. Preserve sanitized evidence and all unresolved outcomes.
 
 When the first durable waveform reply is lost, Handheld can recover without a
 saved ACK. It verifies the authenticated predecessor handoff and all covered
-local records before persisting the recovered ACK and reclaiming any bytes.
+local batch records before persisting the recovered ACK and reclaiming any bytes.
 The gateway boot identifies the paired acquisition. Each peripheral retains its
 own clock boot identity in the stream descriptor.
 

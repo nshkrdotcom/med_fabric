@@ -1,7 +1,6 @@
 defmodule MedFabric.Preview.Capability do
   @moduledoc "Purpose-bound Exam authority. Deadlines are conservative local monotonic values."
-  alias MedEx.{CanonicalJSON, ContractRules}
-  alias MedEx.Wire.Control
+  alias MedEx.{CanonicalJSON, ContractRules, Serialization}
 
   @keys ~w(purpose acquisition source_kind profile generation source_epoch descriptor_ref viewer viewer_session issued_at_ms expires_at_ms nonce)
   @enforce_keys [
@@ -32,12 +31,12 @@ defmodule MedFabric.Preview.Capability do
          {:ok, claims} when is_map(claims) <- CanonicalJSON.decode(raw),
          true <- Enum.sort(Map.keys(claims)) == Enum.sort(@keys),
          true <- valid_scope?(claims, acquisition),
-         {:ok, generation} <- Control.uint64(claims["generation"]),
+         {:ok, generation} <- Serialization.parse_uint64(claims["generation"]),
          true <- generation > 0 and generation <= 0x7FFFFFFFFFFFFFFF,
-         {:ok, epoch} <- Control.uint64(claims["source_epoch"]),
+         {:ok, epoch} <- Serialization.parse_uint64(claims["source_epoch"]),
          true <- epoch <= 0xFFFFFFFF,
-         {:ok, issued} <- Control.uint64(claims["issued_at_ms"]),
-         {:ok, expires} <- Control.uint64(claims["expires_at_ms"]),
+         {:ok, issued} <- Serialization.parse_uint64(claims["issued_at_ms"]),
+         {:ok, expires} <- Serialization.parse_uint64(claims["expires_at_ms"]),
          true <- issued <= now + error and expires > issued and expires - issued <= 25_000,
          true <- expires <= 9_007_199_254_740_991 and expires - now - error > 0 do
       {:ok,

@@ -35,6 +35,11 @@ defmodule MedFabric.Preview.PeerTest do
     refute log =~ secret
     refute log =~ "candidate:"
     refute log =~ "v=0"
+    # Unknown native negotiation cleanup keeps capacity quarantined until the
+    # independent fixture has observed actual RTC and Port retirement above.
+    assert {:error, :retiring} = Feed.reserve(grant, true)
+    :ok = Supervisor.terminate_child(MedFabric.Preview.Supervisor, Feed)
+    assert {:ok, _} = Supervisor.restart_child(MedFabric.Preview.Supervisor, Feed)
   end
 
   test "expired peer startup is a quiet structured refusal with no owner link" do
@@ -82,7 +87,7 @@ defmodule MedFabric.Preview.PeerTest do
     :ok = :sys.resume(peer)
     assert_receive {:DOWN, ^ref, :process, ^peer, :normal}, 2_000
     refute_receive {:ex_webrtc, ^receiver, {:rtp, _, _, _}}, 250
-    assert Feed.take(Capability.key(grant)) == :empty
+    assert :ets.lookup(:mf_preview_sources, Capability.source(grant)) == []
   end
 
   defp connect(lifetime_ms \\ 25_000) do

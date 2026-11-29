@@ -1,6 +1,6 @@
 defmodule MedFabric.Handheld.SessionCleanupTest do
   use ExUnit.Case, async: true
-  alias MedFabric.Handheld.{Session, Transport}
+  alias MedFabric.Handheld.{Paired, Session, Transport}
 
   setup do
     root =
@@ -18,10 +18,10 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
   test "session dimensions reject clean completion before drain and invalidate authority on disconnect" do
     initial = %{phase: :disconnected, binding: nil, authority_deadline: nil, stopped: false}
     assert {:ok, resuming} = Session.transition(initial, :resume, 0)
-    assert {:error, _} = Session.transition(resuming, {:admitted, %{}, 0}, 1)
+    assert {:error, _} = Session.transition(resuming, {:admitted, %{}, 0, "capturing"}, 1)
 
     assert {:ok, active} =
-             Session.transition(resuming, {:admitted, %{"connection" => "current"}, 100}, 1)
+             Session.transition(resuming, {:admitted, %{"connection" => "current"}, 100, "capturing"}, 1)
 
     assert {:error, _} = Session.transition(active, {:sealed, String.duplicate("a", 64)}, 2)
     assert {:ok, lost} = Session.transition(active, :transport_lost, 2)
@@ -33,6 +33,76 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
              Session.transition(finalizing, {:sealed, String.duplicate("a", 64)}, 4)
 
     assert complete.phase == :complete
+  end
+
+  test "every authenticated frozen phase bypasses capture and carries no source authority" do
+    initial = %{phase: :disconnected, binding: nil, authority_deadline: nil, stopped: false}
+    binding = %{"acquisition" => "acq", "profile" => "paired_exam", "generation" => "2", "connection" => "successor"}
+
+    for phase <- ~w(settlement_pending finalizing sealed verification_blocked integrity_blocked) do
+      assert {:ok, state} = Session.transition(initial, {:admitted, binding, 100, phase}, 1)
+      assert state.phase == :finalizing and state.stopped == true
+      assert state.binding == binding and state.authority_deadline == nil
+      assert {:ok, {:finalize, fields}} = Session.admission_plan("paired_exam", phase, :unknown)
+      assert fields == %{}
+      assert {:error, :invalid_session_transition} = Session.transition(state, :source_stopped, 2)
+      assert {:ok, complete} = Session.transition(state, {:sealed, String.duplicate("a", 64)}, 200)
+      assert complete.phase == :complete
+    end
+
+    assert {:ok, :capture} = Session.admission_plan("paired_exam", "capturing", :unknown)
+    assert {:error, :invalid_admission_phase} = Session.admission_plan("paired_exam", "reserved", :unknown)
+  end
+
+  test "frozen PLX polls preserve the original inventory and never replace missing evidence with empty", %{tmp_dir: root} do
+    inventory = [["event-1", String.duplicate("a", 64)], ["event-2", String.duplicate("b", 64)]]
+    path = Path.join(root, "inventory.json")
+    File.mkdir!(Path.join(root, "events"))
+    seal = Path.join([root, "events", "seal.json"])
+    raw_event = Path.join([root, "events", "0.rec"])
+    File.write!(raw_event, "retained-local-evidence")
+    assert {:error, :final_inventory_missing} = Session.final_inventory(root)
+
+    for phase <- ~w(settlement_pending finalizing sealed verification_blocked integrity_blocked) do
+      assert {:error, :invalid_final_inventory} = Session.admission_plan("plx_spot_check", phase, :unknown)
+      assert {:ok, {:finalize, fields}} = Session.admission_plan("plx_spot_check", phase, inventory)
+      assert fields == %{"count" => "2", "digest" => MedEx.Serialization.digest(inventory)}
+      assert {:ok, {:finalize, empty}} = Session.admission_plan("plx_spot_check", phase, [])
+      assert empty == %{"count" => "0", "digest" => MedEx.Serialization.digest([])}
+    end
+
+    bytes = JSON.encode!(inventory)
+    File.write!(path, bytes)
+    assert {:ok, ^inventory} = Session.final_inventory(root)
+    File.write!(seal, bytes)
+    assert {:ok, ^inventory} = Session.final_inventory(root)
+    File.rm!(path)
+    assert {:ok, ^inventory} = Session.final_inventory(root)
+    File.write!(path, JSON.encode!(Enum.reverse(inventory)))
+    assert {:error, :final_inventory_conflict} = Session.final_inventory(root)
+    File.write!(path, bytes)
+    assert File.read!(seal) == bytes
+    assert File.read!(raw_event) == "retained-local-evidence"
+
+    for invalid <- [nil, %{}, [["duplicate", String.duplicate("a", 64)], ["duplicate", String.duplicate("b", 64)]], [["event", "not-a-digest"]]] do
+      assert {:error, :invalid_final_inventory} = Session.admission_plan("plx_spot_check", "finalizing", invalid)
+    end
+  end
+
+  test "actual source descriptors preflight through current SDK limits and bounded wire envelopes" do
+    config = %{"device" => "device", "encounter" => "exam", "acquisition" => "acq", "boot" => "boot",
+      "profile" => "paired_exam", "seed" => 1}
+
+    for variant <- [false, true] do
+      selected = Map.put(config, "variant", variant)
+      sources = Paired.sources(selected)
+      assert :ok = Session.preflight(selected, sources)
+      assert :ok = Session.preflight(Map.put(selected, "spool_limits", %{"audio" => 1_100_000}), sources)
+      assert {:error, _} = Session.preflight(Map.put(selected, "max_credit_bytes", 1), sources)
+      assert {:error, _} = Session.preflight(Map.put(selected, "spool_limits", %{"audio" => 1_048_576}), sources)
+    end
+
+    assert :ok = Session.preflight(Map.put(config, "profile", "plx_spot_check"), %{})
   end
 
   test "invalid credential configuration creates no owners or spool evidence", %{tmp_dir: root} do
@@ -92,10 +162,10 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
 
     File.write!(
       Path.join(spool, "namespace.json"),
-      JSON.encode!(%{"schema" => "mf_handheld.spool", "revision" => 2})
+      JSON.encode!(%{"schema" => "mf_handheld.spool", "revision" => 3})
     )
 
-    marker = JSON.encode!(%{"boot" => "boot-1", "acquisition" => "acq", "api_revision" => 2})
+    marker = JSON.encode!(%{"boot" => "boot-1", "acquisition" => "acq", "api_revision" => 3})
     File.write!(Path.join(spool, "source_started.json"), marker)
 
     config = %{
@@ -121,7 +191,7 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
         "profile" => "plx_spot_check",
         "boot" => "boot-other",
         "origin_us" => 123_456,
-        "api_revision" => 2
+        "api_revision" => 3
       })
 
     File.write!(Path.join(spool, "identity.json"), wrong_identity)
@@ -159,7 +229,7 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     for invalid <- [
           nil,
           Map.put(identity, "server", "ws://localhost"),
-          Map.put(identity, "api_revision", 2.0)
+          Map.put(identity, "api_revision", 3.0)
         ] do
       bytes = JSON.encode!(invalid)
       File.write!(identity_path, bytes)

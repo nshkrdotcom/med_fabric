@@ -2,7 +2,7 @@
 CREATE TABLE deployment_identity (
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
  deployment_uuid uuid NOT NULL UNIQUE,
- revision integer NOT NULL CHECK(revision=2),
+ revision integer NOT NULL CHECK(revision=3),
  schema_fingerprint text NOT NULL,
  migration_sha256 text NOT NULL CHECK(migration_sha256 ~ '^[0-9a-f]{64}$'),
  recovery_state text NOT NULL DEFAULT 'current' CHECK(recovery_state IN ('current','blocked')),
@@ -48,13 +48,19 @@ CREATE TABLE acquisitions (
  source_kind text NOT NULL CHECK(source_kind IN ('device','browser')),
  principal text NOT NULL,
  profile text NOT NULL CHECK(profile IN ('paired_exam','plx_spot_check','browser_microphone')),
- state text NOT NULL CHECK(state IN ('reserved','capturing','finalizing','staged','promoted','interrupted','quarantined')),
+ state text NOT NULL CHECK(state IN ('reserved','capturing','settlement_pending','finalizing','sealed','integrity_blocked','verification_blocked')),
+ disposition text CHECK(disposition IN ('finished','interrupted','failed','no_evidence')),
+ blocked_reason text CHECK(blocked_reason IS NULL OR length(blocked_reason)<=256),
+ verification_attempts integer NOT NULL DEFAULT 0 CHECK(verification_attempts BETWEEN 0 AND 2),
+ evidence_bytes bigint NOT NULL DEFAULT 0 CHECK(evidence_bytes BETWEEN 0 AND 16777216),
+ fact_count integer NOT NULL DEFAULT 0 CHECK(fact_count BETWEEN 0 AND 16384),
+ event_count integer NOT NULL DEFAULT 0 CHECK(event_count BETWEEN 0 AND 4096),
  parent_acquisition_id text REFERENCES acquisitions(id), created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  UNIQUE(encounter_id,id), CHECK((source_kind='browser')=(profile='browser_microphone'))
 )
 -- statement
 CREATE UNIQUE INDEX one_active_profile ON acquisitions(encounter_id,profile)
- WHERE state IN ('reserved','capturing','finalizing','staged')
+ WHERE state IN ('reserved','capturing','settlement_pending','finalizing','verification_blocked')
 -- statement
 CREATE TABLE browser_creations (
  encounter_id text NOT NULL, actor text NOT NULL, request_id text NOT NULL,
@@ -74,7 +80,7 @@ CREATE TABLE acquisition_sessions (
  connection_state text NOT NULL DEFAULT 'absent' CHECK(connection_state IN ('absent','authenticated','active','disconnected')),
  expires_at timestamptz NOT NULL, maximum_at timestamptz NOT NULL,
  final_inventory jsonb, frozen_at timestamptz, frozen_generation bigint,
- CHECK((frozen_at IS NULL AND frozen_generation IS NULL AND final_inventory IS NULL) OR (frozen_at IS NOT NULL AND frozen_generation IS NOT NULL AND final_inventory IS NOT NULL)),
+ CHECK((frozen_at IS NULL AND frozen_generation IS NULL) OR (frozen_at IS NOT NULL AND frozen_generation IS NOT NULL AND final_inventory IS NOT NULL)),
  FOREIGN KEY(encounter_id,id) REFERENCES acquisitions(encounter_id,id),
  FOREIGN KEY(encounter_id,device_id,profile) REFERENCES device_grants(encounter_id,device_id,profile),
  FOREIGN KEY(browser_session,encounter_id,patient_actor) REFERENCES browser_sessions(id,encounter_id,actor),
@@ -85,12 +91,16 @@ CREATE TABLE acquisition_sessions (
 CREATE TABLE stream_attempts (
  acquisition_id text NOT NULL REFERENCES acquisitions(id), stream text NOT NULL CHECK(stream IN ('audio','ecg')),
  number integer NOT NULL CHECK(number IN (1,2)), generation bigint NOT NULL CHECK(generation>0),
- fence text PRIMARY KEY, attempt_state text NOT NULL DEFAULT 'reserved' CHECK(attempt_state IN ('reserved','open','quiescent','terminal','unknown')),
- receipt jsonb CHECK(receipt IS NULL OR (jsonb_typeof(receipt)='object' AND receipt->>'accepted_sequence'=receipt->>'durable_sequence' AND receipt->>'accepted_sample'=receipt->>'durable_sample')),
+ fence text PRIMARY KEY, attempt_state text NOT NULL DEFAULT 'reserved' CHECK(attempt_state IN ('reserved','open','quiescent','terminal_recorded','terminal','unknown')),
+ receipt jsonb CHECK(receipt IS NULL OR jsonb_typeof(receipt)='object'),
+ terminal_status text CHECK(terminal_status IN ('finished','interrupted','failed')),
+ terminal_reason text,
  sealed_index jsonb, index_digest text CHECK(index_digest IS NULL OR index_digest ~ '^[0-9a-f]{64}$'),
  UNIQUE(acquisition_id,stream,generation),
  CHECK((sealed_index IS NULL AND index_digest IS NULL) OR (sealed_index IS NOT NULL AND index_digest IS NOT NULL)),
- CHECK(attempt_state<>'terminal' OR (receipt IS NOT NULL AND index_digest IS NOT NULL))
+ CHECK(attempt_state<>'terminal' OR (receipt IS NOT NULL AND index_digest IS NOT NULL)),
+ CHECK(attempt_state NOT IN ('terminal_recorded','terminal') OR (receipt IS NOT NULL AND terminal_status IS NOT NULL)),
+ CHECK(attempt_state<>'terminal_recorded' OR (sealed_index IS NULL AND index_digest IS NULL))
 )
 -- statement
 CREATE TABLE acquisition_facts (
@@ -98,15 +108,9 @@ CREATE TABLE acquisition_facts (
  kind text NOT NULL, fact jsonb NOT NULL, recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
 )
 -- statement
-CREATE TABLE transport_observations (
- fence text NOT NULL REFERENCES stream_attempts(fence), sequence bigint NOT NULL CHECK(sequence>=0),
- raw_digest text NOT NULL CHECK(raw_digest ~ '^[0-9a-f]{64}$'), received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
- PRIMARY KEY(fence,sequence)
-)
--- statement
 CREATE TABLE measurement_events (
  acquisition_id text NOT NULL REFERENCES acquisitions(id), event_id text NOT NULL,
- seq bigint NOT NULL CHECK(seq BETWEEN 0 AND 9999), fingerprint text NOT NULL,
+ seq bigint NOT NULL CHECK(seq BETWEEN 0 AND 4095), fingerprint text NOT NULL,
  body jsonb NOT NULL, received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  PRIMARY KEY(acquisition_id,event_id), UNIQUE(acquisition_id,seq)
 )
@@ -118,17 +122,21 @@ CREATE TABLE device_commands (
  readback_count integer NOT NULL DEFAULT 0 CHECK(readback_count BETWEEN 0 AND 3)
 )
 -- statement
-CREATE TABLE acquisition_manifest_staging (
- acquisition_id text PRIMARY KEY REFERENCES acquisitions(id), digest text NOT NULL,
- bytes bytea NOT NULL, snapshot_digest text NOT NULL,
- UNIQUE(acquisition_id,digest)
+CREATE TABLE acquisition_frozen_inputs (
+ acquisition_id text PRIMARY KEY REFERENCES acquisitions(id),
+ freeze_id text NOT NULL UNIQUE,
+ digest text NOT NULL CHECK(digest ~ '^[0-9a-f]{64}$'),
+ bytes bytea NOT NULL CHECK(octet_length(bytes) BETWEEN 1 AND 16777216),
+ frozen_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ UNIQUE(acquisition_id,freeze_id,digest)
 )
 -- statement
 CREATE TABLE acquisition_manifests (
  acquisition_id text PRIMARY KEY REFERENCES acquisitions(id), encounter_id text NOT NULL,
  digest text NOT NULL CHECK(digest ~ '^[0-9a-f]{64}$'), body jsonb NOT NULL, promoted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  FOREIGN KEY(encounter_id,acquisition_id) REFERENCES acquisitions(encounter_id,id),
- FOREIGN KEY(acquisition_id,digest) REFERENCES acquisition_manifest_staging(acquisition_id,digest),
+ freeze_id text NOT NULL, frozen_digest text NOT NULL,
+ FOREIGN KEY(acquisition_id,freeze_id,frozen_digest) REFERENCES acquisition_frozen_inputs(acquisition_id,freeze_id,digest),
  UNIQUE(encounter_id,acquisition_id,digest)
 )
 -- statement
@@ -211,7 +219,6 @@ CREATE TRIGGER outbox_mapping_immutable BEFORE UPDATE ON outbox_deliveries FOR E
 -- statement
 CREATE TRIGGER acquisition_facts_immutable BEFORE UPDATE OR DELETE ON acquisition_facts FOR EACH ROW EXECUTE FUNCTION immutable_evidence()
 -- statement
-CREATE TRIGGER transport_observations_immutable BEFORE UPDATE OR DELETE ON transport_observations FOR EACH ROW EXECUTE FUNCTION immutable_evidence()
 -- statement
 CREATE TRIGGER measurement_events_immutable BEFORE UPDATE OR DELETE ON measurement_events FOR EACH ROW EXECUTE FUNCTION immutable_evidence()
 -- statement
@@ -234,16 +241,16 @@ CREATE UNIQUE INDEX one_open_attempt ON stream_attempts(acquisition_id,stream) W
 CREATE INDEX acquisition_facts_source_order ON acquisition_facts(acquisition_id,ordinal)
 -- statement
 CREATE FUNCTION valid_durable_receipt(value jsonb, expected_stream text, expected_fence text) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $$
-DECLARE field text; allowed text[] := ARRAY['stream_id','source_epoch','descriptor_ref','fence','journal_id','journal_generation','journal_digest','accepted_sequence','accepted_sample','durable_sequence','durable_sample'];
+DECLARE field text; allowed text[] := ARRAY['stream_id','source_epoch','descriptor_ref','fence','journal_id','journal_generation','journal_digest','durable_sequence','durable_sample'];
 BEGIN
  IF value IS NULL THEN RETURN true; END IF;
  IF jsonb_typeof(value)<>'object' OR NOT(value ?& allowed) OR value-allowed<>'{}'::jsonb THEN RETURN false; END IF;
  FOREACH field IN ARRAY allowed LOOP IF jsonb_typeof(value->field)<>'string' THEN RETURN false; END IF; END LOOP;
  IF value->>'stream_id'<>expected_stream OR value->>'fence'<>expected_fence OR length(value->>'journal_id') NOT BETWEEN 1 AND 256 OR value->>'descriptor_ref' !~ '^[0-9a-f]{64}$' OR value->>'journal_digest' !~ '^[0-9a-f]{64}$' THEN RETURN false; END IF;
- FOREACH field IN ARRAY ARRAY['source_epoch','journal_generation','accepted_sequence','accepted_sample','durable_sequence','durable_sample'] LOOP
+ FOREACH field IN ARRAY ARRAY['source_epoch','journal_generation','durable_sequence','durable_sample'] LOOP
   IF value->>field !~ '^(0|[1-9][0-9]{0,19})$' OR (value->>field)::numeric>18446744073709551615 THEN RETURN false; END IF;
  END LOOP;
- RETURN (value->>'source_epoch')::numeric<=4294967295 AND (value->>'journal_generation')::numeric BETWEEN 1 AND 100000 AND value->>'accepted_sequence'=value->>'durable_sequence' AND value->>'accepted_sample'=value->>'durable_sample';
+ RETURN (value->>'source_epoch')::numeric<=4294967295 AND (value->>'journal_generation')::numeric BETWEEN 1 AND 100000;
 EXCEPTION WHEN others THEN RETURN false;
 END
 $$
@@ -273,6 +280,7 @@ CREATE TRIGGER session_source_immutable BEFORE UPDATE ON acquisition_sessions FO
 CREATE FUNCTION monotone_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF (NEW.acquisition_id,NEW.stream,NEW.number,NEW.generation,NEW.fence) IS DISTINCT FROM (OLD.acquisition_id,OLD.stream,OLD.number,OLD.generation,OLD.fence) THEN RAISE EXCEPTION 'immutable_attempt_identity'; END IF;
+ IF OLD.attempt_state='terminal_recorded' AND (NEW.receipt,NEW.terminal_status,NEW.terminal_reason) IS DISTINCT FROM (OLD.receipt,OLD.terminal_status,OLD.terminal_reason) THEN RAISE EXCEPTION 'terminal_receipt_immutable'; END IF;
  IF OLD.attempt_state='terminal' AND NEW IS DISTINCT FROM OLD THEN RAISE EXCEPTION 'terminal_attempt_immutable'; END IF;
  IF OLD.receipt IS NOT NULL THEN
   IF NEW.receipt IS NULL OR (NEW.receipt->>'source_epoch',NEW.receipt->>'descriptor_ref',NEW.receipt->>'journal_id') IS DISTINCT FROM (OLD.receipt->>'source_epoch',OLD.receipt->>'descriptor_ref',OLD.receipt->>'journal_id') THEN RAISE EXCEPTION 'receipt_identity_changed'; END IF;
@@ -288,7 +296,7 @@ CREATE TRIGGER attempt_monotonic BEFORE UPDATE ON stream_attempts FOR EACH ROW E
 -- statement
 CREATE TRIGGER attempt_no_delete BEFORE DELETE ON stream_attempts FOR EACH ROW EXECUTE FUNCTION immutable_evidence()
 -- statement
-CREATE TRIGGER acquisition_staging_immutable BEFORE UPDATE OR DELETE ON acquisition_manifest_staging FOR EACH ROW EXECUTE FUNCTION immutable_evidence()
+CREATE TRIGGER acquisition_frozen_inputs_immutable BEFORE UPDATE OR DELETE ON acquisition_frozen_inputs FOR EACH ROW EXECUTE FUNCTION immutable_evidence()
 -- statement
 CREATE TRIGGER outbox_no_delete BEFORE DELETE ON outbox_deliveries FOR EACH ROW EXECUTE FUNCTION immutable_evidence()
 -- statement

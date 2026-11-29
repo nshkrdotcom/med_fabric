@@ -9,7 +9,7 @@ import json
 import stat
 import sys
 p = Path(sys.argv[1]).absolute()
-expected = '00e4b87285b26e995f5f0e3bff01c3cce5a8f3c4701e41d9f3981b73a197901b'
+expected = '36abb605ece072b8ad59e47c119975abb0c8bd17921605e707aac74e7d1adae7'
 try:
     if not stat.S_ISREG(p.lstat().st_mode):
         raise ValueError('not a regular file')
@@ -17,7 +17,7 @@ try:
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError('checksum mismatch')
     corpus = json.loads(data)
-    if corpus['schema'] != 'medex.receipt_vectors.v2' or len(corpus['cases']) != 51:
+    if corpus['schema'] != 'medex.receipt_vectors.v3' or len(corpus['cases']) != 51:
         raise ValueError('wrong corpus identity')
 except (OSError, ValueError, KeyError) as error:
     sys.exit('Receipt fixture unavailable: ' + str(error) +

@@ -1,379 +1,270 @@
-# Coordinated release and qualification
+# Coordinated current release and qualification
 
-## Fixed package topology
+## Fixed package train
 
-| Package | Candidate | Construction | Runtime ecosystem dependencies |
+Revision 4 of the architectural design is authoritative. Current SDK API,
+acquisition wire, journal/index, Fabric manifest/schema and Handheld spool are
+revision 3. MEX1/MEJ1 binary framing and Weld's own v2 composition/evidence
+formats retain their identities because those formats have not changed.
+
+| Package | Version | Construction | Runtime ecosystem dependencies |
 |---|---|---|---|
-| med_ex | 0.4.0 | Weld package projection | none |
-| med_ex_opus | 0.3.0 | Direct Mix extension | none |
-| med_ex_rtc | 0.3.0 | Direct Mix extension | none |
-| mf_exam | 0.3.0 | Weld monolith | med_ex ~> 0.4.0 |
-| mf_handheld | 0.3.0 | Direct Mix app | med_ex ~> 0.4.0 |
-| mf_preview | 0.3.0 | Direct Mix app | base ~> 0.4.0, both providers ~> 0.3.0 |
+| med_ex | 0.5.0 | Weld package projection | none |
+| med_ex_opus | 0.4.0 | Direct Mix | none |
+| med_ex_rtc | 0.3.0 unchanged | Existing direct Mix package | none |
+| mf_exam | 0.4.0 | Weld monolith | med_ex ~> 0.5.0 |
+| mf_handheld | 0.4.0 | Direct Mix | med_ex ~> 0.5.0 |
+| mf_preview | 0.4.0 | Direct Mix | med_ex ~> 0.5.0, Opus ~> 0.4.0, RTC ~> 0.3.0 |
 
-Check official registry and local/remote package tags before reserving candidates.
-Numbers in source are selected versions, not evidence that they remain unused.
-Never reuse an existing publication. Preserve factual historical changelogs.
+The five new release entries are dated 2026-11-28. RTC is a regression target,
+not a new release. Domain, Store and Interop are private source components of
+Exam; the Fabric root is an empty coordinator. Exactly six public packages,
+two Weld artifacts and four direct Mix packages remain. No old API/format,
+version dispatch, compatibility layer or migration is shipped.
 
-## Source and build gates
+## Source preparation and real toolchain
 
-Freeze both clean source SHAs, executable Git modes and six version identities.
-Read installed Weld and Hex task help; MedEx's private maintainer project requires Weld
-~> 0.20.3. Use the pinned `.tool-versions`. Record actual compiler/native archive,
-OS/filesystem, browser, PostgreSQL and HAPI versions. Do not print secrets.
+Use sibling `med_ex` and `med_fabric` checkouts with the pinned `.tool-versions`
+(Elixir 1.20.5, OTP 29.1.2 and Node 24.19.0). Build tools, Python, Git, OpenSSL,
+PostgreSQL 18 server tools, a system libopus shared decoder for the independent
+protocol oracle, Docker, coturn and the locked Playwright/Chromium
+installation must already exist. Provision the digest-pinned HAPI image used
+by `ops/qc_services.sh` and the pinned libopus 1.5.2 archive. The latter must have
+SHA-256 `65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1`.
+Set `MED_EX_OPUS_TARBALL` to its absolute path. Do not substitute a system codec.
 
-Use `med_ex/tools/maintainer` as the Weld invoker for both repositories, passing
-each repository's absolute `build_support/weld.exs` manifest and sole artifact
-(`med_ex` or `mf_exam`): `mix weld setup`, `mix weld project`,
-`mix weld verify`, `mix weld prepare`, `mix weld status`. Verify current task syntax
-first. Preserve exact prepared identity and archive; never edit generated files,
-the v2 current pointer, tags or stale-check controls to bypass a failure.
+Run ordinary source setup and checks using the existing root Mix/Blitz tasks.
+`mix setup` performs genuine dependency resolution; `mix setup --locked` is
+valid only after the actual locks are resolved. Source-selected Fabric contexts
+have their own deps/build/lock paths and do not rewrite the normal package
+locks. Never hand-edit checksums, generated projects or Weld receipts.
 
-For each direct package, resolve the exact candidate closure, run formatting,
-warning-free compilation, all tests, Credo, Dialyzer and ExDoc warnings-as-errors,
-then `mix hex.build`. Preserve the actual resulting archive and checksum.
-Compare package files to its authoritative package inventory. Private components
-and maintainer tools never become runtime packages. The base root Mix project
-is not a second release candidate.
+Review all source and dependency changes and commit them yourself before a
+complete release run. Do not stage `med_fabric/ops/qualify_v4_release.sh`; it is a
+temporary qualification driver. No implementation or qualification tool should
+make a source commit on your behalf. Normal publication and activation require
+separate authorization.
 
-An unpublished dependency has no genuine official checksum. Existing third-party
-lock entries are retained; resolve six-family entries using the signed candidate
-registry and commit the resulting actual locks before candidate freeze. Never
-substitute a guessed version or checksum. Changed lock/content invalidates proof.
+## Comprehensive driver
 
-### Prepare unpublished candidates
+The temporary `ops/qualify_v4_release.sh` in Fabric executes both repositories.
+It prints its exact `tail -F -- .../qualification.log` command first. Run that
+command in a second terminal. The primary terminal prints stage summaries and
+the failing command; the consolidated log contains underlying output and actual
+exit statuses. Timeouts and every missing mandatory gate fail the run.
 
-From the clean, committed SDK and Fabric checkouts, run the maintained two-step
-candidate builder. Choose a **new private evidence directory outside both repositories**:
-
-```sh
-cd /absolute/path/to/med_ex
-build_support/prepare_candidates.sh sync /private/new-candidate-evidence
-```
-
-`sync` runs SDK source qualification and its existing Weld preparation, retains
-three exact upstream archives from the signed candidate registry and refreshes
-only the five dependent Fabric locks using ordinary Mix dependency resolution.
-It retains the previous lock bytes and rejects changes to third-party version,
-registry and checksum pins. It stops before committing anything. If synchronization
-fails, inspect the retained before-locks and source diffs before retrying.
-
-Review and commit the actual Fabric lock changes. Then run:
+From the Fabric root:
 
 ```sh
-build_support/prepare_candidates.sh build /private/new-candidate-evidence
+export MED_EX_OPUS_TARBALL=/absolute/path/opus-1.5.2.tar.gz
+bash ops/qualify_v4_release.sh \
+  --evidence /private/new-complete-evidence \
+  --candidates /private/new-candidates \
+  --volume /mnt/owned-ext4-qualification \
+  --enospc-root /mnt/disposable-med-ex-enospc
 ```
 
-`build` requires both repositories to be clean and the synchronized locks to
-match the retained bytes. The existing prepared registry helper rebuilds the
-two direct upstream provider tarballs, and the builder requires all three
-served upstream archives to match the retained checksums. It prepares Exam
-using the existing Weld entry point and explicit candidate registry URL/key,
-builds Handheld and Preview with their locked dependencies, and passes the
-six-archive manifest through the existing detached-artifact verifier. The
-result is `candidate-inputs.json`; separate downstream build attempts retain
-their own evidence. These are candidates, not proof of qualification or publication.
-The builder never publishes, pushes, commits or provisions external tools.
-The checked-in combined smoke lock is not used for this workflow: the detached
-combined consumer resolves and retains its own genuine six-package lock.
+Both evidence roots must be new, private and outside the checkouts. Soak storage
+must be an owned writable ext4 directory. ENOSPC requires its own **empty,
+dedicated ext4 loop mount**; it must not contain source, evidence or real data.
+The existing `storage_enospc_test.exs` fixture requires the exact regular marker
+`.med-ex-enospc-fixture.json` containing `schema: "medex.enospc_fixture.v2"`, the
+absolute `mount`, actual `/dev/loopN` `source`, and `max_fill_bytes` between
+1 MiB and 1 GiB. Provision this disposable mount deliberately on the qualification
+host; the driver never creates a loop device or accepts an ordinary data volume.
+The fixture marker version is a tooling identity, not a historical data reader.
 
-### Exact archive inputs for native gates
+Unset inherited database/service targets, deployment configuration, source
+selectors and Mix path overrides. The driver refuses these targets rather than
+assuming localhost data are disposable. Existing service tooling creates fresh
+private clusters, databases, credentials, roots and containers; cleanup operates
+only on those owned resources. Core-host qualification creates two new databases
+inside one such verified cluster. No existing schema is dropped or reset.
 
-`ops/qc_native.sh` requires `--artifacts MANIFEST.json` for the full suite and
-each 1740-second soak. `ops/qc_detached_release.sh REPORT.json --artifacts
-MANIFEST.json` accepts the same input. The manifest is qualification evidence,
-not a builder: obtain the actual six archives and both prepared `bundle.json`
-files through the construction steps above first. The scripts do not rebuild a
-candidate or substitute a checkout package.
-
-The JSON object has schema `medfabric.detached_inputs.v2`, a `registry` value of
-`candidate` or `official`, and a `packages` object with exactly the six package
-names from the release matrix. Each package entry contains:
-
-| Field | Required value |
+| Stage | Required scope |
 |---|---|
-| `archive` | Actual Hex tar path, absolute or relative to the manifest directory |
-| `sha256` | Lowercase 64-character outer SHA-256 of those exact tar bytes |
-| `source_revision` | Lowercase 40-character frozen Git revision; one revision per repository |
-| `build` | `weld` for `med_ex` and `mf_exam`; `mix` for the four direct packages |
-| `prepared_release` | For the two Weld entries only: the actual prepared `bundle.json` path |
+| prerequisites | Exact tools/native inputs; independent shell/Python/C/Node checks; current golden vectors; real pinned Opus compilation/protocol; asset hashes |
+| dependencies | Genuine dependency resolution; warnings-as-errors compilation in dev/test/prod; private boundaries and maintainers |
+| static | Actual formatter check, strict Credo, nonempty Dialyzer inventory, ExDoc warnings-as-errors, compiled API and architecture proof |
+| fast | Ordinary SDK/provider/private/Fabric unit and contract tests; tooling tests; isolated fast PostgreSQL integration |
+| candidates | Real MedEx candidate Weld first; genuine downstream locks; provisional six-artifact build; installed standalone S9 and independent emitted artifact/WAV verification |
+| slow | Sequential optimized SDK/Fabric consumer/source lanes including actual Opus startup deadlines; bounded ordering model; physical ENOSPC; unchanged RTC TURN; independent clinical core host; full native/fault/browser/HAPI/detached suite; sequential 1740-second ext4 soaks with Preview off and isolated |
 
-The verifier reads the version and construction from the checked-in release
-matrix. It checks each archive's actual metadata, declared file inventory,
-bounded dependencies, executable modes and contents. Each Weld identity must
-bind that archive checksum and source revision. The role consumers install
-ordinary exact-version Hex dependencies under the caller's configured signed
-candidate registry or the official `https://repo.hex.pm` origin. The scripts
-force signature, origin and TLS verification and refuse embedded URL
-credentials or mirror substitution. A candidate registry cannot be labelled as
-official proof.
+The default complete run may take hours on a cold machine, especially PLTs,
+compilation, candidate consumers and service startup. The two clean soaks alone
+capture 58 minutes. Stages have finite command deadlines. The driver does not
+claim success from log text, partial reports or omitted tests. It verifies the
+existing native/soak report contracts. Both long soaks run last and sequentially.
 
-Each role starts from a new external consumer directory. Installed locks and
-every archived source file are compared with the supplied bytes before
-compilation and again before native acceptance. Exam and Preview configuration
-must exist in their installed packages. The detached release checks refuse
-private component and maintainer OTP applications; Exam and Handheld also
-refuse the native media dependency closure. The combined Hex example runs
-against the same six archives before the separate process proof. The full native
-runner prepares the three role consumers once and re-verifies their archive,
-registry, lock and installed-file identities before production release assembly.
-Standalone `qc_detached_release.sh` still creates fresh consumers; the full
-runner passes its own `--native-evidence` directory to avoid recompilation.
-The existing root Blitz coordinator compiles and assembles the independent role
-projects in parallel, after serial locked resolution and installed-file verification.
-Run the normal workspace setup before qualification; the runner does not provision
-Blitz or other tools. Phase timings are written to the native run log. Reports retain
-the manifest checksum, package/source/prepared identities, resolved locks,
-installed file inventories and the registry evidence.
+## Debugging, formatting and locks
 
-For an unpublished six-package manifest, the existing SDK registry runner can
-verify and serve those exact archives without rebuilding them:
+Use the explicit repair mode only for diagnosis:
+
+```sh
+bash ops/qualify_v4_release.sh --from static --fix-format \
+  --evidence /private/new-format-diagnostic \
+  --candidates /private/retained-candidates \
+  --volume /mnt/owned-ext4-qualification \
+  --enospc-root /mnt/disposable-med-ex-enospc
+```
+
+`--from prerequisites|dependencies|static|fast|candidates|slow` resumes from that
+stage. Every resumed run, including `--from prerequisites`, and every
+`--fix-format` run is explicitly **diagnostic only**. It cannot produce complete
+qualification. Return the failing stage, escaped command, exit status and
+relevant log excerpt for debugging. Fix the source, rerun the smallest relevant
+check, review the actual formatter/lock diff, and commit the correction. Then
+start a new default complete run against the final committed identities.
+
+Candidate synchronization uses the existing SDK `prepare_candidates.sh _sync`
+implementation under the real signed candidate registry after the progressive
+source checks. If the five dependent Fabric locks change, the run stops for
+review. Commit those genuine changes, then run the default command again with
+`--candidates /private/retained-candidates` and a **new** evidence directory.
+The retained upstream archives and lock checksum record must still match. A
+source change to MedEx requires new upstream candidate evidence. Do not weaken
+clean-tree checks, fabricate lock entries or reuse an old PASS for changed bytes.
+
+The temporary driver excludes only its own untracked path from clean-tree checks
+through an invocation-local Git configuration. It refuses to run if that script
+was committed. It does not edit `.git/info/exclude` or global configuration.
+Source selectors it creates are removed only if their exact bytes still match.
+
+## Candidate construction and installed proof
+
+The maintained manual construction sequence remains available:
 
 ```sh
 cd /absolute/path/to/med_ex
+build_support/prepare_candidates.sh sync /private/new-candidates
+# Review and commit only the genuine downstream lock changes.
+build_support/prepare_candidates.sh build /private/new-candidates
+```
+
+Use `med_ex/tools/maintainer` as the Weld invoker for both manifests. The actual
+preparation helpers run installed Weld help, setup, plan, project and prepare,
+and retain actual bundle identities. Only the SDK projection is tracked by its
+existing preparation helper. Never hand-create or modify generated projections,
+current pointers, bundle IDs, archives or resolution entries.
+
+MedEx's candidate Weld precedes downstream installed qualification. A provisional
+Exam Weld is necessary to obtain the real `mf_exam` archive whose bytes will be
+qualified. It does **not** complete the final Fabric release train. Final Fabric
+Weld/track/tag/release completion remains pending all comprehensive gates and
+resolution of every resulting defect.
+
+`candidate-inputs.json` uses the existing `medfabric.detached_inputs.v2` tooling
+contract. It contains exactly six package archive paths, outer SHA-256 hashes,
+source revisions, construction kinds and actual prepared-release records for
+the two Weld artifacts. These are measured identities, not hand-written examples.
+The detached verifier checks metadata, dependencies, every source file and
+executable mode. Installed consumers use ordinary exact-version Hex dependencies
+and an isolated signed registry, with signature/origin/TLS checks enabled.
+
+The source-consumer matrix covers standalone base, either independent optional
+provider and both, plus base direct/live/full/prepared/tracked/Git/archive/
+registry forms without inventing provider projections. Fabric native qualification
+uses distinct Exam, Handheld and Preview processes, then real detached releases.
+A combined resolver smoke is additional proof, not production topology.
+
+S9 copies `examples/standalone_owner` into a new external Mix project, resolves
+only `med_ex`, verifies every installed archive file and compiled source path,
+executes the owner tests, captures the documented recorded software stereo trace,
+and verifies actual native objects, receipts, terminal index, event-only values
+and odd/even WAV output with the independent Python reader. The deterministic
+recording is an integration fixture; it is not an OEM hardware acquisition claim.
+All golden vectors are current-format values; no prior-format parser exists.
+
+Precise internal fault boundaries use an explicitly labelled in-memory test
+build under `ops/handheld/fault_build.exs`. Original source and instrumented BEAM
+hashes are retained. Production packages contain no fault selector. Separately,
+unchanged installed candidates undergo real process, DB, network, filesystem and
+native faults. Both clean long soaks use unchanged installed bytes. A test-build
+result is never reported as proof of unchanged runtime bytes.
+
+## Final human release sequence
+
+1. Resolve every failing or unperformed mandatory software gate on the actual
+   pinned host. Commit reviewed source, genuine locks and any formatting repair.
+   Keep the temporary driver untracked and retain exact evidence externally.
+2. Run the default complete qualification from the beginning on those exact
+   identities. Confirm all six stage statuses, exit zero, complete native/soak
+   reports and unchanged source/archive hashes. A diagnostic result is insufficient.
+3. Remove only the temporary `ops/qualify_v4_release.sh` after saving its evidence
+   and command record. It was never part of either intended source commit.
+4. With both repositories clean, use the real maintainer/Weld commands and the
+   preserved qualified upstream inputs to finalize the Fabric Weld. First inspect
+   `mix weld help verify`, `prepare`, `status` and `track`; use absolute manifests
+   and the sole `mf_exam` artifact. The existing Fabric preparation entry point is
+   `build_support/prepare_qualification.sh SDK_ABSOLUTE NEW_PRIVATE_EVIDENCE_DIR`.
+   Verify the resulting source, bundle and archive identity against the qualified
+   candidate. Any changed bytes require renewed affected and complete qualification.
+5. Complete release tags/notes and any official dependency resolution only under
+   explicit owner authorization. Publish only the five new versions; retain the
+   existing RTC 0.3.0 release. Check that the new versions are unused first.
+   Verify actual official downloaded bytes, then resolve downstream official
+   locks with real Mix. A registry/lock/artifact change invalidates the corresponding
+   candidate proof and requires requalification before downstream publication.
+6. After authorized publication, run official installed/detached qualification.
+   Refresh `examples/hex_smoke/mix.lock` only against real official releases and
+   commit that actual result. Do not fabricate the prepublication smoke lock.
+
+For step 4, keep the qualified candidate bytes in the registry context while
+running the actual Fabric preparer. Both evidence directories below must be new:
+
+```sh
+cd /absolute/med_ex
 build_support/check_consumers.sh --registry \
-  --registry-manifest /private/candidate-inputs.json -- \
-  ./build_support/qualify_ecosystem.sh full --gate fabric-native \
-  --artifacts /private/candidate-inputs.json --evidence /private/evidence
+  --registry-manifest /private/candidates-01/candidate-inputs.json \
+  --evidence /private/final-fabric-registry -- \
+  /absolute/med_fabric/build_support/prepare_qualification.sh \
+  /absolute/med_ex /private/final-fabric-weld
 ```
 
-The sibling `med_fabric` release verifier validates the complete manifest before
-registry construction. The runner signs the candidate registry with its private
-key, uses Erlang's loopback HTTP server, and resolves third-party tarballs from
-actual SDK/provider and Fabric app/core lockfiles. It checks tarball checksums
-before use; it neither serves an official family fallback nor changes the user's
-Hex configuration. External tools must already satisfy native preflight. This
-command is candidate proof only. A new registry invocation creates a new private
-Hex home, key and URL, so receipt reuse across registry restarts is not guaranteed.
-For official proof, use the verified official Hex configuration instead.
-
-### Rerun both candidate soaks
-
-From this repository's root, run the Fabric wrapper with both clean checkouts side by side.
+After the installed Weld verification prerequisites and exact identity comparisons
+pass, track the actual returned bundle through the existing command:
 
 ```sh
-./ops/soak.sh
+cd /absolute/med_ex/tools/maintainer
+mix weld help verify
+mix weld help status
+mix weld help track
+bundle=$(cat /private/final-fabric-weld/bundle-path)
+bundle_id=${bundle##*/}
+test "${#bundle_id}" -eq 64
+mix weld track \
+  --manifest /absolute/med_fabric/build_support/weld.exs \
+  --artifact mf_exam --identity "$bundle_id" \
+  --branch projection/v2/mf_exam
 ```
 
-The wrapper builds six candidate archives using the SDK candidate builder, commits
-any verified changes to the five Fabric dependency locks, and starts the signed
-registry. It runs the native soak with Preview off, then isolated, for 1,740 seconds
-each on ext4. Set `SOAK_EXT4_BASE` to an existing writable ext4 directory
-(default `/var/tmp`). Provide the native preflight tools, including `turnserver`
-on PATH, and the pinned Opus archive via `MED_EX_OPUS_TARBALL` or the SDK cache.
+The new registry invocation has a new private URL/key; preserve its new evidence
+and verify that actual resolved package bytes remain identical. Tracking is a
+later human-run projection-branch action. It does not publish the package or
+replace the preceding complete qualification. The engineering handoff in the
+Fabric root gives the full preparation, debugging and cleanup sequence.
 
-Startup prints one `tail -F` command for the live log. It follows candidate
-preparation, archive construction, and native soak progress. The first failure
-stops the run.
-The two `qualification/soak-*/native.json` reports are standalone candidate
-evidence. For coordinated release receipts and prerequisite gates, including native
-and physical ENOSPC, use the ecosystem runner with `--gate fabric-soak-isolated`.
+This implementation work publishes nothing. A selected version is not evidence
+that a public registry slot remains unused. Remote Git equality/publication gates
+require actual authorized remote refs; they cannot be manufactured locally.
+Weld's own independent CI/minimum-toolchain gates remain the responsibility of
+that tool's release, not an extra product in this train.
 
-Run the three mandatory native branches from the Med Fabric repository with
-distinct evidence directories (within the candidate registry command for
-unpublished packages, or under the official registry for published packages):
+## Limits of qualification
 
-```sh
-ops/qc_native.sh --suite all --artifacts /private/candidate-inputs.json \
-  --evidence /private/evidence/native
-ops/qc_native.sh --suite soak --seconds 1740 --preview off \
-  --volume /mnt/qualified-ext4 --artifacts /private/candidate-inputs.json \
-  --evidence /private/evidence/soak-off
-ops/qc_native.sh --suite soak --seconds 1740 --preview isolated \
-  --volume /mnt/qualified-ext4 --artifacts /private/candidate-inputs.json \
-  --evidence /private/evidence/soak-on
-```
+A complete software run establishes only its exact modeled, tested and measured
+scope. The bounded ordering model records its finite states/transitions and fails
+if exploration is incomplete. Stronger formal proofs require an explicit model
+scope and assumptions; they do not belong in production architecture.
 
-The full suite requires isolated Preview. Soak refuses a filesystem whose
-observed type is not ext4, and the 1740-second report must pass the fixed soak
-verifier. Explicit `--med-ex-project` is confined to paired or short source
-diagnostics; it cannot satisfy an archive or release soak gate. Browser release
-verification similarly requires `--installed-consumers` from the native gate.
-The focused tooling tests are `python3 ops/qc_native_test.py` and
-`elixir ops/detached_artifacts_test.exs`; these do not replace native execution.
+Physical power cuts require the named media/controller/filesystem/mount/cache,
+actual interruptions at durability barriers and comparison against prior source
+witnesses. Hardware qualification requires the real device/firmware, clocks,
+calibration, Bluetooth/USB/network behavior, thermal/power/storage conditions and
+supported workload. Deployment qualification requires security/privacy/retention,
+backup/restore and responsible operational owners. Clinical validation requires
+named intended use and approved modality-specific timing/loss/alignment criteria.
+No software soak, fsync protocol, hash or process kill establishes those claims.
 
-## Native qualification
-
-Use this release guide together with the checked-in qualification runners
-(`build_support/qualify_ecosystem.sh`, `ops/qc_detached_release.sh`,
-`ops/qc_native.sh`) and report verifiers (`ops/verify_native_report.jq`,
-`ops/verify_soak_report.jq`) as the authoritative release gate. Record
-PASS/FAIL/BLOCKED/NOT RUN with actual command, exit, count, fixture
-hash, exact source/archive identity and sanitized evidence. Static checks are
-only one gate. Required checks include:
-
-- Compiled/public API and deletion inventories, transitive runtime dependencies,
-  ExDoc links/assets and fresh revision refusal.
-- Receipt vectors across SDK, writer/storage, Exam, Handheld and browser; malformed
-  state, exact progression, replay/gap, limits and storage resource transfer.
-- Real filesystem and PostgreSQL kill barriers before and after journal sync,
-  in-flight effect quiescence, delayed historical ACK, local reclaim crash,
-  terminal/index/manifest staging recovery and physical ext4 ENOSPC.
-- Native Domain validity, atomic decision/observations/intents without export
-  configuration, exact authorized request replay after closure and native manual
-  evidence source constraints.
-- Actual HAPI conditional create/readback, response loss, stale sender and lease
-  turnover, permanent proven noncommit, unsafe duplicate possibility, pinning,
-  blocked remediation, bounded retry exhaustion and immutable confirmation.
-- Real microphone/worklet buffering/PCM/tail/drain/reload, verified segment bytes,
-  direct talkback renewal/teardown and its cooperating-client enforcement limits.
-- Real pinned Opus decode/native lifecycle and independent RTC receiver, direct
-  and relay-only TURN, isolated Preview expiry/fault/churn and raw continuity.
-- Fresh/partial/wrong schema/root identities, startup from installed SQL/assets,
-  service ownership and coordinated restore including later irreversible effects.
-- Independent SDK CLI and private clinical host, six detached artifacts and real
-  separate Exam/Handheld/Preview BEAMs; combined smoke is not isolation proof.
-- Two clean 1740-second ext4 soaks: Preview off and isolated monitoring active.
-  Retain 5000 ms sampling, 10000 ms warmup, 15000 ms startup, 2000 ms lag budget
-  and failure after two consecutive violations. Run controlled fault phases
-  separately; do not relax clean-run criteria. Measure queues, exact oracle,
-  p50/p95/p99 latency, O(k) reclamation and bounded segment-read work.
-
-## Publication and activation transaction
-
-Do not publish until the owner explicitly authorizes it and every provisional
-all-six gate passes. Publish the three upstream exact qualified archives first;
-verify official downloaded bytes, metadata and checksum. Refresh downstream
-locks against actual official upstream packages. Rebuild changed downstream
-archives and rerun affected and whole-family gates before publishing them.
-Preserve outer SHA-256 separately from Hex/registry checksums.
-
-After all six official archives exist, perform the full official detached native,
-isolated, fault and soak qualification. Tags alone are not proof. No partial
-activation, source fallback or mixed revision deployment. Stop on any failed or
-NOT RUN mandatory gate. If a published package needs correction, select a new
-unused version and qualify its affected closure; never overwrite.
-
-## Data and deployment
-
-Inventory DB, evidence/spool roots, credential authorities and external
-destinations by metadata only. Preserve non-disposable data in approved checksummed
-offline archives and prove recoverability before any destructive operation.
-Provision new empty revision-2 namespaces with one immutable deployment UUID
-in DB and root. Require one authoritative capture service with exclusive trusted
-local root ownership, no simultaneous writable clones or shared filesystem
-failover. Lock loss is fatal; restart only after all old workers/OS effects quiesce.
-
-A coherent older backup does not prove no later evidence, decisions, reclaimed
-source or external writes exist. Account for the cut point using trusted later
-state and pinned external identities; never reconstruct clinical decisions from
-remote resources or invent IDs. Block affected admission/dispatch if uncertain,
-or the whole namespace if scope cannot be bounded. No automatic reset or
-compatibility rollback into new data. Activation is a separately authorized step.
-
-## Ecosystem gates and retained reports
-
-The signed candidate registry is private staging evidence. It is not an official
-publication receipt. Supply its authenticated configuration in a private Hex
-home, then obtain and commit real candidate lock entries before `--check-locked`
-gates. Retain archive SHA-256 and registry checksums separately.
-
-The ecosystem runner has explicit `fabric-native`, `medex-enospc`,
-`fabric-soak-off` and `fabric-soak-isolated` gates. Full soak qualification requires
-`--volume` on ext4 and exactly 1740 seconds, plus `--artifacts`. Physical exhaustion
-requires a separate `--enospc-root` dedicated loop mount with the exact marker
-specified in the SDK technical contract. A short soak is diagnostic only.
-`ops/verify_soak_report.jq` checks exact sample counts, unchanged lag policy,
-actual latency samples, bounded resource maxima, linear reclamation work and
-sustained decoded media for isolated Preview. Preserve both reports and inputs.
-
-Use `--gate fabric-soak-isolated` to select the native and both soak prerequisites
-without requiring remote source publication. Independent remote Git source lanes
-remain separate gates. Nothing in these runners pushes Git refs or publishes Hex
-packages; official publication and final official reruns remain owner-authorized.
-
-The original `frame_bytes` ceiling remains 65,536 decoded payload bytes. The
-additional `wire_frame_bytes` ceiling is 65,584: that same payload plus the fixed
-48-byte MEX1 envelope. Both are measured independently; the payload baseline is
-not widened. Pending frames/bytes, spool and journal-record limits are unchanged.
-
-The ecosystem subprocess owner uses an explicit 5,400-second aggregate wall-time
-budget for native and full-soak gates, including cold dependency builds, service
-startup and their sequential bounded checks. Other gates retain 2,400 seconds.
-Owner EOF still cancels the child process group. These orchestration budgets do
-not alter capture duration, startup/lag policy, authority deadlines or acceptance
-thresholds. The actual timeout and cancellation regression suite is
-`med_ex/test/qualification_command_test.py`.
-
-An explicit ecosystem `--gate` validates only the repositories participating in
-that gate and its prerequisites. Native/soak selection needs the two medical
-repositories. Sibling Weld CI is an explicit separate gate. Installed Weld
-composition still uses the private MedEx maintainer project.
-
-
-## Fast source proof and resumable local candidates
-
-Bootstrap once with `mix setup` in each repository. Resolve only genuine lock
-entries, review the diffs, and use `mix setup --locked` for the default release
-context. The SDK source root adds Blitz `0.5.0`; its existing lock must be
-resolved by real Mix/Hex. Fabric's removed coordinator Dialyxir entry can be
-pruned only through genuine dependency resolution. Private project locks and
-the official smoke fixture must never be hand-written or copied from a different
-registry context.
-
-For day-to-day development, run `mix test` from either repository root, or
-select a single project with `mix test --project PROJECT`. From the SDK root,
-`build_support/qualify_ecosystem.sh fast --no-cache` runs ordinary source tests
-in both repositories. `dev` selects repositories changed against `--base`
-(default HEAD); SDK changes also select Fabric. These commands do not resolve
-consumer projections, build production releases, run Dialyzer/docs or start the
-native qualification services. Their separate `medex-tests` and `fabric-tests`
-receipts cannot satisfy `medex-core` or `fabric-projects`. Use `--no-cache` to
-measure actual execution rather than receipt reuse. Fast/dev permit the explicit
-development source selector; release gates refuse it. The SDK's explicit
-`build_support/check_consumers.sh --affected BASE` remains a consumer-proof
-command, not a fast development test command.
-
-`medex-core` and `fabric-projects` still execute `mix quality --release` and
-`medex-short` and `fabric-short` still run independent Python/C/Node checks.
-Default full includes all four release gates. The checks-only dispatcher never
-bootstraps or repeats root quality. Retain independent passing results unless
-their source, tool or input identity changes. Do not claim a source-path result
-proves registry installation.
-
-`plan` now shows the local consumer graph. Default `full`/`resume` exclude
-`weld-ci`, `weld-minimum`, `medex-remote` and `fabric-remote`. Those remain explicit
-`--gate` scopes; using released Weld 0.20.3 never requires a sibling Weld CI run.
-Local source lanes cover direct/live/full/prepared/signed registry; remote Git
-lanes require their own gate and real remote equality. No remote success is
-inferred from local candidates. Gate execution stays sequential across mutable
-candidate/native/soak state, while source projects use Blitz resource-aware admission.
-Independent failures are collected, descendants are blocked, matching receipts
-reuse exact output hashes, and superseded attempts remain under `attempts/`.
-
-The short Python/C/Node checks in `build_support/qualify_projects.sh sdk|fabric`
-are additional dispatcher/native/browser tooling proofs. It then invokes the
-same canonical root matrix; `--fast` permits intentional source selection, while
-the default uses locked dependencies and production compile. Do not run it after
-an unchanged passing root matrix simply to duplicate that matrix. Retain its
-independent passing test results and rerun only changed checks.
-
-Set `MEDEX_RECEIPT_VECTORS` to an absolute regular-file copy from the frozen SDK
-revision. `build_support/receipt_fixture.sh` verifies 51 vectors and SHA-256
-`00e4b87285b26e995f5f0e3bff01c3cce5a8f3c4701e41d9f3981b73a197901b` before
-source/preparation/native tests. It is a verification input, not runtime data.
-Fabric preparation uses `build_support/prepare_qualification.sh SDK_ABSOLUTE
-NEW_PRIVATE_EVIDENCE_DIR`, with upstream exact archives already served by the
-existing signed candidate registry. It uses the released SDK maintainer tool.
-`ops/qc_native.sh --preflight --suite all --artifacts MANIFEST` checks current
-tools, PostgreSQL18, pinned Opus/HAPI, Chromium, fixtures and actual archive/registry
-identities without starting services. Soak preflight also needs `--volume` on
-owned writable ext4. Use the actual absolute paths prepared for that run.
-Inspect ignored scratch paths before snapshotting; preserve the installed asset
-integrity checks and symlink-refusal tests. No cleanup may remove owner evidence.
-
-### Documentation and official smoke limits
-
-Direct ExDoc groups include DeliveryWorker and Preview Capability/Timeline.
-The supplied Weld 0.20.3 schema evidence does not support `groups_for_modules`
-for projected `mf_exam`; no unsupported manifest key or new Weld release is
-introduced. Verify the installed schema/help locally and keep this limitation
-explicit if unchanged.
-
-BR-05 remains a post-publication gate: only after separate owner approval and
-all six genuine official versions exist, resolve `examples/hex_smoke/mix.lock`
-against official Hex, verify exact family versions/bytes/closure, run locked
-compile/test and separate role isolation, then commit the genuine fixture lock.
-The checked-in smoke lock is not updated by pre-publication candidate construction;
-pre-publication combined proof resolves its own detached lock.
-The combined fixture is a resolver/install check, never a production topology.
+Use only fresh current DB/root/spool namespaces. Preserve existing evidence;
+there is no migration, old-data reader, destructive reset or mixed-version mode.

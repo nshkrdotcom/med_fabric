@@ -11,7 +11,7 @@ def report():
     limits = dict(frame_bytes=65536, wire_frame_bytes=65584, pending_bytes=262144,
                   pending_frames=16, spool_bytes=67108864, metadata_records=100000)
     timing = dict(count=20, p50_us=100, p95_us=200, p99_us=300, max_us=400)
-    packages = {name: dict(version='0.4.0' if name == 'med_ex' else '0.3.0',
+    packages = {name: dict(version='0.5.0' if name == 'med_ex' else ('0.3.0' if name == 'med_ex_rtc' else '0.4.0'),
         sha256='a'*64, source_revision=('b' if name.startswith('med_ex') else 'c')*40,
         build='weld' if name in ('med_ex', 'mf_exam') else 'mix',
         prepared=dict(identity='d'*64, release_sha256='e'*64)
@@ -27,7 +27,7 @@ def report():
                 required_suites=['soak'], skipped_required=[], bounds_respected=True,
                 configured_limits=limits, measured_maxima=dict(limits),
                 scenarios=dict(soak=dict(requested_seconds=1740, stage='complete',
-                    client_exit=0, progress=dict(state='promoted'),
+                    client_exit=0, progress=dict(state='sealed'),
                     streams=dict(audio=dict(samples=83520000), ecg=dict(samples=435000)),
                     raw_payload_digests=dict(audio='a'*64, ecg='b'*64),
                     oracle_payload_digests=dict(audio='a'*64, ecg='b'*64),

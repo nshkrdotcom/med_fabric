@@ -48,7 +48,10 @@ Application.put_env(:mf_exam, :lab, %{
   artifact_dir: c["artifact_dir"]
 })
 
-Application.put_env(:mf_exam, :barriers, c["barrier_dir"])
+if directory = c["qualification_fault_build"] do
+  Code.require_file("handheld/fault_build.exs", __DIR__)
+  MedFabric.Qualification.FaultBuild.install!(directory)
+end
 
 if c["preview_url"] do
   Application.put_env(:mf_exam, :sidecar, %{

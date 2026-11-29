@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-11-28
+
+- Speak Fabric acquisition v3 with nine-field durable receipts, exact binding,
+  zero-credit drains, terminal-recorded replies and asynchronous finalization.
+- Replace per-record spool files with immutable current MBQ1 batches; verify
+  actual bytes before use, persist ACK witnesses before whole-batch reclaim,
+  preserve straddling suffixes and distinguish produced/local/remote progress.
+- Give each stream an independent owner and bounded wake-driven uploader; remove
+  shared waveform serialization and retained payload history.
+- Separate DeviceControl from optional Monitor, use exact cached command lookup
+  with bounded capacity, and preserve uncertain outcomes at committed boundaries.
+- Update source quotas, replay/fault oracles, guides and tests; depend only on
+  MedEx ~> 0.5.0 and transport closure, with no native media dependency.
+
+All mandatory runtime/installed/native/soak gates must pass before publication.
+
 ## [0.3.0] - 2026-11-26
 
 ### Breaking changes
@@ -75,3 +91,5 @@ All notable changes to `mf_handheld` will be documented in this file.
 [0.2.0]: https://github.com/nshkrdotcom/med_fabric/compare/mf_handheld-v0.1.1...mf_handheld-v0.2.0
 [0.1.1]: https://github.com/nshkrdotcom/med_fabric/compare/mf_handheld-v0.1.0...mf_handheld-v0.1.1
 [0.1.0]: https://github.com/nshkrdotcom/med_fabric/releases/tag/mf_handheld-v0.1.0
+
+[0.4.0]: https://github.com/nshkrdotcom/med_fabric/compare/mf_handheld-v0.3.0...mf_handheld-v0.4.0

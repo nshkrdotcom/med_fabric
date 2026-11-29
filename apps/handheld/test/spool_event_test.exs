@@ -8,7 +8,7 @@ defmodule MedFabric.Handheld.SpoolEventTest do
     File.mkdir!(root)
     File.chmod!(root, 0o700)
     on_exit(fn -> File.rm_rf!(root) end)
-    spool = start_supervised!({Spool, root: root})
+    spool = start_supervised!({Spool, root: root, queue: "events"})
 
     identity = %{
       "acquisition" => "collection",
@@ -67,7 +67,7 @@ defmodule MedFabric.Handheld.SpoolEventTest do
     assert :ok = Spool.event_seal(c.spool, c.binding, c.inventory)
     assert :absent = Spool.get(c.spool, "events", 0)
     stop_supervised!(Spool)
-    spool = start_supervised!({Spool, root: c.root})
+    spool = start_supervised!({Spool, root: c.root, queue: "events"})
     fresh = Map.put(c.binding, "connection", "fresh")
     assert :ok = Spool.event_activate(spool, fresh)
     assert :ok = Spool.event_seal(spool, fresh, c.inventory)

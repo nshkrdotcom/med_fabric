@@ -43,11 +43,7 @@ defmodule MedFabric.Exam.AcquisitionExpiry do
     with {:ok, {:expire, streams}} <- S.expire(context.db, id),
          :ok <- AcquisitionIngress.quiesce(context, id, streams),
          {:ok, _} <- AcquisitionManifest.settle_interrupted(context, id) do
-      try do
-        :ets.delete(:mf_live_ecg, :erlang.phash2(id, 64))
-      rescue
-        ArgumentError -> :ok
-      end
+      MedFabric.Exam.AcquisitionWorkflow.unregister(id)
 
       :ok
     else

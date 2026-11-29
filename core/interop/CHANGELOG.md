@@ -1,3 +1,10 @@
+# Interop changelog
+
+## 0.4.0 - 2026-11-28
+
+Preserve independently pinned native-to-FHIR mapping/delivery and explicit host ownership in the Exam 0.4.0 composition; keep representation/network failure separate from native acceptance.
+
+This is a private component version, not a new public package.
 
 ## 0.2.0 - 2026-11-26
 

@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-11-28
+
+- Implement Fabric acquisition v3 and MedEx 0.5.0 integration with pure stage,
+  one protected group, absolute admission/wait deadlines and durable-only ACKs.
+- Reserve independent control/effect pools and root try permits, retain unknown
+  cleanup occupancy, and enforce source/history/metadata/closure budgets.
+- Replace staged-manifest finalization with one immutable frozen input, bounded
+  verification workers, exact content-addressed install and single promotion.
+- Replace current schema/root identity and recovery catalog with v3; delete
+  transport observations, production Barrier selectors and obsolete recorder.
+- Enforce 28-credit browser capture and zero-credit drains, finalization phases,
+  truthful visibility/context stop, exact media slots and named bounded HTTP.
+- Preserve native review/outbox semantics; update current tests/docs/assets and
+  select release revision 0.4.0 with recomputed browser SHA-256 pins.
+
+All mandatory runtime/installed/native/soak gates must pass before publication.
+
 ## [0.3.0] - 2026-11-26
 
 ### Breaking changes
@@ -82,3 +99,5 @@ All notable changes to `mf_exam` will be documented in this file.
 [0.2.0]: https://github.com/nshkrdotcom/med_fabric/compare/mf_exam-v0.1.1...mf_exam-v0.2.0
 [0.1.1]: https://github.com/nshkrdotcom/med_fabric/compare/mf_exam-v0.1.0...mf_exam-v0.1.1
 [0.1.0]: https://github.com/nshkrdotcom/med_fabric/releases/tag/mf_exam-v0.1.0
+
+[0.4.0]: https://github.com/nshkrdotcom/med_fabric/compare/mf_exam-v0.3.0...mf_exam-v0.4.0

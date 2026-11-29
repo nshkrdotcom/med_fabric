@@ -303,7 +303,7 @@ defmodule MedFabric.DetachedArtifactsTest do
         [
           {"name", target},
           {"app", target},
-          {"version", "0.3.0"},
+          {"version", "0.4.0"},
           {"requirements", requirements},
           {"files", ["mix.exs", "mix.lock"]}
         ]

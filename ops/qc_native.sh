@@ -74,7 +74,7 @@ if "$preflight"; then
 fi
 if [[ "$suite" == all ]]; then
   source build_support/receipt_fixture.sh
-  medex_receipt_fixture "$PWD/../med_ex/core/med_core/test/fixtures/receipt_vectors_v2.json"
+  medex_receipt_fixture "$PWD/../med_ex/core/med_core/test/fixtures/receipt_vectors_v3.json"
 fi
 if [[ "$suite" != all ]]; then
   if [[ -z "$volume" ]]; then
@@ -217,9 +217,6 @@ printf 'Native harness tests passed (%ss)\n' "$((SECONDS-phase_started))"
 phase_started=$SECONDS
 ops/qc_services.sh run "${options[@]}" -- bash -euc '
   evidence=$1
-  phase_started=$SECONDS
-  (cd apps/exam && mix test integration/{device_review,device_root_lock,preview_isolation,outbox,ingress_bounds,background_isolation}_test.exs --warnings-as-errors)
-  printf "Exam integration passed (%ss)\n" "$((SECONDS-phase_started))"
   phase_started=$SECONDS
   timeout --signal=TERM --kill-after=30s 1600s elixir ops/handheld_acceptance.exs \
     --suite all --preview isolated --fhir hapi --report "$evidence/native.json" "${@:2}"

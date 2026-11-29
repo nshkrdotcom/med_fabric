@@ -10,7 +10,7 @@ recording root or peripheral participates.
 Set `MF_CORE_DATABASE_URL_A`, `MF_CORE_DATABASE_URL_B`, two distinct stable
 `MF_CORE_DEPLOYMENT_UUID_A` / `MF_CORE_DEPLOYMENT_UUID_B`, `MF_CORE_FHIR_URL`,
 `MF_CORE_PATIENT_REF` and `MF_CORE_ENCOUNTER_REF` to dedicated synthetic services.
-Both databases must be empty or already have the exact supported revision-2
+Both databases must be empty or already have the exact supported revision-3
 schema and corresponding deployment identity. No command resets either database.
 The referenced Patient and Encounter must already exist in the test FHIR service.
 
@@ -21,7 +21,7 @@ ops/qualify_core_host.sh
 ```
 
 The runner assembles an independent directory containing the three private core
-components and this consumer, resolves the bounded `med_ex ~> 0.4.0` dependency,
+components and this consumer, resolves the bounded `med_ex ~> 0.5.0` dependency,
 compiles without warnings and runs the tests. Its environment can select the
 signed candidate registry during qualification. Preserve the generated lock,
 dependency tree, stdout, versions and registry/archive checksums as evidence.

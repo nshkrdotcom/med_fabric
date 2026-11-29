@@ -1,7 +1,7 @@
 defmodule MedFabric.Exam.BackgroundWorkersTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
-  alias MedFabric.Exam.{AcquisitionExpiry, DeliveryWorker}
+  alias MedFabric.Exam.{AcquisitionExpiry, AcquisitionFinalizer, DeliveryWorker}
 
   test "due-query failure is handled by the real worker without a crash report or busy loop" do
     dead = spawn(fn -> :ok end)
@@ -23,7 +23,7 @@ defmodule MedFabric.Exam.BackgroundWorkersTest do
     refute log =~ "Last message"
   end
 
-  test "delivery and expiry are siblings under one real one-for-one supervisor" do
+  test "finalization, delivery and expiry are isolated siblings" do
     dead = spawn(fn -> :ok end)
     ref = Process.monitor(dead)
     assert_receive {:DOWN, ^ref, :process, ^dead, _}
@@ -36,6 +36,8 @@ defmodule MedFabric.Exam.BackgroundWorkersTest do
       })
 
     children = Map.new(Supervisor.which_children(supervisor), fn {id, pid, _, _} -> {id, pid} end)
+    finalizer=children[AcquisitionFinalizer]
+    assert is_pid(finalizer)
     expiry = children[AcquisitionExpiry]
     delivery = children[DeliveryWorker]
     monitor = Process.monitor(delivery)
@@ -44,6 +46,23 @@ defmodule MedFabric.Exam.BackgroundWorkersTest do
     replacement = child(supervisor, DeliveryWorker, delivery)
     assert is_pid(replacement) and replacement != delivery
     assert Process.alive?(expiry)
+    assert Process.alive?(finalizer)
+  end
+
+  test "duplicate finalization wakes coalesce to one payload-free message" do
+    dead=spawn(fn -> :ok end)
+    ref=Process.monitor(dead)
+    assert_receive {:DOWN,^ref,:process,^dead,_}
+    context=%{db: dead,finalizer: __MODULE__.Finalizer,verification_workers: 1}
+    worker=start_supervised!({AcquisitionFinalizer,context})
+    :sys.suspend(worker)
+    try do
+      for _ <- 1..1_000,do: AcquisitionFinalizer.wake(context)
+      {:messages,messages}=Process.info(worker,:messages)
+      assert Enum.count(messages,&(&1==:wake))==1
+    after
+      :sys.resume(worker)
+    end
   end
 
   defp child(supervisor, id, old, attempts \\ 100)

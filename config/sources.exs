@@ -15,8 +15,8 @@ defmodule MedFabric.BuildSources do
   def med_ex_dependency(app) when app in @med_ex_apps do
     requirement =
       case app do
-        :med_ex -> "~> 0.4.0"
-        :med_ex_opus -> "~> 0.3.0"
+        :med_ex -> "~> 0.5.0"
+        :med_ex_opus -> "~> 0.4.0"
         :med_ex_rtc -> "~> 0.3.0"
       end
 
@@ -332,9 +332,9 @@ defmodule MedFabric.BuildSources do
 
     unless Enum.any?(
              contracts,
-             &(File.read!(&1) =~ ~r/def\s+api_revision(?:\(\))?,\s*do:\s*2\b/)
+             &(File.read!(&1) =~ ~r/def\s+api_revision(?:\(\))?,\s*do:\s*3\b/)
            ),
-           do: Mix.raise("Selected med_ex project must declare API revision 2")
+           do: Mix.raise("Selected med_ex project must declare API revision 3")
   end
 
   defp check_contract!(_, _), do: :ok

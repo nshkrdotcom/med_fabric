@@ -1,3 +1,10 @@
+# Store changelog
+
+## 0.4.0 - 2026-11-28
+
+Replace the schema with current v3; remove transport observations and manifest staging. Add protected group effects, permit ownership, exact mutation/metadata budgets, immutable frozen inputs and one verified promotion. Preserve native review and outbox transactions.
+
+This is a private component version, not a new public package.
 
 ## 0.2.0 - 2026-11-26
 

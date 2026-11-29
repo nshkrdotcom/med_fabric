@@ -1,63 +1,46 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-11-28
 
-- Add the [reference acquisition specification](guides/acquisition_spec_v0_4.md)
-  to the workspace documentation, covering the v0.4.0 as-built baseline.
+### Architectural design revision 4
 
-## 0.4.0 - 2026-11-26
+- Implement the sole current Fabric acquisition wire, SQL/root/manifest and
+  immutable batch spool contracts at revision 3, consuming MedEx 0.5.0.
+- Stage waveform groups without SQL or accepted replies; use explicit owner
+  schedules, conservative pressure, original admission cutoffs and exact durable
+  projections. Retain gates and permits through actual effect quiescence.
+- Separate four control and eight effect connections; bound root ordinary/urgent
+  try permits before checkout and reserve aggregate source/closure resources.
+- Freeze one bounded immutable input atomically with finalizing, independently
+  verify outside SQL locks and promote one content-addressed manifest in sealed.
+  Remove persistent manifest staging and first-admitted transport observations.
+- Use independent per-stream Handheld immutable batches, ACK-before-delete
+  witnesses, bounded upload wakes and independent control ownership.
+- Use 28 browser credits from 30 buffers, independent control budget and zero-
+  credit drains; close and replay the binding on exceptional fresh refusal.
+- Index optional latest media slots by exact source; bound fanout, named HTTP
+  pools, absolute deadlines and cleanup occupancy. Keep Preview separate and RTC
+  0.3.0 unchanged while selecting Opus 0.4.0.
+- Preserve pure clinical Domain, explicit Store/Interop, atomic native review
+  and observations, and independently pinned outbox effects.
 
-Coordinated revision-2 protocol and unified acquisition architecture for
-`mf_exam`, `mf_handheld` and `mf_preview` 0.3.0, consuming `med_ex` 0.4.0 and
-independent media providers 0.3.0. See each package changelog for complete changes.
-Domain, Store and Interop 0.2.0 remain private parts of the Exam monolith.
-The workspace version advances independently from 0.3.1 to 0.4.0.
-The release requires fresh schema/artifact/spool namespaces and all six exact
-artifact qualification gates; no publication or native gate success is implied.
+### Deletion, tooling and release preparation
 
-### Hardening and consolidation
-
-- Rename the Handheld module namespace from `MedExHandheld.*` to
-  `MedFabric.Handheld.*` (preserving `:mf_handheld` and revision-2 spool
-  contracts with no compatibility aliases) and update Exam/Preview log-privacy
-  owner prefixes accordingly.
-- Exclude `mix.lock` from shipped `mf_handheld` and `mf_preview` Hex package
-  file lists while preserving committed source lockfiles, and enforce that
-  policy in `ops/detached_artifacts.exs`.
-- Settle expired unsent outbox claims only from coherent never-dispatched history;
-  preserve uncertainty and late-sender fencing after dispatch.
-- Isolate `DeliveryWorker`/`AcquisitionExpiry` from capture and `Endpoint` while
-  keeping core dependency failure fencing; bound per-row poll failures.
-- Reject SQL-unrepresentable frame positions before credit or writer effects.
-- Make browser finish/reconnect/producer cleanup single-owner and idempotent;
-  bind replies to exact operations/fingerprints and retain unacknowledged source.
-- Anchor fresh Handheld source clocks after admission/setup, reject started
-  source markers with missing or conflicting `identity.json`, and validate
-  existing spool namespaces before mutating directory mode or lock files.
-- Reject unexpected persisted Handheld identity fields, null identity contents
-  and unsafe source markers before admission; add a regression for refusing
-  incompatible database table sets without changing retained rows.
-- Sanitize host/dependency logging and expected startup failures, retain fresh
-  root/spool ownership checks, and remove the internal Exam Barrier module from
-  ExDoc module groups while retaining exact-artifact fault instrumentation.
-- Add a standalone six-package smoke example (`examples/hex_smoke`, whose
-  official lock refresh remains reserved for post-publication `BR-05`).
-- Refresh third-party dependency floors and locks across all workspace and
-  package Mix projects to latest compatible Hex releases.
-- Upgrade workspace tooling to Blitz 0.5.0 and Weld 0.20.3;
-  use resource-aware admission without fixed workspace worker caps.
-- Route root quality/static checks to real projects with complete source/BEAM
-  coverage and safe source-context lock resolution; formal native, detached
-  and soak qualification remain mandatory before publication.
-
-- Synchronize graceful Handheld shutdown and failed initialization with the
-  external spool lock holder; retain fail-closed ownership checks.
-- Separate ordinary development tests from release qualification and shorten
-  the Preview authority-expiry test without changing runtime deadlines.
-- Reuse verified installed role consumers across native and detached release
-  phases, parallelize independent builds with Blitz, and record phase timings.
-- Use maintained signed candidate preparation with exact archive verification
-  and explicit downstream lock review.
+- Delete obsolete SDK RPC callers, production Barrier selectors, per-record
+  spool paths, speculative transport records and earlier schema/fixture support.
+- Adapt native fault and soak oracles to current batches/phases/content-addressed
+  manifests. Identify precise deterministic fault builds separately from
+  unchanged installed-candidate process/DB/network/native faults and clean soaks.
+- Recompute Exam 0.4.0 browser asset hashes and update package versions,
+  requirements, build composition, public guides, examples and release workflow.
+- Preserve existing poncho/Blitz/Weld and exact archive/registry qualification.
+  Require genuine Mix/Weld output and explicit review of candidate lock changes;
+  remove automatic source commits from the soak wrapper.
+- Consolidate the prior unreleased acquisition specification and coordinated
+  hardening under this release. The specification now describes the current
+  v4 design; implementation is distinct from verified release readiness.
+- Complete source implementation does not claim unrun Elixir, native service,
+  installed artifact, physical or clinical gates. Publication remains separate.
 
 ## 0.3.1 — 2026-11-26
 

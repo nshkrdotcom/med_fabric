@@ -60,7 +60,7 @@ for {app, wanted?} <- [med_ex: base?, med_ex_opus: opus?, med_ex_rtc: rtc?] do
   unless (app in deps) == wanted?, do: raise("Unexpected package #{app} in #{profile}")
 end
 if base? do
-  unless MedEx.Contract.api_revision() == 2, do: raise("API revision 2 is required")
+  unless MedEx.Contract.api_revision() == 3, do: raise("API revision 3 is required")
   for module <- [MedEx.Receipt, MedEx.StreamWriter, MedEx.Wire.Credit] do
     unless Application.get_application(module) == :med_ex,
       do: raise("Incorrect SDK module ownership")
@@ -112,7 +112,7 @@ for {app, requirement, source} <- Mix.Project.config()[:deps] do
   end
 end
 
-IO.puts("Source consumer passed: revision 2 / #{profile}")
+IO.puts("Source consumer passed: revision 3 / #{profile}")
 IO.inspect(paths, label: "isolated paths")
 ELIXIR
 

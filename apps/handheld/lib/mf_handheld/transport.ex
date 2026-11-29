@@ -1,8 +1,8 @@
 defmodule MedFabric.Handheld.Transport do
-  @moduledoc "Verified TLS and bounded revision-2 messages. Authentication never implies continuing acquisition authority."
-  alias MedEx.Wire.Control
+  @moduledoc "Verified TLS and bounded revision-3 messages. Authentication never implies continuing acquisition authority."
+  alias MedFabric.Handheld.Wire
 
-  @replies ~w(admitted durable accepted stream_finished replay monitor_credit heartbeat_reply command state_query result_saved quarantined probe recorded sealed inventory_pending refused)
+  @replies ~w(admitted durable stream_closed monitor_credit heartbeat_reply command state_query result_saved probe recorded sealed settlement_pending finalizing verification_blocked integrity_blocked inventory_pending refused error)
 
   def validate_config(config) when is_map(config) do
     with value when is_binary(value) <- config["server"],
@@ -87,7 +87,7 @@ defmodule MedFabric.Handheld.Transport do
   end
 
   def send_json(socket, type, body) do
-    with {:ok, bytes} <- Control.encode(type, body), do: send_frame(socket, {:text, bytes})
+    with {:ok, bytes} <- Wire.encode(type, body), do: send_frame(socket, {:text, bytes})
   end
 
   def send_frame({pid, ref}, {:binary, bytes})
@@ -103,12 +103,29 @@ defmodule MedFabric.Handheld.Transport do
     case :gun.await(pid, ref, timeout) do
       {:ws, {:text, "acquisition_request_denied"}} -> {:error, :denied}
       {:ws, {:close, 1008, _}} -> {:error, :denied}
-      {:ws, {:text, bytes}} when byte_size(bytes) <= 16_384 -> Control.decode(bytes, @replies)
+      {:ws, {:text, bytes}} when byte_size(bytes) <= 16_384 -> Wire.decode(bytes, @replies)
       {:error, :timeout} -> {:error, :timeout}
       _ -> {:error, :disconnected}
     end
   catch
     :exit, _ -> {:error, :disconnected}
+  end
+
+  def recv_event({pid, ref}, spool, token, timeout) do
+    receive do
+      {:spool_ready, ^spool, ^token} -> :source_ready
+      {:spool_ready, _, _} -> :stale_wake
+      {:gun_ws, ^pid, ^ref, {:text, raw}} -> Wire.decode(raw, @replies)
+      {:gun_ws, ^pid, ^ref, {:close, 1008, _}} -> {:error, :denied}
+      {:gun_ws, ^pid, ^ref, _} -> {:error, :disconnected}
+      {:gun_down, ^pid, _, _, _} -> {:error, :disconnected}
+      {:gun_error, ^pid, _, _} -> {:error, :disconnected}
+      {:gun_error, ^pid, _} -> {:error, :disconnected}
+      {:DOWN, _, :process, ^spool, _} -> {:error, :spool_owner_lost}
+      :stop -> :source_ready
+    after
+      timeout -> {:error, :authority_or_transport_deadline}
+    end
   end
 
   def recv_nowait(socket), do: recv(socket, 0)
@@ -118,12 +135,25 @@ defmodule MedFabric.Handheld.Transport do
     fields = Map.put(body, "operation_id", operation)
 
     with :ok <- send_json(socket, type, fields),
-         {:ok, reply} <- recv(socket, timeout),
-         true <- reply["operation_id"] == operation do
+         {:ok, reply} <- correlated_reply(socket, operation, System.monotonic_time(:millisecond) + timeout) do
       {:ok, reply}
     else
-      false -> {:error, :stale_operation}
       error -> error
+    end
+  end
+
+  defp correlated_reply(socket, operation, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+    if remaining <= 0 do
+      {:error, :timeout}
+    else
+      case recv(socket, remaining) do
+        {:ok, %{"operation_id" => ^operation} = reply} -> {:ok, reply}
+        {:ok, %{"type" => "durable"} = reply} when not is_map_key(reply, "operation_id") ->
+          correlated_reply(socket, operation, deadline)
+        {:ok, _} -> {:error, :stale_operation}
+        error -> error
+      end
     end
   end
 
