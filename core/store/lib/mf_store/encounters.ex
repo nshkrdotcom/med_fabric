@@ -55,7 +55,9 @@ defmodule MedFabric.Store.Encounters do
   end
 
   defp session_authorized_attempt?(db, id, enc, actor, role, access, attempt) do
-    case S.encounter_scope(db, enc, fn tx ->
+    # Session validation only reads the encounter and browser session. Their
+    # shared row locks protect the check without reserving acquisition permits.
+    case Postgres.transaction(db, fn tx ->
            S.authorize_browser!(tx, id, enc, actor, role, access, :share)
          end) do
       {:ok, :ok} ->
