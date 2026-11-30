@@ -1594,6 +1594,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
     end
   end
 
+  # Shared row locks protect this read-only capability snapshot. An optional
+  # viewer does not reserve the acquisition permit used by capture control.
   def preview_authority(db, enc, id, actor, session),
     do:
       Postgres.transaction(
@@ -1618,8 +1620,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
           remaining = min(25_000, min(authority_ms(tx, id), viewer_remaining))
           unless remaining > 0, do: abort(tx, :preview_denied)
           Map.put(s, :preview_remaining_ms, remaining)
-        end,
-        acquisition_ids: [id]
+        end
       )
 
   @doc "Reserve the exact bounded acquisition set before an encounter-locking control checkout."
