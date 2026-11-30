@@ -234,6 +234,14 @@ defmodule MedFabric.HandheldAcceptance do
   end
 
   defp run_suite!(@checkpoint_suite, lab, _, _) do
+    {lab, _} =
+      paired_case!(
+        lab,
+        "durable_before_projection",
+        %{"seconds" => 4},
+        "durable_before_projection.audio"
+      )
+
     {lab, _} = paired_case!(lab, "journal_sync", %{"seconds" => 4}, "journal_sync.audio")
     lab
   end

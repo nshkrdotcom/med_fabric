@@ -342,12 +342,14 @@ defmodule MedFabric.Store.AcquisitionSessions do
   def status_current?(db, bind),
     do: match?({:ok, true}, status_scoped(db, bind, fn _, _ -> true end))
 
-  def status_scoped(db, bind, fun) do
+  def status_scoped(db, bind, fun), do: status_scoped(db, bind, fun, :share)
+
+  defp status_scoped(db, bind, fun, mode) do
     Postgres.transaction(
       db,
       fn tx ->
         writable!(tx)
-        s = snapshot!(tx, bind.id, :share)
+        s = snapshot!(tx, bind.id, mode)
 
         unless s.generation == bind.generation and s.lease_hash == hash(bind.lease) and
                  s.principal == bind.principal and s.profile == bind.profile and
@@ -582,6 +584,26 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
       :ok
     end)
+  end
+
+  @doc "Reserve a stream under the write scope before locking its attempt history."
+  def reserve_stream(db, bind, stream, digest) do
+    status_scoped(
+      db,
+      bind,
+      fn tx, snapshot ->
+        with {:ok, spec} <- Serialization.stream_spec(snapshot.descriptors[stream]),
+             true <- spec.descriptor_ref == digest do
+          history = attempts(tx, bind.id, stream)
+          terminal = Enum.find(history, &(&1.state in ["terminal_recorded", "terminal"]))
+          attempt = terminal || reserve_attempt(tx, snapshot, stream)
+          {attempt, spec, history}
+        else
+          _ -> abort(tx, :invalid_stream)
+        end
+      end,
+      :update
+    )
   end
 
   def reserve_attempt(tx, s, stream) do

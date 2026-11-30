@@ -309,6 +309,57 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     assert next.fence != first.fence and next.generation == first.generation + 1
   end
 
+  test "paired reservations take the write scope before locking attempt history", c do
+    hello = F.hello()
+    {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, hello)
+    parent = self()
+
+    reader =
+      Task.async(fn ->
+        AcquisitionSessions.status_scoped(c.db, bind, fn tx, _ ->
+          send(parent, {:shared_scope, Postgres.backend_id(tx)})
+
+          receive do
+            :release -> :ok
+          after
+            2_000 -> raise "shared scope barrier was not released"
+          end
+        end)
+      end)
+
+    assert_receive {:shared_scope, backend}, 1_000
+
+    reservations =
+      for stream <- ["audio", "ecg"] do
+        Task.async(fn ->
+          digest = hello["descriptors"][stream]["descriptor_ref"]
+          AcquisitionSessions.reserve_stream(c.db, bind, stream, digest)
+        end)
+      end
+
+    assert F.blocked_by?(c.db, backend)
+
+    assert [[true]] =
+             AcquisitionSessions.rows(
+               c.db,
+               "SELECT bool_and(query=$2) FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid))",
+               [
+                 backend,
+                 "SELECT patient_actor,clinician_actor,closed_at FROM encounters WHERE id=$1 FOR UPDATE"
+               ]
+             )
+
+    send(reader.pid, :release)
+    assert {:ok, :ok} = Task.await(reader, 3_000)
+
+    assert [{:ok, {audio, _, []}}, {:ok, {ecg, _, []}}] =
+             Enum.map(reservations, &Task.await(&1, 3_000))
+
+    assert audio.number == 1 and ecg.number == 2
+    assert audio.generation == bind.generation and ecg.generation == bind.generation
+    refute audio.fence == ecg.fence
+  end
+
   test "shared admission scope and rotation follow encounter-first exclusion without grant lock inversion",
        c do
     hello = F.hello()

@@ -456,24 +456,10 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   defp open_reservation(s, bind, name, digest) do
     # A normal SQL refusal preceded writer preparation. The prior writer has
     # already retired, so there is no new storage effect to reconcile.
-    case reserve(s.context, bind, name, digest) do
+    case S.reserve_stream(Context.effects(s.context), bind, name, digest) do
       {:error, _} = error -> {:reservation_refused, error}
       success -> success
     end
-  end
-
-  defp reserve(context, bind, name, digest) do
-    S.status_scoped(Context.effects(context), bind, fn tx, snapshot ->
-      with {:ok, spec} <- Serialization.stream_spec(snapshot.descriptors[name]),
-           true <- spec.descriptor_ref == digest do
-        history = S.attempts(tx, bind.id, name)
-        terminal = Enum.find(history, &(&1.state in ["terminal_recorded", "terminal"]))
-        attempt = terminal || S.reserve_attempt(tx, snapshot, name)
-        {attempt, spec, history}
-      else
-        _ -> S.abort(tx, :invalid_stream)
-      end
-    end)
   end
 
   defp open_reserved(_context, _bind, _name, _attempt, _spec, %{terminal_recorded: true} = prior) do
