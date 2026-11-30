@@ -100,6 +100,7 @@ defmodule MedFabric.Preview.Endpoint do
     if Application.get_env(:mf_preview, :lab_diagnostics, false) do
       outcome =
         case result do
+          {:ok, %{"state" => "source_changed"}} -> :source_changed
           {:ok, _} -> :ok
           {:error, reason} when is_atom(reason) -> reason
           _ -> :unexpected

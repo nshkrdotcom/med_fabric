@@ -179,24 +179,19 @@ defmodule MedFabric.Preview.Peer do
     same_viewer? = Capability.key(state.grant) == Capability.key(grant)
     same_source? = Capability.source(state.grant) == Capability.source(grant)
 
-    if peer_current? and request_current? and same_viewer? and same_source? do
-      if operation == "close",
-        do: {:stop, :normal, {:ok, %{"state" => "closed"}}, state},
-        else: {:reply, {:ok, %{"state" => state.status, "dropped_frames" => state.drops}}, state}
-    else
-      if operation == "status" and
-           match?("baseline-" <> _, grant.claims["acquisition"]) and
-           Application.get_env(:mf_preview, :lab_diagnostics, false) do
-        IO.puts(
-          "preview-diagnostic #{grant.claims["acquisition"]} status_peer " <>
-            "peer_generation=#{state.grant.claims["generation"]} " <>
-            "request_generation=#{grant.claims["generation"]} " <>
-            "peer_current=#{peer_current?} request_current=#{request_current?} " <>
-            "same_viewer=#{same_viewer?} same_source=#{same_source?}"
-        )
-      end
+    cond do
+      peer_current? and request_current? and same_viewer? and same_source? ->
+        if operation == "close",
+          do: {:stop, :normal, {:ok, %{"state" => "closed"}}, state},
+          else:
+            {:reply, {:ok, %{"state" => state.status, "dropped_frames" => state.drops}}, state}
 
-      {:reply, {:error, :denied}, state}
+      operation == "status" and peer_current? and request_current? and same_viewer? and
+        not same_source? and replacement_allowed(state.grant, grant) == :ok ->
+        {:reply, {:ok, %{"state" => "source_changed"}}, state}
+
+      true ->
+        {:reply, {:error, :denied}, state}
     end
   end
 

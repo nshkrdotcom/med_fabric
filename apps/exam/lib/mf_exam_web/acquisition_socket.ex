@@ -632,6 +632,11 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp active_stream?(:acquisition, _s), do: true
 
+  # Preview registers this socket with its own gateway. Only durable writers
+  # bind a connection under the root's per-stream effect gate.
+  defp active_stream?(_, %{kind: :monitor, preview_token: token}) when is_reference(token),
+    do: true
+
   defp active_stream?(_, %{binding: %{"stream" => stream}} = s) when not is_nil(stream) do
     DeviceRootLock.current_connection?(
       s.context.root_owner,
