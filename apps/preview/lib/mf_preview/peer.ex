@@ -191,6 +191,17 @@ defmodule MedFabric.Preview.Peer do
         {:reply, {:ok, %{"state" => "source_changed"}}, state}
 
       true ->
+        if operation == "status" and match?("baseline-" <> _, grant.claims["acquisition"]) and
+             Application.get_env(:mf_preview, :lab_diagnostics, false) do
+          IO.puts(
+            "preview-diagnostic #{grant.claims["acquisition"]} status_peer " <>
+              "peer_generation=#{state.grant.claims["generation"]} " <>
+              "request_generation=#{grant.claims["generation"]} " <>
+              "peer_current=#{peer_current?} request_current=#{request_current?} " <>
+              "same_viewer=#{same_viewer?} same_source=#{same_source?}"
+          )
+        end
+
         {:reply, {:error, :denied}, state}
     end
   end
