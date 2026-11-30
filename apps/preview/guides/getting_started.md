@@ -1,7 +1,7 @@
 # Getting started
 
 Install `{:mf_preview, "~> 0.4.0"}` into a separate release. Use the pinned
-revision-3 package family (MedEx 0.5.0; Opus/Exam/Handheld/Preview 0.4.0; RTC remains 0.3.0) as Exam and Handheld, with exact locks and
+revision-3 package family (MedEx 0.5.0; Opus/Exam/Handheld/Preview 0.4.0; RTC 0.3.1) as Exam and Handheld, with exact locks and
 archive checksums recorded for qualification. Preview is built directly from
 `apps/preview` using Mix and compiles the pinned native codec through its direct
 provider dependency.

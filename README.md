@@ -20,7 +20,7 @@ clinical evidence awaiting an explicit clinician decision.
 | mf_preview | 0.4.0 | Direct Mix | Optional isolated Opus/WebRTC monitoring |
 
 Exam and Handheld require `med_ex ~> 0.5.0` and no media providers. Preview requires
-the base and concrete `med_ex_opus ~> 0.4.0`/`med_ex_rtc ~> 0.3.0`. Domain, Store
+the base and concrete `med_ex_opus ~> 0.4.0`/`med_ex_rtc ~> 0.3.1`. Domain, Store
 and Interop are private source components of the Exam artifact, never public
 packages. Exactly two Weld artifacts and four direct Mix packages span both repos.
 

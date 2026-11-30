@@ -1,7 +1,7 @@
 # Optional monitoring isolation
 
 `mf_preview` 0.4.0 is a separate BEAM process using `med_ex_opus` 0.4.0 and the
-unchanged `med_ex_rtc` 0.3.0. Exam and Handheld do not install native providers.
+`med_ex_rtc` 0.3.1. Exam and Handheld do not install native providers.
 Monitoring is a disclosed, ephemeral, lossy derivative. No preview byte, RTP
 timestamp, listener, encoder or sidecar response is evidence or capture authority.
 

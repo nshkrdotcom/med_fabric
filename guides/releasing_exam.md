@@ -11,13 +11,14 @@ formats retain their identities because those formats have not changed.
 |---|---|---|---|
 | med_ex | 0.5.0 | Weld package projection | none |
 | med_ex_opus | 0.4.0 | Direct Mix | none |
-| med_ex_rtc | 0.3.0 unchanged | Existing direct Mix package | none |
+| med_ex_rtc | 0.3.1 | Direct Mix package | none |
 | mf_exam | 0.4.0 | Weld monolith | med_ex ~> 0.5.0 |
 | mf_handheld | 0.4.0 | Direct Mix | med_ex ~> 0.5.0 |
-| mf_preview | 0.4.0 | Direct Mix | med_ex ~> 0.5.0, Opus ~> 0.4.0, RTC ~> 0.3.0 |
+| mf_preview | 0.4.0 | Direct Mix | med_ex ~> 0.5.0, Opus ~> 0.4.0, RTC ~> 0.3.1 |
 
-The five new release entries are dated 2026-11-28. RTC is a regression target,
-not a new release. Domain, Store and Interop are private source components of
+RTC 0.3.1 corrects the peer lease/freshness coupling discovered in qualification.
+The other five new release entries remain dated 2026-11-28. Domain, Store and
+Interop are private source components of
 Exam; the Fabric root is an empty coordinator. Exactly six public packages,
 two Weld artifacts and four direct Mix packages remain. No old API/format,
 version dispatch, compatibility layer or migration is shipped.
@@ -86,7 +87,7 @@ runners create private databases and containers.
 | static | Actual formatter check, strict Credo, nonempty Dialyzer inventory, ExDoc warnings-as-errors, compiled API and architecture proof |
 | fast | Ordinary SDK/provider/private/Fabric unit and contract tests; tooling tests; isolated fast PostgreSQL integration |
 | candidates | Real MedEx candidate Weld first; genuine downstream locks; provisional six-artifact build; installed standalone S9 and independent emitted artifact/WAV verification |
-| slow | Sequential optimized SDK/Fabric consumer/source lanes including actual Opus startup deadlines; bounded ordering model; physical ENOSPC; unchanged RTC TURN; independent clinical core host; full native/fault/browser/HAPI/detached suite; sequential 1740-second ext4 soaks with Preview off and isolated |
+| slow | Sequential optimized SDK/Fabric consumer/source lanes including actual Opus startup deadlines; bounded ordering model; physical ENOSPC; RTC TURN; independent clinical core host; full native/fault/browser/HAPI/detached suite; sequential 1740-second ext4 soaks with Preview off and isolated |
 
 The default complete run may take hours on a cold machine, especially PLTs,
 compilation, candidate consumers and service startup. The two clean soaks alone
@@ -178,8 +179,8 @@ result is never reported as proof of unchanged runtime bytes.
    Verify the resulting source, bundle and archive identity against the qualified
    candidate. Any changed bytes require renewed affected and complete qualification.
 4. Complete release tags/notes and any official dependency resolution only under
-   explicit owner authorization. Publish only the five new versions; retain the
-   existing RTC 0.3.0 release. Check that the new versions are unused first.
+   explicit owner authorization. Publish only the six qualified new versions;
+   never republish the existing RTC 0.3.0 release. Check availability first.
    Verify actual official downloaded bytes, then resolve downstream official
    locks with real Mix. A registry/lock/artifact change invalidates the corresponding
    candidate proof and requires requalification before downstream publication.

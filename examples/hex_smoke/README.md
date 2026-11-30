@@ -6,7 +6,7 @@ This private Mix consumer installs exact coordinated candidates:
 |---|---|---|
 | med_ex | 0.5.0 | Weld prepared SDK |
 | med_ex_opus | 0.4.0 | Direct Mix provider |
-| med_ex_rtc | 0.3.0 | Direct Mix provider |
+| med_ex_rtc | 0.3.1 | Direct Mix provider |
 | mf_exam | 0.4.0 | Weld prepared monolith |
 | mf_handheld | 0.4.0 | Direct Mix client |
 | mf_preview | 0.4.0 | Direct Mix sidecar |

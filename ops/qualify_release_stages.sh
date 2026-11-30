@@ -166,7 +166,7 @@ if [[ $internal == __* ]]; then
       phase_end
       ;;
     __rtc)
-      # Regression qualification of unchanged RTC, including the normally excluded
+      # Regression qualification of RTC, including the normally excluded
       # TURN case, with a private loopback relay and one exact owned process.
       port=$(python3 - <<'PY'
 import socket
@@ -325,7 +325,7 @@ def call(*args):
 packages = {
     "med_ex": ("med_ex", ".", "0.5.0"),
     "med_ex_opus": ("med_ex", "extensions/med_ex_opus", "0.4.0"),
-    "med_ex_rtc": ("med_ex", "extensions/med_ex_rtc", "0.3.0"),
+    "med_ex_rtc": ("med_ex", "extensions/med_ex_rtc", "0.3.1"),
     "mf_exam": ("med_fabric", "apps/exam", "0.4.0"),
     "mf_handheld": ("med_fabric", "apps/handheld", "0.4.0"),
     "mf_preview": ("med_fabric", "apps/preview", "0.4.0"),

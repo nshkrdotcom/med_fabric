@@ -11,7 +11,7 @@ def report():
     limits = dict(frame_bytes=65536, wire_frame_bytes=65584, pending_bytes=262144,
                   pending_frames=16, spool_bytes=67108864, metadata_records=100000)
     timing = dict(count=20, p50_us=100, p95_us=200, p99_us=300, max_us=400)
-    packages = {name: dict(version='0.5.0' if name == 'med_ex' else ('0.3.0' if name == 'med_ex_rtc' else '0.4.0'),
+    packages = {name: dict(version='0.5.0' if name == 'med_ex' else ('0.3.1' if name == 'med_ex_rtc' else '0.4.0'),
         sha256='a'*64, source_revision=('b' if name.startswith('med_ex') else 'c')*40,
         build='weld' if name in ('med_ex', 'mf_exam') else 'mix',
         prepared=dict(identity='d'*64, release_sha256='e'*64)
@@ -80,6 +80,10 @@ class SoakReportTest(unittest.TestCase):
         changed = report(); del changed['installed_artifacts']
         self.check(changed, False)
         changed = report(); changed['installed_artifacts'][0]['packages']['med_ex']['version'] = '0.3.1'
+        self.check(changed, False)
+        changed = report(); changed['installed_artifacts'][2]['packages']['med_ex_rtc']['version'] = '0.3.0'
+        self.check(changed, False)
+        changed = report(); changed['diagnostic_only'] = True
         self.check(changed, False)
         changed = report(); changed['installed_artifacts'][0]['packages']['mf_exam']['prepared'] = None
         self.check(changed, False)

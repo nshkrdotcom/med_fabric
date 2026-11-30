@@ -10,8 +10,8 @@
 </p>
 
 `mf_preview` 0.4.0 is an optional monitoring service in a separate BEAM OS
-process. It directly composes `med_ex_opus ~> 0.4.0` and the unchanged
-`med_ex_rtc ~> 0.3.0`, with `med_ex ~> 0.5.0` for technical contracts. It has no
+process. It directly composes `med_ex_opus ~> 0.4.0` and
+`med_ex_rtc ~> 0.3.1`, with `med_ex ~> 0.5.0` for technical contracts. It has no
 database, evidence store, source queue or recording authority.
 
 ## Runtime and authority

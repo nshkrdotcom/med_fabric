@@ -167,7 +167,7 @@ defmodule MedFabric.Preview.Peer do
     with true <- current?(state.grant) and current?(grant),
          {:ok, fresh} <- Capability.renew(state.grant, grant),
          :ok <- Feed.update(state.key, state.ticket, self(), fresh) do
-      {:reply, {:ok, %{"state" => state.status}}, arm_deadline(%{state | grant: fresh})}
+      renew_media(state, fresh)
     else
       _ -> {:reply, {:error, :denied}, state}
     end
@@ -198,6 +198,23 @@ defmodule MedFabric.Preview.Peer do
   end
 
   defp action_call(_, _, state), do: {:reply, {:error, :denied}, state}
+
+  defp renew_media(state, fresh) do
+    case RTC.renew_lease(state.peer, fresh.deadline) do
+      :ok ->
+        if current?(fresh),
+          do: {:reply, {:ok, %{"state" => state.status}}, arm_deadline(%{state | grant: fresh})},
+          else: {:stop, :normal, {:error, :expired_authority}, state}
+
+      {:error, {:outcome_unknown, _}} ->
+        # As with unknown startup cleanup, do not release native capacity
+        # merely because the owner or its wrapper has died.
+        {:stop, :normal, {:error, :media_outcome_unknown}, %{state | media_unknown: true}}
+
+      _ ->
+        {:stop, :normal, {:error, :denied}, state}
+    end
+  end
 
   def handle_info({:retire_request, _}, state), do: {:stop, :normal, state}
 
@@ -267,6 +284,9 @@ defmodule MedFabric.Preview.Peer do
                   last_activity: now
               })
             )
+
+          {:error, {:not_committed, :expired}} ->
+            advance_feed(%{state | pending: nil, drops: state.drops + 1})
 
           _ ->
             {:stop, :normal, state}
@@ -461,6 +481,7 @@ defmodule MedFabric.Preview.Peer do
         do:
           RTC.answer(sdp,
             owner: self(),
+            lease_deadline: grant.deadline,
             ice_servers: config[:ice_servers],
             ice_transport_policy: config[:ice_transport_policy]
           ),

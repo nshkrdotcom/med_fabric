@@ -45,7 +45,10 @@ The peer consumes its latest frame on a wake. While an encode is pending, it
 retains at most one replacement. Matching completion triggers consumption of
 that replacement. It checks exact operation ID, sample, current grant claims,
 source identity and ≤200 ms local age before submission. A tokenized timer
-closes expired or idle peers even without incoming traffic.
+closes expired or idle peers even without incoming traffic. The native RTC
+lease independently expires at the signed grant deadline, including before
+the first packet. A known stale packet is dropped without consuming a sequence
+or shortening the lease; an unknown submission or renewal retires the peer.
 
 ## Retirement and uncertainty
 

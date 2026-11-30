@@ -23,11 +23,11 @@
     },
     {
       "name": "med_ex_rtc",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "repository": "med_ex",
       "path": "extensions/med_ex_rtc",
       "build": "mix",
-      "requirement": "~> 0.3.0"
+      "requirement": "~> 0.3.1"
     },
     {
       "name": "mf_exam",

@@ -58,7 +58,7 @@ defmodule MedFabric.BuildSourcesTest do
     assert base_opts[:repo] == "hexpm"
     refute Keyword.has_key?(base_opts, :override)
 
-    for {app, requirement} <- [med_ex_opus: "~> 0.4.0", med_ex_rtc: "~> 0.3.0"] do
+    for {app, requirement} <- [med_ex_opus: "~> 0.4.0", med_ex_rtc: "~> 0.3.1"] do
       assert {^app, ^requirement, options} = Sources.med_ex_dependency(app)
       assert options == [hex: Atom.to_string(app), repo: "hexpm"]
     end

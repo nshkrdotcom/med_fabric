@@ -4,7 +4,7 @@ def package_identity:
   .key as $name | .value as $p |
   ($p | keys | sort) == ["build", "prepared", "sha256", "source_revision", "version"] and
   ($p.sha256 | hex(64)) and ($p.source_revision | hex(40)) and
-  $p.version == (if $name == "med_ex" then "0.5.0" elif $name == "med_ex_rtc" then "0.3.0" else "0.4.0" end) and
+  $p.version == (if $name == "med_ex" then "0.5.0" elif $name == "med_ex_rtc" then "0.3.1" else "0.4.0" end) and
   (if $name == "med_ex" or $name == "mf_exam" then
     $p.build == "weld" and ($p.prepared | keys | sort) == ["identity", "release_sha256"] and
     ($p.prepared.identity | hex(64)) and ($p.prepared.release_sha256 | hex(64))
@@ -35,7 +35,7 @@ def installed_evidence:
 
 installed_evidence and
 .schema == "medfabric.acceptance.v2" and .runner == "elixir-native" and
-.passed == true and .required_suites == ["soak"] and .skipped_required == [] and
+.passed == true and .diagnostic_only != true and .required_suites == ["soak"] and .skipped_required == [] and
 .bounds_respected == true and
 (.measured_maxima | keys | sort) == (.configured_limits | keys | sort) and
 (.configured_limits | keys | sort) ==

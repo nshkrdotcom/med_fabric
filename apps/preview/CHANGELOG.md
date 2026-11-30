@@ -7,7 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0] - 2026-11-28
 
-- Select MedEx 0.5.0 and Opus 0.4.0 while retaining unchanged RTC 0.3.0.
+- Select MedEx 0.5.0, Opus 0.4.0 and RTC 0.3.1, including independently
+  renewable RTC leases that do not expire on a disposable media gap.
 - Replace media polling/full subscriber scans with exact source-indexed latest
   slots and bounded coalesced wakes/fanout.
 - Bind capabilities to current source kind/profile, generation, descriptor,

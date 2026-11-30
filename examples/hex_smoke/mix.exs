@@ -9,7 +9,7 @@ defmodule FabricHexSmoke.MixProject do
       deps: [
         {:med_ex, "0.5.0"},
         {:med_ex_opus, "0.4.0"},
-        {:med_ex_rtc, "0.3.0"},
+        {:med_ex_rtc, "0.3.1"},
         {:mf_exam, "0.4.0"},
         {:mf_handheld, "0.4.0"},
         {:mf_preview, "0.4.0"}

@@ -16,10 +16,10 @@ projection outputs or fabricated dependency locks.
 |---|---|---|---|
 | `med_ex` | **0.5.0** | Existing Weld projection of MedCore and MedCapture | None |
 | `med_ex_opus` | **0.4.0** | Direct Mix | None |
-| `med_ex_rtc` | **0.3.0, unchanged** | Existing direct Mix | None |
+| `med_ex_rtc` | **0.3.1** | Existing direct Mix | None |
 | `mf_exam` | **0.4.0** | Existing Weld monolith of Domain, Store, Interop and Exam | `med_ex ~> 0.5.0` |
 | `mf_handheld` | **0.4.0** | Direct Mix | `med_ex ~> 0.5.0` |
-| `mf_preview` | **0.4.0** | Direct Mix | `med_ex ~> 0.5.0`, `med_ex_opus ~> 0.4.0`, `med_ex_rtc ~> 0.3.0` |
+| `mf_preview` | **0.4.0** | Direct Mix | `med_ex ~> 0.5.0`, `med_ex_opus ~> 0.4.0`, `med_ex_rtc ~> 0.3.1` |
 
 The Fabric coordinator remains a coordinator; Domain, Store and Interop remain
 private projects. Their version files align with Exam's 0.4.0 source train and
@@ -250,8 +250,8 @@ new authorized evidence work.
 Opus uses one positive consecutive u64 operation counter. Busy or refused
 operations do not consume an ID. The unbounded accepted-ID set, 100,000-operation lifetime
 cutoff and production executable override are deleted. Tests cover more than
-100,000 operations and the pure u64 exhaustion boundary. RTC itself is unchanged
-and remains in the complete regression matrix, including real TURN coverage.
+100,000 operations and the pure u64 exhaustion boundary. RTC 0.3.1 corrects independent peer lifetime and remains in the complete
+regression matrix, including real TURN coverage.
 
 ## 5. Deletion and contract reconciliation
 
@@ -379,7 +379,7 @@ the installed capture comparison is the mandatory cross-runtime proof.
 | Exam final browser asset revision/hash verification | PASS: revision 0.4.0 and all three physical files |
 | Temporary runner shell parsing and fail-closed entry checks | PASS: syntax and expected nonzero/logged incomplete results; no full qualification performed |
 | Standalone root-lock helper | PASS: OS exclusion while held, explicit release with exit zero, and successful subsequent acquisition; child-BEAM fault tests remain unrun |
-| Original RTC subtree and supplied Mix locks | PASS: RTC unchanged; all 13 locks unchanged |
+| Original RTC subtree and supplied Mix locks (initial implementation evidence, before RTC 0.3.1 correction) | PASS: RTC unchanged; all 13 locks unchanged |
 | Final host lifecycle lexical scan | PASS: 76 changed Elixir files, zero lexical delimiter/block/whitespace findings; this is not parsing, compilation or ExUnit |
 | Whitespace/deletion/source inspection | Completed; final repository diff checks are part of the delivery verification |
 
@@ -444,7 +444,7 @@ noninteractive sudo solely for its own disposable loop mount lifecycle.
 | `static` | Formatter check, strict complete Credo, nonempty Dialyzer coverage, ExDoc with warnings as errors, compiled API/architecture checks |
 | `fast` | Ordinary unit/contract tests, tooling tests and isolated fast PostgreSQL integration; explicitly excluded slow suites appear later |
 | `candidates` | Actual MedEx candidate Weld first; exact upstream registry; genuine downstream locks; provisional six archives; installed S9 capture and independent artifact/WAV verification |
-| `slow` | Optimized full SDK consumer and Fabric source lanes, remaining startup deadlines, bounded model, ENOSPC, unchanged RTC TURN, independent core host, all native/fault/browser/HAPI/detached gates; then both 1,740-second soaks, off and isolated, sequentially |
+| `slow` | Optimized full SDK consumer and Fabric source lanes, remaining startup deadlines, bounded model, ENOSPC, RTC TURN, independent core host, all native/fault/browser/HAPI/detached gates; then both 1,740-second soaks, off and isolated, sequentially |
 
 A cold complete run can take hours. The two clean captures alone take 58 minutes.
 Commands have finite deadlines, logs preserve actual exit codes, and timeouts,
@@ -537,8 +537,8 @@ hand-create a projection, current pointer, bundle ID, release record or tracking
 commit. Neither preparation nor tracking publishes a package.
 
 Finish release tags and publication only under separate explicit owner action,
-after checking the chosen registry versions are unused. There are five new
-releases; do not republish RTC 0.3.0. Publish upstream SDK/Opus before resolving
+after checking the chosen registry versions are unused. There are six new
+releases; do not republish RTC 0.3.0. Publish upstream SDK/Opus/RTC before resolving
 and releasing dependent Fabric packages. Every official dependency/registry
 change must be resolved with real Mix and checked against actual downloaded
 artifacts before downstream release. Run official installed/detached checks;

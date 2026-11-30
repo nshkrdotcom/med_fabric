@@ -4,7 +4,7 @@ def package_identity:
   .key as $name | .value as $p |
   ($p | keys | sort) == ["build", "prepared", "sha256", "source_revision", "version"] and
   ($p.sha256 | hex(64)) and ($p.source_revision | hex(40)) and
-  $p.version == (if $name == "med_ex" then "0.5.0" elif $name == "med_ex_rtc" then "0.3.0" else "0.4.0" end) and
+  $p.version == (if $name == "med_ex" then "0.5.0" elif $name == "med_ex_rtc" then "0.3.1" else "0.4.0" end) and
   (if $name == "med_ex" or $name == "mf_exam" then
     $p.build == "weld" and ($p.prepared | keys | sort) == ["identity", "release_sha256"] and
     ($p.prepared.identity | hex(64)) and ($p.prepared.release_sha256 | hex(64))
@@ -41,7 +41,7 @@ def exact_coverage:
 (if $ARGS.named.suite == "paired" then
   (.installed_artifacts == null or installed_evidence) else installed_evidence end) and
 .schema == "medfabric.acceptance.v2" and
-.runner == "elixir-native" and .passed == true and .skipped_required == [] and
+.runner == "elixir-native" and .passed == true and .diagnostic_only != true and .skipped_required == [] and
 (.required_suites | sort) ==
   (if $ARGS.named.suite == "paired" then ["paired"] else ["browser-microphone", "paired", "spot-check"] end) and
 .bounds_respected and .raw_payload_digests == .oracle_payload_digests and

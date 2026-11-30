@@ -96,6 +96,82 @@ defmodule MedFabric.Preview.PeerTest do
     assert :ets.lookup(:mf_preview_sources, Capability.source(grant)) == []
   end
 
+  test "real receiver survives dropped stale media and signed renewal without packets" do
+    {receiver, peer, grant, config} = connect(7_000)
+    %{peer: rtc} = :sys.get_state(peer)
+    %{pc: pc, expiry: {_, _, deadline}} = :sys.get_state(rtc.pid)
+    assert deadline == grant.deadline
+    native = Process.monitor(pc)
+    viewer = Process.monitor(peer)
+
+    feed(grant, 0)
+
+    assert_receive {:ex_webrtc, ^receiver, {:rtp, _, _, %{sequence_number: 0, timestamp: 0}}},
+                   2_000
+
+    :ok = :sys.suspend(peer)
+
+    try do
+      feed(grant, 960)
+      Process.sleep(350)
+    after
+      :ok = :sys.resume(peer)
+    end
+
+    refute_receive {:ex_webrtc, ^receiver, {:rtp, _, _, _}}, 200
+    assert Process.alive?(pc)
+
+    fresh = renew_grant(grant, 8_000)
+    assert {:ok, %{"state" => "connected"}} = Peer.action(fresh, "renew", %{}, config)
+    assert {:error, :denied} = Peer.action(grant, "renew", %{}, config)
+    assert %{expiry: {_, _, renewed}} = :sys.get_state(rtc.pid)
+    assert renewed == fresh.deadline and renewed > deadline
+    Process.sleep(max(0, deadline - System.monotonic_time(:millisecond) + 25))
+    assert Process.alive?(pc)
+    assert {:ok, %{"state" => "connected"}} = Peer.action(fresh, "status", %{}, config)
+
+    feed(fresh, 19_200)
+
+    assert_receive {:ex_webrtc, ^receiver,
+                    {:rtp, _, _, %{sequence_number: 1, timestamp: 19_200}}},
+                   2_000
+
+    assert %{peer: ^rtc} = :sys.get_state(peer)
+    assert %{expiry: {_, _, ^renewed}} = :sys.get_state(rtc.pid)
+
+    assert_receive {:DOWN, ^native, :process, ^pc, _},
+                   max(100, renewed - System.monotonic_time(:millisecond) + 2_000)
+
+    assert_receive {:DOWN, ^viewer, :process, ^peer, :normal}, 2_000
+    assert System.monotonic_time(:millisecond) >= renewed
+    assert {:error, :expired} = Feed.reserve(fresh, false)
+    current = renew_grant(fresh, 25_000)
+    eventually(fn -> Feed.reserve(current, false) == :absent end)
+  end
+
+  test "unknown native renewal retires the viewer and quarantines capacity" do
+    {_, peer, grant, config} = connect()
+    %{peer: rtc} = :sys.get_state(peer)
+    %{pc: pc} = :sys.get_state(rtc.pid)
+    native = Process.monitor(pc)
+    wrapper = Process.monitor(rtc.pid)
+    viewer = Process.monitor(peer)
+
+    on_exit(fn ->
+      :ok = Supervisor.terminate_child(MedFabric.Preview.Supervisor, Feed)
+      assert {:ok, _} = Supervisor.restart_child(MedFabric.Preview.Supervisor, Feed)
+    end)
+
+    :ok = :sys.suspend(rtc.pid)
+    Process.sleep(5)
+    fresh = renew_grant(grant, 25_000)
+    assert {:error, :media_outcome_unknown} = Peer.action(fresh, "renew", %{}, config)
+    assert_receive {:DOWN, ^wrapper, :process, _, :killed}, 2_000
+    assert_receive {:DOWN, ^native, :process, ^pc, _}, 2_000
+    assert_receive {:DOWN, ^viewer, :process, ^peer, :normal}, 2_000
+    eventually(fn -> Feed.reserve(fresh, true) == {:error, :retiring} end)
+  end
+
   defp connect(lifetime_ms \\ 25_000) do
     {:ok, config} =
       MedFabric.Preview.Application.validate_config(Application.fetch_env!(:mf_preview, :listen))
@@ -170,6 +246,23 @@ defmodule MedFabric.Preview.PeerTest do
       "nonce" => "nonce"
     }
 
+    signed_grant(claims, now)
+  end
+
+  defp renew_grant(old, lifetime_ms) do
+    now = System.system_time(:millisecond)
+
+    claims =
+      Map.merge(old.claims, %{
+        "issued_at_ms" => to_string(now),
+        "expires_at_ms" => to_string(now + lifetime_ms),
+        "nonce" => "renewed-nonce"
+      })
+
+    signed_grant(claims, now)
+  end
+
+  defp signed_grant(claims, now) do
     bytes = MedEx.CanonicalJSON.encode(claims)
 
     token =

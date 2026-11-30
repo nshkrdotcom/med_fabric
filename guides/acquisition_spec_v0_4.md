@@ -17,7 +17,7 @@ browser assets. Its pure Core and effectful Capture components become one public
 Fabric is a single writable POSIX reference host. Exam 0.4.0 composes private
 Domain, Store and Interop with Phoenix/LiveView. Handheld 0.4.0 is a direct Mix
 source application. Preview 0.4.0 is an optional separate BEAM using independent
-Opus 0.4.0 and unchanged RTC 0.3.0. Recording and review do not require Preview.
+Opus 0.4.0 and RTC 0.3.1. Recording and review do not require Preview.
 The root remains a poncho coordinator; Blitz performs source project work and
 Weld constructs only MedEx and Exam. No seventh package, universal device
 framework, distributed storage service or migration exists.
@@ -271,7 +271,7 @@ current source/grant check. ECG uses its own exact bounded latest slots.
 
 Opus owns one Port and one pending operation. IDs are consecutive uint64 integers
 starting at one; only the next counter is retained, with no ever-growing reuse
-set or production override. RTC remains unchanged at 0.3.0. Monitor/Preview derive
+set or production override. RTC 0.3.1 separates peer leases from packet freshness. Monitor/Preview derive
 logical packet sequence and 48 kHz time including dropped intervals.
 
 Explicit named Finch pools separate feed and signaling. Worker/connection/fanout

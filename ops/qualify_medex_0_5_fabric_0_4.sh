@@ -13,7 +13,7 @@ With --preflight, verify the host and exercise test-mount setup and cleanup only
 The default run executes all gates. --from and --fix-format are diagnostic.
 Stages: prerequisites dependencies static fast candidates slow.
 
-Release packages: med_ex 0.5.0, med_ex_opus 0.4.0, med_ex_rtc 0.3.0,
+Release packages: med_ex 0.5.0, med_ex_opus 0.4.0, med_ex_rtc 0.3.1,
 mf_exam 0.4.0, mf_handheld 0.4.0, and mf_preview 0.4.0.
 
 Host requirements:

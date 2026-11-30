@@ -17,7 +17,7 @@ defmodule MedFabric.BuildSources do
       case app do
         :med_ex -> "~> 0.5.0"
         :med_ex_opus -> "~> 0.4.0"
-        :med_ex_rtc -> "~> 0.3.0"
+        :med_ex_rtc -> "~> 0.3.1"
       end
 
     options = [hex: Atom.to_string(app), repo: "hexpm"]
