@@ -60,7 +60,14 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     with {:ok, msg} <- Control.decode(raw, @ops),
          true <- initial?(msg, s) or msg["binding"] == s.binding do
       state = %{s | operation_id: msg["operation_id"]}
-      dispatch_text(msg["type"], msg, state, raw)
+      result = dispatch_text(msg["type"], msg, state, raw)
+
+      if match?({:stop, :normal, 1008, _, _}, result) and
+           match?(%{local?: true}, MedFabric.Exam.lab()) do
+        IO.puts("acquisition-diagnostic denied operation=#{msg["type"]} socket=#{s.kind}")
+      end
+
+      result
     else
       _ -> denied(s)
     end
