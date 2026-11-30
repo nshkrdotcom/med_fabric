@@ -724,7 +724,7 @@ defmodule MedFabric.HandheldAcceptance do
           at(lab, "runtime-tmp")
         ]
 
-    mounts = role_mounts(lab, role, config)
+    mounts = role_mounts(lab, role, config) ++ runner_mounts(role)
     env = role_environment(lab, role, env)
 
     # Check the mounted namespace, not just the intended mount list. The
@@ -754,6 +754,28 @@ defmodule MedFabric.HandheldAcceptance do
       cwd,
       env
     )
+  end
+
+  # Detached qualification worktrees can live in /tmp or /var/tmp, whose
+  # unrelated siblings are deliberately hidden. Mount only the lab scripts
+  # each role needs, at their original paths (including relative requires).
+  defp runner_mounts(role) do
+    scripts =
+      case role do
+        "exam" ->
+          ~w(ops/run_exam.exs ops/handheld/fault_build.exs)
+
+        "handheld" ->
+          ~w(apps/handheld/integration/local_monitor_fault.exs apps/handheld/integration/network_denials.exs ops/handheld/soak_client.exs)
+
+        "preview" ->
+          []
+      end
+
+    Enum.flat_map(scripts, fn script ->
+      path = Path.join(@root, script)
+      ["--ro-bind", path, path]
+    end)
   end
 
   defp role_mounts(lab, role, config) do
