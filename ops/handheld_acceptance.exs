@@ -907,25 +907,27 @@ defmodule MedFabric.HandheldAcceptance do
   end
 
   defp action!(lab, id, action, fields \\ %{}, expected \\ 200) do
-    {status, _} =
-      request(
-        :post,
-        lab.base <>
-          if(action == "deliver",
-            do: "/observations/#{id}/deliver",
-            else: "/acquisitions/#{id}/action"
-          ),
-        [{"x-csrf-token", lab.csrf}],
-        fields
-        |> Map.put("action", action)
-        |> then(fn body ->
-          if action == "review",
-            do: Map.put_new(body, "request_id", sha(JSON.encode!(body))),
-            else: body
-        end)
-      )
-
+    {status, _} = action_response(lab, id, action, fields)
     check!(status == expected, "#{action} returned #{status}, expected #{expected}")
+  end
+
+  defp action_response(lab, id, action, fields) do
+    request(
+      :post,
+      lab.base <>
+        if(action == "deliver",
+          do: "/observations/#{id}/deliver",
+          else: "/acquisitions/#{id}/action"
+        ),
+      [{"x-csrf-token", lab.csrf}],
+      fields
+      |> Map.put("action", action)
+      |> then(fn body ->
+        if action == "review",
+          do: Map.put_new(body, "request_id", sha(JSON.encode!(body))),
+          else: body
+      end)
+    )
   end
 
   defp client!(lab, profile, name, settings) do
@@ -1018,7 +1020,18 @@ defmodule MedFabric.HandheldAcceptance do
   end
 
   defp apply_monitor_gain_attempt!(lab, id, child, deadline, attempts) do
-    action!(lab, id, "monitor_gain", %{"gain" => "half"})
+    ProcessLab.wait!(
+      fn ->
+        case action_response(lab, id, "monitor_gain", %{"gain" => "half"}) do
+          {200, _} -> true
+          {503, "Control busy"} -> false
+          {status, _} -> raise "Monitor gain returned #{status}, expected 200"
+        end
+      end,
+      max(0, deadline - System.monotonic_time(:millisecond)),
+      child,
+      "monitor command admission"
+    )
 
     outcome =
       ProcessLab.wait!(
