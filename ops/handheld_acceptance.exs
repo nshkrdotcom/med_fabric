@@ -65,9 +65,22 @@ defmodule MedFabric.HandheldAcceptance do
 
     check!(
       rest in [[], ["acceptance"]] and errors == [] and
-        suite in (@suites ++ ["all", "soak", "paired-faults", @checkpoint_suite, @restart_suite]) and
+        suite in (@suites ++
+                    [
+                      "all",
+                      "soak",
+                      "paired-faults",
+                      "paired-baseline",
+                      @checkpoint_suite,
+                      @restart_suite
+                    ]) and
         preview in ["off", "isolated"],
-      "Usage: elixir ops/handheld_acceptance.exs --suite paired|spot-check|browser-microphone|paired-faults|checkpoint-recovery|paired-restart|all|soak --preview off|isolated [--fhir hapi] [--run-dir DIR] [--report FILE] [--seconds 3..1740] [--installed-consumers DIR]"
+      "Usage: elixir ops/handheld_acceptance.exs --suite paired|spot-check|browser-microphone|paired-faults|paired-baseline|checkpoint-recovery|paired-restart|all|soak --preview off|isolated [--fhir hapi] [--run-dir DIR] [--report FILE] [--seconds 3..1740] [--installed-consumers DIR]"
+    )
+
+    check!(
+      suite != "paired-baseline" or preview == "isolated",
+      "Baseline diagnosis requires isolated Preview"
     )
 
     validate_duration!(suite, seconds, opts)
@@ -128,6 +141,7 @@ defmodule MedFabric.HandheldAcceptance do
       %{
         "paired" => 900_000,
         "paired-faults" => 180_000,
+        "paired-baseline" => 240_000,
         @checkpoint_suite => 120_000,
         @restart_suite => 240_000,
         "spot-check" => 300_000,
@@ -211,6 +225,7 @@ defmodule MedFabric.HandheldAcceptance do
   end
 
   defp run_suite!("paired", lab, _, _), do: paired!(lab)
+  defp run_suite!("paired-baseline", lab, _, _), do: baseline!(lab)
 
   defp run_suite!("paired-faults", lab, _, _) do
     lab = monitor_faults!(lab)
@@ -803,7 +818,12 @@ defmodule MedFabric.HandheldAcceptance do
         lab,
         "preview",
         "mix",
-        ["run", "--no-halt", "-e", "IO.puts(\"Synthetic preview ready\")"],
+        [
+          "run",
+          "--no-halt",
+          "-e",
+          "Application.put_env(:mf_preview, :lab_diagnostics, true); IO.puts(\"Synthetic preview ready\")"
+        ],
         nil,
         env
       )
@@ -1722,11 +1742,7 @@ defmodule MedFabric.HandheldAcceptance do
     lab = installed_process_fault!(lab)
     lab = monitor_faults!(lab)
 
-    {lab, _} =
-      paired_case!(lab, "baseline", %{
-        "seconds" => 60,
-        "trace_monitor" => true
-      })
+    lab = baseline!(lab)
 
     {lab, _} = paired_case!(lab, "source-gap", %{"seconds" => 3, "gap" => true})
     {lab, _} = paired_case!(lab, "multi-sequence-gap", %{"seconds" => 3, "gap" => 3})
@@ -1752,6 +1768,16 @@ defmodule MedFabric.HandheldAcceptance do
     check!(builds != [], "Missing separately identified deterministic fault builds")
     record(%{fault_builds: builds})
     fault_build(lab, false)
+  end
+
+  defp baseline!(lab) do
+    {lab, _} =
+      paired_case!(lab, "baseline", %{
+        "seconds" => 60,
+        "trace_monitor" => true
+      })
+
+    lab
   end
 
   defp source_reset_and_restart!(lab) do
