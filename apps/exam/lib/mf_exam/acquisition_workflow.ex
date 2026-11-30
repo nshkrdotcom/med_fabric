@@ -7,13 +7,14 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
   def list(context, enc, actor) do
     case S.list(context.db, enc, actor) do
       {:ok, rows} ->
-        Enum.map(
-          rows,
-          &Map.put(&1, :live, if(&1.phase == "capturing", do: latest(&1.id, &1.generation)))
-        )
+        {:ok,
+         Enum.map(
+           rows,
+           &Map.put(&1, :live, if(&1.phase == "capturing", do: latest(&1.id, &1.generation)))
+         )}
 
-      _ ->
-        []
+      error ->
+        error
     end
   end
 

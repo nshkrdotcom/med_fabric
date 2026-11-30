@@ -32,7 +32,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
          actor: actor,
          session: session,
          devices: DeviceSessions.list(Exam.context().db),
-         rows: AcquisitionWorkflow.list(Exam.context(), enc, actor),
+         rows: acquisition_rows(enc, actor, []),
          bands: %{},
          message: nil
        )}
@@ -55,9 +55,18 @@ defmodule MedFabric.ExamWeb.DeviceLive do
       Process.send_after(self(), :refresh, 1000)
 
       {:noreply,
-       assign(s, :rows, AcquisitionWorkflow.list(Exam.context(), s.assigns.enc, s.assigns.actor))}
+       assign(s, :rows, acquisition_rows(s.assigns.enc, s.assigns.actor, s.assigns.rows))}
     else
       {:noreply, redirect(s, to: "/")}
+    end
+  end
+
+  defp acquisition_rows(enc, actor, previous) do
+    case AcquisitionWorkflow.list(Exam.context(), enc, actor) do
+      {:ok, rows} -> rows
+      {:error, :control_busy} -> previous
+      {:error, {:database_busy, _}} -> previous
+      _ -> []
     end
   end
 

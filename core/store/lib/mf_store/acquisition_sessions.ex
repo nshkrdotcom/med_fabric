@@ -1425,7 +1425,9 @@ defmodule MedFabric.Store.AcquisitionSessions do
   end
 
   def list(db, enc, actor) do
-    encounter_scope(db, enc, fn tx ->
+    # The device page refresh is a read model. It only needs the encounter's
+    # shared authorization lock, never the capture control permits.
+    Postgres.transaction(db, fn tx ->
       authorize_encounter!(tx, enc, actor, :clinician, :read, :share)
 
       for [id, profile, principal, site, state, body, digest, choice, descriptors, generation] <-
