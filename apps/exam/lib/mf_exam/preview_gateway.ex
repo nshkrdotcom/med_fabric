@@ -370,9 +370,7 @@ defmodule MedFabric.Exam.PreviewGateway do
               MedFabric.Exam.PreviewFeedFinch
             )
           else
-            failure ->
-              lab_diagnostic(bind.id, "before_feed_http", failure)
-              {:error, :preview_dropped}
+            _ -> {:error, :preview_dropped}
           end
 
         send(parent, {:feed_done, self(), token, result})
@@ -485,8 +483,6 @@ defmodule MedFabric.Exam.PreviewGateway do
         into: fn chunk, pair -> bounded_body(chunk, pair, deadline) end
       )
 
-    lab_diagnostic(id, path, result)
-
     case result do
       {:ok, %{status: 200, body: bytes}} when is_binary(bytes) and byte_size(bytes) <= 65_536 ->
         if now() < deadline, do: {:ok, bytes}, else: {:error, :preview_deadline}
@@ -495,31 +491,6 @@ defmodule MedFabric.Exam.PreviewGateway do
         {:error, :preview_unavailable}
     end
   end
-
-  @doc false
-  def lab_diagnostic("baseline-" <> _ = id, stage, result) do
-    if match?(%{local?: true}, Application.get_env(:mf_exam, :lab)) do
-      outcome =
-        case result do
-          {:ok, %{status: status}} -> status
-          {:error, %{__struct__: module, reason: reason}} when is_atom(reason) -> {module, reason}
-          {:error, %{__struct__: module}} -> module
-          {:error, {reason, _}} when is_atom(reason) -> reason
-          {:error, reason} when is_atom(reason) -> reason
-          reason when is_atom(reason) -> reason
-          _ -> :unexpected
-        end
-
-      key = {__MODULE__, :lab_diagnostic, id, stage, outcome}
-
-      unless Process.put(key, true),
-        do: IO.puts("preview-diagnostic #{id} #{stage} #{inspect(outcome)}")
-    end
-
-    :ok
-  end
-
-  def lab_diagnostic(_, _, _), do: :ok
 
   defp bounded_body({:data, data}, {request, response}, deadline) do
     body = response.body || ""
@@ -588,9 +559,7 @@ defmodule MedFabric.ExamWeb.DevicePreview do
       |> put_resp_content_type("application/json")
       |> send_resp(200, bytes)
     else
-      failure ->
-        PreviewGateway.lab_diagnostic(p["id"], "browser_authority_or_signal", failure)
-        send_resp(conn, 503, "Preview unavailable")
+      _ -> send_resp(conn, 503, "Preview unavailable")
     end
   end
 end

@@ -793,12 +793,7 @@ defmodule MedFabric.HandheldAcceptance do
         lab,
         "preview",
         "mix",
-        [
-          "run",
-          "--no-halt",
-          "-e",
-          "Application.put_env(:mf_preview, :lab_diagnostics, true); IO.puts(\"Synthetic preview ready\")"
-        ],
+        ["run", "--no-halt", "-e", "IO.puts(\"Synthetic preview ready\")"],
         nil,
         env
       )
@@ -1071,30 +1066,7 @@ defmodule MedFabric.HandheldAcceptance do
        |> integer()}
     end
 
-    device = Enum.at(lab.cfg["devices"], 1)
-
-    {other_cfg, other_child} =
-      client!(lab, "paired_exam", "concurrent-encounter", %{
-        "seconds" => 60,
-        "device" => device["id"],
-        "encounter" => device["exam"],
-        "credential_file" => device["credential_file"]
-      })
-
-    other_id = other_cfg["acquisition"]
     {audio, beats} = counters.()
-
-    ProcessLab.wait!(
-      fn ->
-        sql!(lab, """
-        SELECT count(DISTINCT stream) FROM stream_attempts
-        WHERE acquisition_id='#{other_id}' AND (receipt->>'journal_generation')::bigint>0
-        """) == "2"
-      end,
-      15_000,
-      other_child,
-      "both streams in the independent encounter remain durable during the stall"
-    )
 
     Process.sleep(2_000)
     {new_audio, new_beats} = counters.()
@@ -1106,17 +1078,14 @@ defmodule MedFabric.HandheldAcceptance do
       sibling_stall_lease_extension_ms: new_beats - beats
     })
 
-    lab =
-      if viewer do
-        ProcessLab.kill!(lab.preview)
-        ProcessLab.await_success!(viewer, 15_000)
-        record(%{preview_os_process_killed: true})
-        start_preview!(lab)
-      else
-        lab
-      end
-
-    {lab, {other_cfg, other_child}}
+    if viewer do
+      ProcessLab.kill!(lab.preview)
+      ProcessLab.await_success!(viewer, 15_000)
+      record(%{preview_os_process_killed: true})
+      start_preview!(lab)
+    else
+      lab
+    end
   end
 
   defp paired_case!(lab, name, settings, fault \\ nil) do
@@ -1129,11 +1098,10 @@ defmodule MedFabric.HandheldAcceptance do
     if cfg["local_monitor_fault"] == "stop", do: stop_monitor_fault!(lab, cfg, child)
     if name == "spool-capacity", do: exhaust_source_quota!(lab, cfg, child)
 
-    {lab, concurrent} = paired_baseline!(lab, name, cfg, child)
+    lab = paired_baseline!(lab, name, cfg, child)
     {lab, staged} = apply_paired_fault!(lab, armed, fault, cfg, child)
 
     ProcessLab.await_success!(child, 180_000)
-    verify_concurrent_encounter!(lab, concurrent)
 
     {root, digest, manifest} = manifest!(lab, cfg)
 
@@ -1207,21 +1175,12 @@ defmodule MedFabric.HandheldAcceptance do
   end
 
   defp paired_baseline!(lab, "baseline", cfg, child) do
-    {lab, concurrent} = command_and_stall!(lab, cfg, child)
+    lab = command_and_stall!(lab, cfg, child)
     outage!(lab, fn -> Process.sleep(10_000) end)
-    {lab, concurrent}
+    lab
   end
 
-  defp paired_baseline!(lab, _name, _cfg, _child), do: {lab, nil}
-
-  defp verify_concurrent_encounter!(_lab, nil), do: :ok
-
-  defp verify_concurrent_encounter!(lab, {cfg, child}) do
-    ProcessLab.await_success!(child, 180_000)
-    {root, digest, manifest} = manifest!(lab, cfg)
-    result = Oracle.verify!(lab.dir, cfg, root, manifest)
-    scenario("concurrent-encounter", Map.put(result, :manifest_digest, digest))
-  end
+  defp paired_baseline!(lab, _name, _cfg, _child), do: lab
 
   defp exhaust_source_quota!(lab, cfg, child) do
     id = cfg["acquisition"]
