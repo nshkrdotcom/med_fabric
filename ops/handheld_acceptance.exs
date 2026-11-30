@@ -1029,7 +1029,7 @@ defmodule MedFabric.HandheldAcceptance do
             ready
           ])
 
-        ProcessLab.wait!(fn -> File.regular?(ready) end, 30_000, viewer, "actual preview media")
+        ProcessLab.wait!(fn -> File.regular?(ready) end, 45_000, viewer, "actual preview media")
         viewer
       end
 

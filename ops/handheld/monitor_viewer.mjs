@@ -9,16 +9,53 @@ const root = `http://localhost:${cfg.http_port}/encounters/${encounter.exam}`;
 const browser = await chromium.launch({args: ["--autoplay-policy=no-user-gesture-required"]});
 try {
   const page = await browser.newPage();
-  await page.goto(root + "?key=" + encodeURIComponent(encounter.clinician_key));
-  await page.goto(root + "/devices");
-  const view = page.locator("#monitor-" + id);
-  await view.locator("button").click();
-  await page.waitForFunction(id => {
-    const monitor = document.getElementById("monitor-" + id);
-    const audio = monitor?.querySelector("audio");
-    return monitor?.querySelector("output").textContent.toLowerCase() === "connected" &&
-      audio?.srcObject?.getAudioTracks()[0]?.readyState === "live" && audio.currentTime > 0.1;
-  }, id, {timeout: 25000});
+  const responses = [];
+  page.on("response", response => {
+    const endpoint = new URL(response.url()).pathname.split("/").at(-1);
+    if (endpoint !== "preview" && endpoint !== "ice") return;
+    const operation = endpoint === "preview" ? response.request().postDataJSON()?.operation : undefined;
+    responses.push({endpoint, operation, status: response.status()});
+  });
+
+  let stage = "login", loginStatus, devicesStatus;
+  try {
+    loginStatus = (await page.goto(root + "?key=" + encodeURIComponent(encounter.clinician_key),
+      {timeout: 5000}))?.status();
+    stage = "devices";
+    devicesStatus = (await page.goto(root + "/devices", {timeout: 5000}))?.status();
+    assert.equal(devicesStatus, 200, "Devices page HTTP status");
+
+    stage = "monitor-button";
+    await page.locator("#monitor-" + id).locator("button").click({timeout: 5000});
+    stage = "decoded-audio";
+    await page.waitForFunction(id => {
+      const monitor = document.getElementById("monitor-" + id);
+      const audio = monitor?.querySelector("audio");
+      return monitor?.querySelector("output").textContent.toLowerCase() === "connected" &&
+        audio?.srcObject?.getAudioTracks()[0]?.readyState === "live" && audio.currentTime > 0.1;
+    }, id, {timeout: 25000});
+  } catch (error) {
+    const playback = await page.evaluate(async id => {
+      const monitor = document.getElementById("monitor-" + id);
+      const audio = monitor?.querySelector("audio");
+      const peer = monitor?.medExPeer;
+      const stats = peer ? [...(await peer.getStats()).values()] : [];
+      const inbound = stats.find(report => report.type === "inbound-rtp" && report.kind === "audio");
+      return {
+        devicesPage: location.pathname.endsWith("/devices"),
+        monitorCount: document.querySelectorAll("[id^=monitor-]").length,
+        targetPresent: Boolean(monitor),
+        output: monitor?.querySelector("output")?.textContent,
+        remoteDescription: Boolean(peer?.remoteDescription),
+        ice: peer?.iceConnectionState,
+        connection: peer?.connectionState,
+        packets: inbound?.packetsReceived ?? 0,
+        currentTime: audio?.currentTime
+      };
+    }, id).catch(() => null);
+    console.error("preview-diagnostic", JSON.stringify({id, stage, loginStatus, devicesStatus, responses, playback}));
+    throw new Error("Preview viewer failed at " + stage);
+  }
   await writeFile(ready, "received actual decoded synthetic monitor audio\n");
   if (!stop) {
     await page.waitForFunction(id => {
