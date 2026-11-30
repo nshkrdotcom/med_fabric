@@ -263,6 +263,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
            monitor_source(s.context.db, bind),
          bind = %{bind | connection: S.nonce()},
          {:ok, token} <- PreviewGateway.register(s.context, bind, spec, self()) do
+      PreviewGateway.lab_diagnostic(bind.id, "open_monitor", :monitor_credit)
+
       reply("monitor_credit", %{"credit_frames" => 1, "credit_bytes" => 1968}, %{
         s
         | bind: bind,
@@ -271,8 +273,9 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
           preview_token: token
       })
     else
-      {:error, :control_busy} -> recover_connection(s)
-      _ -> denied(s)
+      failure ->
+        PreviewGateway.lab_diagnostic(msg["acquisition"], "open_monitor", failure)
+        if failure == {:error, :control_busy}, do: recover_connection(s), else: denied(s)
     end
   end
 

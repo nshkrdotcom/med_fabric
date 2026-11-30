@@ -9,16 +9,44 @@ const root = `http://localhost:${cfg.http_port}/encounters/${encounter.exam}`;
 const browser = await chromium.launch({args: ["--autoplay-policy=no-user-gesture-required"]});
 try {
   const page = await browser.newPage();
+  const signaling = [];
+  page.on("response", response => {
+    const endpoint = new URL(response.url()).pathname.split("/").at(-1);
+    if (endpoint !== "preview" && endpoint !== "ice") return;
+    const operation = endpoint === "preview" ? response.request().postDataJSON()?.operation : undefined;
+    signaling.push({endpoint, operation, status: response.status()});
+  });
   await page.goto(root + "?key=" + encodeURIComponent(encounter.clinician_key));
   await page.goto(root + "/devices");
   const view = page.locator("#monitor-" + id);
   await view.locator("button").click();
-  await page.waitForFunction(id => {
-    const monitor = document.getElementById("monitor-" + id);
-    const audio = monitor?.querySelector("audio");
-    return monitor?.querySelector("output").textContent.toLowerCase() === "connected" &&
-      audio?.srcObject?.getAudioTracks()[0]?.readyState === "live" && audio.currentTime > 0.1;
-  }, id, {timeout: 25000});
+  try {
+    await page.waitForFunction(id => {
+      const monitor = document.getElementById("monitor-" + id);
+      const audio = monitor?.querySelector("audio");
+      return monitor?.querySelector("output").textContent.toLowerCase() === "connected" &&
+        audio?.srcObject?.getAudioTracks()[0]?.readyState === "live" && audio.currentTime > 0.1;
+    }, id, {timeout: 25000});
+  } catch (error) {
+    const playback = await page.evaluate(async id => {
+      const monitor = document.getElementById("monitor-" + id);
+      const audio = monitor?.querySelector("audio");
+      const peer = monitor?.medExPeer;
+      const stats = peer ? [...(await peer.getStats()).values()] : [];
+      const inbound = stats.find(report => report.type === "inbound-rtp" && report.kind === "audio");
+      return {
+        output: monitor?.querySelector("output")?.textContent,
+        remoteDescription: Boolean(peer?.remoteDescription),
+        ice: peer?.iceConnectionState,
+        connection: peer?.connectionState,
+        packets: inbound?.packetsReceived ?? 0,
+        decodedSamples: inbound?.totalSamplesReceived ?? 0,
+        currentTime: audio?.currentTime
+      };
+    }, id).catch(() => null);
+    console.error("preview-diagnostic", JSON.stringify({id, signaling, playback}));
+    throw error;
+  }
   await writeFile(ready, "received actual decoded synthetic monitor audio\n");
   if (!stop) {
     await page.waitForFunction(id => {
