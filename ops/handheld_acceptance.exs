@@ -244,8 +244,14 @@ defmodule MedFabric.HandheldAcceptance do
 
     if File.dir?(Path.join(directory, "logs")) do
       failure = Path.join(directory, "logs/native-failure.log")
-      File.write!(failure, Exception.format(:error, error, stacktrace))
-      File.chmod!(failure, 0o600)
+
+      with :ok <- File.write(failure, Exception.format(:error, error, stacktrace)),
+           :ok <- File.chmod(failure, 0o600) do
+        :ok
+      else
+        {:error, reason} ->
+          IO.puts(:stderr, "Could not save private failure log: #{reason}")
+      end
     end
 
     IO.puts(
