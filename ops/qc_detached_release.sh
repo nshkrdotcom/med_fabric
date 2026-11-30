@@ -262,13 +262,16 @@ await_denial "$exam_pid" \
 (
     cd "$lab"
 
-    MF_EXAM_CONFIG="$lab/exam.json" MF_QC_SERVER_JSON="$cfg" \
+    MF_EXAM_CONFIG="$lab/exam.json" \
         timeout 30 ./exam-release/bin/mf_exam rpc '
         alias MedFabric.Store.DeviceSessions
         db = MedFabric.Exam.context().db
 
+        # rpc evaluates on the running Exam node, not the client shell.
         cfg =
-          System.fetch_env!("MF_QC_SERVER_JSON")
+          System.fetch_env!("MF_EXAM_CONFIG")
+          |> Path.dirname()
+          |> Path.join("server.json")
           |> File.read!()
           |> JSON.decode!()
 
