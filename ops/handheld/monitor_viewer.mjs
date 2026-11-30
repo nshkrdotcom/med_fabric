@@ -21,6 +21,7 @@ try {
   try {
     loginStatus = (await page.goto(root + "?key=" + encodeURIComponent(encounter.clinician_key),
       {timeout: 5000}))?.status();
+    assert.equal(loginStatus, 200, "Exam login HTTP status");
     stage = "devices";
     devicesStatus = (await page.goto(root + "/devices", {timeout: 5000}))?.status();
     assert.equal(devicesStatus, 200, "Devices page HTTP status");

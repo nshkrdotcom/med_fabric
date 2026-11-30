@@ -37,7 +37,7 @@ defmodule MedFabric.Store.Encounters do
   end
 
   def browser_session(db, id, enc, actor, role) when role in [:patient, :clinician] do
-    S.encounter_scope(db, enc, fn tx ->
+    Postgres.transaction(db, fn tx ->
       S.authorize_encounter!(tx, enc, actor, role, :mutate)
 
       S.rows(
