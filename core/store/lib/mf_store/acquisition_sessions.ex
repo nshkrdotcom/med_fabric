@@ -1,6 +1,6 @@
 defmodule MedFabric.Store.AcquisitionSessions do
   @moduledoc "Sole SQL owner for source-neutral admission, attempt reservations, durable facts and finalization. Every operation takes an explicit database or transaction."
-  alias MedEx.{CanonicalJSON, Closed, Receipt, Serialization}
+  alias MedEx.{CanonicalJSON, Closed, ContractRules, Receipt, Serialization}
   alias MedFabric.Store.{DeviceCommands, MeasurementEvents, Postgres}
 
   @profiles ["paired_exam", "plx_spot_check", "browser_microphone"]
@@ -923,19 +923,35 @@ defmodule MedFabric.Store.AcquisitionSessions do
     end)
   end
 
-  @doc "Validate exact inventory before admission freeze. No later source facts can fill a missing inventory."
+  @doc "Persist a PLX declaration before upload; close admission only after exact inventory verification."
   def accept_final(db, bind, final, clock) do
-    scoped(
-      db,
-      bind,
-      fn tx, s -> accept_inventory!(tx, s, final, clock) end,
-      :update
-    )
+    case scoped(db, bind, fn tx, s -> accept_inventory!(tx, s, final, clock) end, :update) do
+      # Pending PLX is a committed declaration, not a rolled-back transaction.
+      {:ok, :inventory_pending} -> {:error, :inventory_pending}
+      result -> result
+    end
   end
 
   defp accept_inventory!(tx, %{state: "capturing"} = session, final, clock) do
-    validate_inventory!(tx, session, final)
-    charge!(tx, session.id, final, :inventory, :settlement)
+    unless is_nil(session.final_inventory) or session.final_inventory == final,
+      do: abort(tx, :finish_conflict)
+
+    case validate_inventory!(tx, session, final) do
+      :pending ->
+        persist_inventory!(tx, session, final, :ordinary)
+        :inventory_pending
+
+      :ok ->
+        settle_inventory!(tx, session, final, clock)
+    end
+  end
+
+  defp accept_inventory!(tx, session, final, _clock) do
+    unless session.final_inventory == final, do: abort(tx, :finish_conflict)
+    %{phase: session.state}
+  end
+
+  defp settle_inventory!(tx, session, final, clock) do
     fact(tx, session.id, "clock_freeze", clock, :settlement)
 
     interrupted =
@@ -946,13 +962,22 @@ defmodule MedFabric.Store.AcquisitionSessions do
     begin_settlement!(tx, session, final, if(interrupted, do: "interrupted", else: "finished"))
   end
 
-  defp accept_inventory!(tx, session, final, _clock) do
-    unless session.final_inventory == final, do: abort(tx, :finish_conflict)
-    %{phase: session.state}
+  defp persist_inventory!(_tx, %{final_inventory: prior}, final, _mode) when prior == final,
+    do: :ok
+
+  defp persist_inventory!(tx, s, final, mode) do
+    charge!(tx, s.id, final, :inventory, mode, s.final_inventory)
+    rows(tx, "UPDATE acquisition_sessions SET final_inventory=$2 WHERE id=$1", [s.id, final])
+    :ok
   end
 
   defp begin_settlement!(tx, s, final, disposition) do
-    rows(tx, "UPDATE acquisition_sessions SET final_inventory=$2 WHERE id=$1", [s.id, final])
+    # Authority loss or operator stop may settle only the actual durable prefix.
+    # Retain the prior source declaration without treating it as acquired evidence.
+    if s.final_inventory && s.final_inventory != final,
+      do: fact(tx, s.id, "declared_inventory", s.final_inventory, :settlement)
+
+    persist_inventory!(tx, s, final, :settlement)
 
     rows(tx, "UPDATE acquisitions SET state='settlement_pending',disposition=$2 WHERE id=$1", [
       s.id,
@@ -964,6 +989,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   end
 
   defp validate_inventory!(tx, %{profile: "plx_spot_check"} = s, final) do
+    count = plx_inventory_count!(tx, final)
     inventory = MeasurementEvents.inventory(tx, s.id)
 
     expected = %{
@@ -975,18 +1001,15 @@ defmodule MedFabric.Store.AcquisitionSessions do
     }
 
     cond do
-      not is_map(final) or Enum.sort(Map.keys(final)) != ~w(count digest) ->
-        abort(tx, :invalid_inventory)
-
       final == expected and
           Enum.all?(Enum.with_index(inventory), fn {row, i} ->
             row["event"]["gateway_sequence"] == to_string(i)
           end) ->
         :ok
 
-      match?({:ok, _}, Serialization.parse_uint64(final["count"])) and
-          String.to_integer(final["count"]) > length(inventory) ->
-        abort(tx, :inventory_pending)
+      count > length(inventory) and
+          Enum.all?(inventory, &(String.to_integer(&1["event"]["gateway_sequence"]) < count)) ->
+        :pending
 
       true ->
         abort(tx, :inventory_conflict)
@@ -1007,6 +1030,18 @@ defmodule MedFabric.Store.AcquisitionSessions do
       end
     end)
   end
+
+  defp plx_inventory_count!(tx, %{"count" => count, "digest" => digest} = final)
+       when map_size(final) == 2 do
+    with {:ok, n} when n <= 4096 <- Serialization.parse_uint64(count),
+         true <- ContractRules.digest?(digest) do
+      n
+    else
+      _ -> abort(tx, :invalid_inventory)
+    end
+  end
+
+  defp plx_inventory_count!(tx, _), do: abort(tx, :invalid_inventory)
 
   @doc "Create the sole canonical immutable finalization input, atomically with finalizing."
   def freeze(tx, s) do
@@ -1561,7 +1596,6 @@ defmodule MedFabric.Store.AcquisitionSessions do
           )
 
           final = expiry_inventory(tx, s, id)
-          charge!(tx, id, final, :inventory, :settlement)
           begin_settlement!(tx, s, final, "interrupted")
         else
           %{phase: s.state}

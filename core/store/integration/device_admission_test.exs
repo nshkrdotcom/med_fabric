@@ -437,6 +437,115 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     assert {:error, :stale_binding} = AcquisitionSessions.heartbeat(c.db, bind, "after_revoke")
   end
 
+  test "early PLX declaration commits without freezing, survives readmission and cannot change",
+       c do
+    hello = F.hello("plx_spot_check", "plx")
+    {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, hello)
+    first = F.event(bind.id)
+    second = F.event(bind.id, "event_two", 1)
+    inventory = Enum.map([first, second], &[&1["event_id"], Serialization.digest(&1)])
+    final = %{"count" => "2", "digest" => Serialization.digest(inventory)}
+    clock = %{"fixture" => "explicit_clock"}
+
+    for invalid <- [Map.put(final, "count", "4097"), Map.put(final, "digest", "invalid")] do
+      assert {:error, :invalid_inventory} =
+               AcquisitionSessions.accept_final(c.db, bind, invalid, clock)
+    end
+
+    assert {:error, :inventory_pending} =
+             AcquisitionSessions.accept_final(c.db, bind, final, clock)
+
+    sql =
+      "SELECT a.state,s.final_inventory,s.frozen_at,a.evidence_bytes,a.fact_count FROM acquisitions a JOIN acquisition_sessions s USING(id) WHERE a.id=$1"
+
+    before = AcquisitionSessions.rows(c.db, sql, [bind.id])
+    assert [["capturing", ^final, nil, _, _]] = before
+
+    assert {:error, :inventory_pending} =
+             AcquisitionSessions.accept_final(c.db, bind, final, clock)
+
+    assert AcquisitionSessions.rows(c.db, sql, [bind.id]) == before
+    assert {:ok, ack} = MeasurementEvents.put(c.db, bind, first)
+
+    {:ok, resumed} = AcquisitionSessions.admit(c.db, c.principal, hello)
+    assert {:error, :stale_binding} = AcquisitionSessions.accept_final(c.db, bind, final, clock)
+    assert {:ok, %{phase: "capturing"}} = AcquisitionSessions.completed(c.db, resumed, final)
+
+    assert {:error, :finish_conflict} =
+             AcquisitionSessions.accept_final(c.db, resumed, Map.put(final, "count", "1"), clock)
+
+    assert {:error, :inventory_pending} =
+             AcquisitionSessions.accept_final(c.db, resumed, final, clock)
+
+    assert {:ok, ^ack} = MeasurementEvents.put(c.db, resumed, first)
+
+    assert {:error, :inventory_conflict} =
+             MeasurementEvents.put(c.db, resumed, F.event(bind.id, "outside", 2))
+
+    assert {:ok, _} = MeasurementEvents.put(c.db, resumed, second)
+
+    assert {:ok, %{phase: "settlement_pending"}} =
+             AcquisitionSessions.accept_final(c.db, resumed, final, clock)
+
+    assert {:ok, _} =
+             AcquisitionSessions.settlement(c.db, bind.id, fn tx, s ->
+               AcquisitionSessions.freeze(tx, s)
+             end)
+
+    assert [["finalizing", ^final, frozen, _, _]] = AcquisitionSessions.rows(c.db, sql, [bind.id])
+    refute is_nil(frozen)
+    assert {:error, :frozen_evidence} = MeasurementEvents.put(c.db, resumed, second)
+  end
+
+  test "authority loss settles the actual PLX prefix and preserves the early declaration", c do
+    {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello("plx_spot_check", "plx"))
+    first = F.event(bind.id)
+    second = F.event(bind.id, "event_two", 1)
+    prefix = [[first["event_id"], Serialization.digest(first)]]
+    inventory = prefix ++ [[second["event_id"], Serialization.digest(second)]]
+    final = %{"count" => "2", "digest" => Serialization.digest(inventory)}
+    clock = %{"fixture" => "explicit_clock"}
+
+    assert {:error, :inventory_pending} =
+             AcquisitionSessions.accept_final(c.db, bind, final, clock)
+
+    assert {:ok, _} = MeasurementEvents.put(c.db, bind, first)
+
+    assert {:ok, :ok} =
+             DeviceSessions.revoke(c.db, "encounter", "gateway", "plx_spot_check", "clinician")
+
+    assert {:ok, %{phase: "settlement_pending"}} =
+             AcquisitionSessions.finish_expiry(c.db, bind.id, clock)
+
+    expected = %{"count" => "1", "digest" => Serialization.digest(prefix)}
+
+    assert [["settlement_pending", "interrupted", ^expected]] =
+             AcquisitionSessions.rows(
+               c.db,
+               "SELECT a.state,a.disposition,s.final_inventory FROM acquisitions a JOIN acquisition_sessions s USING(id) WHERE a.id=$1",
+               [bind.id]
+             )
+
+    assert [[^final]] =
+             AcquisitionSessions.rows(
+               c.db,
+               "SELECT fact FROM acquisition_facts WHERE acquisition_id=$1 AND kind='declared_inventory'",
+               [bind.id]
+             )
+
+    assert {:ok, _} =
+             AcquisitionSessions.settlement(c.db, bind.id, fn tx, s ->
+               AcquisitionSessions.freeze(tx, s)
+             end)
+
+    assert [[1]] =
+             AcquisitionSessions.rows(
+               c.db,
+               "SELECT count(*) FROM measurement_events WHERE acquisition_id=$1",
+               [bind.id]
+             )
+  end
+
   test "typed PLX events replay exactly and conflicting identities cannot alter the frozen inventory",
        c do
     {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello("plx_spot_check", "plx"))
