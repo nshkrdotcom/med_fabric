@@ -180,14 +180,16 @@ defmodule MedFabric.Preview.Peer do
     same_source? = Capability.source(state.grant) == Capability.source(grant)
 
     cond do
-      peer_current? and request_current? and same_viewer? and same_source? ->
+      not (peer_current? and request_current? and same_viewer?) ->
+        {:reply, {:error, :denied}, state}
+
+      same_source? ->
         if operation == "close",
           do: {:stop, :normal, {:ok, %{"state" => "closed"}}, state},
           else:
             {:reply, {:ok, %{"state" => state.status, "dropped_frames" => state.drops}}, state}
 
-      operation == "status" and peer_current? and request_current? and same_viewer? and
-        not same_source? and replacement_allowed(state.grant, grant) == :ok ->
+      operation == "status" and replacement_allowed(state.grant, grant) == :ok ->
         {:reply, {:ok, %{"state" => "source_changed"}}, state}
 
       true ->
