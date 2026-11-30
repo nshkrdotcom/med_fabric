@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve native review/outbox semantics; update current tests/docs/assets and
   select release revision 0.4.0 with recomputed browser SHA-256 pins.
 
+- Isolate each Preview signaling operation on a fresh bounded HTTP/1 connection
+  rather than reuse a socket approaching the sidecar's idle timeout. Preserve
+  no-retry semantics and the independent lossy feed pool.
+
 All mandatory runtime/installed/native/soak gates must pass before publication.
 
 ## [0.3.0] - 2026-11-26

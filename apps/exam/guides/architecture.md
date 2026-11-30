@@ -106,7 +106,9 @@ external identifiers and attempt history across uncertain remote outcomes.
 
 Live ECG is published only after authoritative commit to exact registered
 source slots. Optional Preview has source-indexed latest slots, payload-free
-coalesced wakes, fixed feed workers and separate signaling grants. Feed
+coalesced wakes, fixed feed workers and separate signaling grants. Each
+signaling operation uses a fresh HTTP/1 connection so that polling cannot
+race idle keep-alive retirement; uncertain operations are never replayed. Feed
 candidates older than 200 ms are dropped. An absolute watchdog stops the actual
 HTTP owner; an unknown cleanup quarantines that slot. Linked request owners
 cannot survive a Gateway restart and overlap replacement capacity.

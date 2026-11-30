@@ -437,6 +437,8 @@ defmodule MedFabric.Exam.PreviewGateway do
     deadline = now() + if(path == "offer", do: 8_000, else: 2_000)
 
     with {:ok, token} <- GenServer.call(__MODULE__, {:signal_acquire, deadline}, 1_000) do
+      # Status polling can race the sidecar's HTTP/1 idle timeout. Do not
+      # reuse a signaling socket or replay a possibly applied operation.
       result =
         http(
           config,
@@ -444,7 +446,7 @@ defmodule MedFabric.Exam.PreviewGateway do
           id,
           body,
           content_type,
-          headers,
+          [{"connection", "close"} | headers],
           deadline,
           MedFabric.Exam.PreviewSignalFinch
         )
