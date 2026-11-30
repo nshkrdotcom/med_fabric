@@ -12,6 +12,7 @@ defmodule MedFabric.HandheldAcceptance do
   @root Path.expand("..", __DIR__)
   @suites ~w(paired spot-check browser-microphone)
   @checkpoint_suite "checkpoint-recovery"
+  @restart_suite "paired-restart"
   @limits %{
     pending_frames: 16,
     pending_bytes: 262_144,
@@ -64,9 +65,9 @@ defmodule MedFabric.HandheldAcceptance do
 
     check!(
       rest in [[], ["acceptance"]] and errors == [] and
-        suite in (@suites ++ ["all", "soak", "paired-faults", @checkpoint_suite]) and
+        suite in (@suites ++ ["all", "soak", "paired-faults", @checkpoint_suite, @restart_suite]) and
         preview in ["off", "isolated"],
-      "Usage: elixir ops/handheld_acceptance.exs --suite paired|spot-check|browser-microphone|paired-faults|checkpoint-recovery|all|soak --preview off|isolated [--fhir hapi] [--run-dir DIR] [--report FILE] [--seconds 3..1740] [--installed-consumers DIR]"
+      "Usage: elixir ops/handheld_acceptance.exs --suite paired|spot-check|browser-microphone|paired-faults|checkpoint-recovery|paired-restart|all|soak --preview off|isolated [--fhir hapi] [--run-dir DIR] [--report FILE] [--seconds 3..1740] [--installed-consumers DIR]"
     )
 
     validate_duration!(suite, seconds, opts)
@@ -128,6 +129,7 @@ defmodule MedFabric.HandheldAcceptance do
         "paired" => 900_000,
         "paired-faults" => 180_000,
         @checkpoint_suite => 120_000,
+        @restart_suite => 240_000,
         "spot-check" => 300_000,
         "browser-microphone" => 300_000,
         "all" => 1_500_000,
@@ -220,6 +222,8 @@ defmodule MedFabric.HandheldAcceptance do
     {lab, _} = paired_case!(lab, "journal_sync", %{"seconds" => 4}, "journal_sync.audio")
     lab
   end
+
+  defp run_suite!(@restart_suite, lab, _, _), do: source_reset_and_restart!(lab)
 
   defp run_suite!("soak", lab, seconds, evidence), do: soak!(lab, seconds, evidence)
   defp run_suite!("spot-check", lab, _, _), do: spot!(lab)
@@ -1735,15 +1739,21 @@ defmodule MedFabric.HandheldAcceptance do
       })
 
     network_denials!(lab)
-    {lab, reset} = paired_case!(lab, "source-reset", %{"seconds" => 4, "reset" => true})
-    check!(reset.coverage["ecg"].samples == 75, "ECG reset cutoff differs")
-    paired_restart!(lab, reserved_repeat!(lab, reset.manifest_digest))
+    lab = source_reset_and_restart!(lab)
 
     measured_bounds!(lab)
     builds = Path.wildcard(at(lab, "qualification/build-*.json")) |> Enum.map(&read/1)
     check!(builds != [], "Missing separately identified deterministic fault builds")
     record(%{fault_builds: builds})
     fault_build(lab, false)
+  end
+
+  defp source_reset_and_restart!(lab) do
+    {lab, reset} = paired_case!(lab, "source-reset", %{"seconds" => 4, "reset" => true})
+    check!(reset.coverage["ecg"].samples == 75, "ECG reset cutoff differs")
+    paired_restart!(lab, reserved_repeat!(lab, reset.manifest_digest))
+
+    lab
   end
 
   defp installed_process_fault!(lab) do
