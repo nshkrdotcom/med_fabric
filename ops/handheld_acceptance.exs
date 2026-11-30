@@ -1007,6 +1007,50 @@ defmodule MedFabric.HandheldAcceptance do
     end
   end
 
+  defp apply_monitor_gain!(lab, id, child, timeout) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+    apply_monitor_gain_attempt!(lab, id, child, deadline, 3)
+  end
+
+  defp apply_monitor_gain_attempt!(lab, id, child, deadline, attempts) do
+    action!(lab, id, "monitor_gain", %{"gain" => "half"})
+
+    outcome =
+      ProcessLab.wait!(
+        fn ->
+          case sql!(lab, """
+               SELECT CASE
+                 WHEN c.state = 'applied' THEN 'applied'
+                 WHEN c.state = 'rejected' AND c.result->>'reason' = 'expired_before_dispatch'
+                   AND c.request->>'generation' <> s.generation::text THEN 'superseded'
+                 WHEN c.state = 'rejected' THEN 'rejected'
+                 ELSE 'pending'
+               END
+               FROM device_commands c JOIN acquisition_sessions s ON s.id = c.acquisition_id
+               WHERE c.acquisition_id = '#{id}'
+               ORDER BY c.updated_at DESC LIMIT 1
+               """) do
+            status when status in ["applied", "superseded", "rejected"] -> status
+            _ -> false
+          end
+        end,
+        max(0, deadline - System.monotonic_time(:millisecond)),
+        child,
+        "applied monitor command"
+      )
+
+    case outcome do
+      "applied" ->
+        :ok
+
+      "superseded" when attempts > 1 ->
+        apply_monitor_gain_attempt!(lab, id, child, deadline, attempts - 1)
+
+      other ->
+        raise "Monitor gain command did not apply: #{other}"
+    end
+  end
+
   defp command_and_stall!(lab, cfg, child) do
     id = cfg["acquisition"]
 
@@ -1033,21 +1077,7 @@ defmodule MedFabric.HandheldAcceptance do
         viewer
       end
 
-    action!(lab, id, "monitor_gain", %{"gain" => "half"})
-
-    ProcessLab.wait!(
-      fn ->
-        count!(
-          lab,
-          "acquisition_facts",
-          "acquisition_id='#{id}' AND kind='command_applied'"
-        ) >
-          0
-      end,
-      30_000,
-      child,
-      "applied monitor command"
-    )
+    apply_monitor_gain!(lab, id, child, 30_000)
 
     armed = fault_seam(lab, "writer_stall.ecg")
     arm!(armed)
@@ -1236,20 +1266,7 @@ defmodule MedFabric.HandheldAcceptance do
       "durable progress with monitor suspended"
     )
 
-    action!(lab, cfg["acquisition"], "monitor_gain", %{"gain" => "half"})
-
-    ProcessLab.wait!(
-      fn ->
-        count!(
-          lab,
-          "acquisition_facts",
-          "acquisition_id='#{cfg["acquisition"]}' AND kind='command_applied'"
-        ) > 0
-      end,
-      15_000,
-      child,
-      "independent command persists while optional monitor is stalled"
-    )
+    apply_monitor_gain!(lab, cfg["acquisition"], child, 15_000)
 
     record(%{independent_command_applied_with_monitor_stalled: true})
     dir = Path.dirname(marker)
