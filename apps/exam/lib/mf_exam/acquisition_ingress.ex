@@ -82,7 +82,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   def handle_call({:open, bind, name, digest}, {socket, _}, s) do
     with :ok <- acquire_gate(s.context, bind.id, name),
          :ok <- retire_writer(s),
-         {:ok, {attempt, spec, history}} <- reserve(s.context, bind, name, digest),
+         {:ok, {attempt, spec, history}} <- open_reservation(s, bind, name, digest),
          {:ok, prior} <- recover_previous(s.context, bind.id, name, spec, history),
          {:ok, result, writer} <- open_reserved(s.context, bind, name, attempt, spec, prior) do
       if s.monitor, do: Process.demonitor(s.monitor, [:flush])
@@ -110,6 +110,10 @@ defmodule MedFabric.Exam.AcquisitionIngress do
         {:reply, {:ok, result}, %{next | preview_token: preview_token}}
       end
     else
+      {:reservation_refused, error} ->
+        :ok = DeviceRootLock.release(s.context.root_owner, s.key)
+        {:stop, :normal, error, %{s | gate: false, retiring: true, writer: nil}}
+
       {:error, reason} = error
       when reason in [
              :root_resource_capacity,
@@ -448,6 +452,15 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   defp now, do: System.monotonic_time(:millisecond)
+
+  defp open_reservation(s, bind, name, digest) do
+    # A normal SQL refusal preceded writer preparation. The prior writer has
+    # already retired, so there is no new storage effect to reconcile.
+    case reserve(s.context, bind, name, digest) do
+      {:error, _} = error -> {:reservation_refused, error}
+      success -> success
+    end
+  end
 
   defp reserve(context, bind, name, digest) do
     S.status_scoped(Context.effects(context), bind, fn tx, snapshot ->
