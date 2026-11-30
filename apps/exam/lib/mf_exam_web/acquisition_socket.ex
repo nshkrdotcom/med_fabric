@@ -182,8 +182,9 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
           "journal_id" => receipt.journal_id
         })
 
-      frames = min(s.frames, Map.get(msg, "max_credit_frames", 32))
-      bytes = min(s.bytes, Map.get(msg, "max_credit_bytes", 262_144))
+      limits = S.writer_limits(receipt)
+      frames = min(limits.pending_frames, min(s.frames, Map.get(msg, "max_credit_frames", 32)))
+      bytes = min(limits.pending_bytes, min(s.bytes, Map.get(msg, "max_credit_bytes", 262_144)))
 
       ledger_binding =
         Map.merge(
