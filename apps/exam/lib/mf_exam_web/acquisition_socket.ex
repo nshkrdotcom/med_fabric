@@ -252,18 +252,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:error, {:database_busy, _}} ->
         recover_connection(s)
 
-      failure ->
-        if match?(%{local?: true}, MedFabric.Exam.lab()) do
-          reason =
-            case failure do
-              {:error, reason} when is_atom(reason) -> reason
-              false -> :binding_or_stream_mismatch
-              _ -> :unexpected
-            end
-
-          IO.puts("restart-diagnostic open_stream refused: #{reason}")
-        end
-
+      _ ->
         denied(s)
     end
   end

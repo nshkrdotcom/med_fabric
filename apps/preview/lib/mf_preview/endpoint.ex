@@ -35,10 +35,6 @@ defmodule MedFabric.Preview.Endpoint do
         if feed?, do: Feed.leave_feed(token), else: Feed.leave_signal(token)
       end
     else
-      if conn.path_info in [["offer"], ["status"]] and
-           Application.get_env(:mf_preview, :lab_diagnostics, false),
-         do: IO.puts("preview-diagnostic signaling edge_busy")
-
       conn |> put_resp_header("cache-control", "no-store") |> send_resp(503, "Busy")
     end
   end
@@ -88,33 +84,13 @@ defmodule MedFabric.Preview.Endpoint do
              mono_ms: System.monotonic_time(:millisecond),
              clock_error_ms: config[:clock_error_ms]
            ) do
-      result = Peer.action(grant, op, body, config)
-      lab_signal(id, op, grant.claims["generation"], result)
-      result
+      Peer.action(grant, op, body, config)
     else
-      _ ->
-        lab_signal(id, op, nil, {:error, :request_or_capability_denied})
-        {:error, :denied}
+      _ -> {:error, :denied}
     end
   end
 
   defp dispatch(_, _, _, _), do: {:error, :unsupported}
-
-  defp lab_signal("baseline-" <> _ = id, op, generation, result) when op in ["offer", "status"] do
-    if Application.get_env(:mf_preview, :lab_diagnostics, false) do
-      outcome =
-        case result do
-          {:ok, %{"state" => "source_changed"}} -> :source_changed
-          {:ok, _} -> :ok
-          {:error, reason} when is_atom(reason) -> reason
-          _ -> :unexpected
-        end
-
-      IO.puts("preview-diagnostic #{id} #{op} generation=#{generation} result=#{outcome}")
-    end
-  end
-
-  defp lab_signal(_, _, _, _), do: :ok
 
   defp decode_object(bytes) do
     decoders = [

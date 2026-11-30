@@ -191,25 +191,13 @@ defmodule MedFabric.Preview.Peer do
         {:reply, {:ok, %{"state" => "source_changed"}}, state}
 
       true ->
-        if operation == "status" and match?("baseline-" <> _, grant.claims["acquisition"]) and
-             Application.get_env(:mf_preview, :lab_diagnostics, false) do
-          IO.puts(
-            "preview-diagnostic #{grant.claims["acquisition"]} status_peer " <>
-              "peer_generation=#{state.grant.claims["generation"]} " <>
-              "request_generation=#{grant.claims["generation"]} " <>
-              "peer_current=#{peer_current?} request_current=#{request_current?} " <>
-              "same_viewer=#{same_viewer?} same_source=#{same_source?}"
-          )
-        end
-
         {:reply, {:error, :denied}, state}
     end
   end
 
   defp action_call(_, _, state), do: {:reply, {:error, :denied}, state}
 
-  def handle_info({:retire_request, _}, state),
-    do: {:stop, :normal, trace_stop(state, :request_retired)}
+  def handle_info({:retire_request, _}, state), do: {:stop, :normal, state}
 
   def handle_info({:preview_ready, ticket}, %{ticket: ticket, pending: nil} = state) do
     advance_feed(state)
@@ -222,15 +210,14 @@ defmodule MedFabric.Preview.Peer do
     now = System.monotonic_time(:millisecond)
 
     if not current?(state.grant) or now - state.last_activity >= 65_000,
-      do: {:stop, :normal, trace_stop(state, :deadline)},
+      do: {:stop, :normal, state},
       else: {:noreply, arm_deadline(state)}
   end
 
   def handle_info({:deadline, _}, state), do: {:noreply, state}
 
   def handle_info({:med_ex_rtc, ref, status}, %{peer_ref: ref} = state)
-      when status in [:closed, :failed, :disconnected],
-      do: {:stop, :normal, trace_stop(state, {:rtc, status})}
+      when status in [:closed, :failed, :disconnected], do: {:stop, :normal, state}
 
   def handle_info({:med_ex_rtc, ref, status}, %{peer_ref: ref} = state)
       when status in [:connecting, :connected, :new],
@@ -240,13 +227,12 @@ defmodule MedFabric.Preview.Peer do
         {:DOWN, ref, :process, encoder, _},
         %{encoder_ref: ref, encoder: encoder} = state
       ),
-      do: {:stop, :normal, trace_stop(%{state | encoder: nil, encoder_ref: nil}, :encoder_down)}
+      do: {:stop, :normal, %{state | encoder: nil, encoder_ref: nil}}
 
-  def handle_info({:EXIT, encoder, _}, %{encoder: encoder} = state),
-    do: {:stop, :normal, trace_stop(state, :encoder_exit)}
+  def handle_info({:EXIT, encoder, _}, %{encoder: encoder} = state), do: {:stop, :normal, state}
 
   def handle_info({:med_ex_encode_failed, id, _}, %{pending: %{id: id}} = state),
-    do: {:stop, :normal, trace_stop(state, :encode_failed)}
+    do: {:stop, :normal, state}
 
   def handle_info(
         {:med_ex_encoded, id, sample, packet},
@@ -281,7 +267,7 @@ defmodule MedFabric.Preview.Peer do
             )
 
           _ ->
-            {:stop, :normal, trace_stop(state, :rtc_send_failed)}
+            {:stop, :normal, state}
         end
     end
   end
@@ -316,11 +302,11 @@ defmodule MedFabric.Preview.Peer do
   defp advance_feed(state) do
     if current?(state.grant) do
       case feed(state, System.monotonic_time(:millisecond)) do
-        {:stop, next} -> {:stop, :normal, trace_stop(next, :feed_failed)}
+        {:stop, next} -> {:stop, :normal, next}
         next -> {:noreply, next}
       end
     else
-      {:stop, :normal, trace_stop(state, :feed_authority_expired)}
+      {:stop, :normal, state}
     end
   end
 
@@ -579,16 +565,7 @@ defmodule MedFabric.Preview.Peer do
 
   defp now, do: System.monotonic_time(:millisecond)
 
-  defp trace_stop(state, reason) do
-    if Application.get_env(:mf_preview, :lab_diagnostics, false) do
-      IO.puts("preview-diagnostic peer #{inspect(reason)} state=#{state.status}")
-    end
-
-    state
-  end
-
   def terminate(_, state) do
-    trace_stop(state, :terminate)
     Process.cancel_timer(state.timer)
 
     case retire_media(state) do
