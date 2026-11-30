@@ -251,18 +251,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:error, {:database_busy, _}} ->
         recover_connection(s)
 
-      failure ->
-        if match?(%{local?: true}, MedFabric.Exam.lab()) do
-          reason =
-            case failure do
-              {:error, reason} when is_atom(reason) -> reason
-              false -> :binding_or_stream_mismatch
-              _ -> :unexpected
-            end
-
-          IO.puts("restart-diagnostic open_stream refused: #{reason}")
-        end
-
+      _ ->
         denied(s)
     end
   end
@@ -510,12 +499,42 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       record_reply(next, operation, request)
     else
       case Credit.reserve(s.ledger, s.ledger.binding, operation) do
-        {:ok, _ledger, :duplicate} -> {:ok, s}
-        {:ok, ledger, :new} -> record_reply(%{next | ledger: ledger}, operation, request)
-        {:error, :conflicting_operation} -> record_reply(next, operation, request)
-        _ -> denied(s)
+        {:ok, _ledger, :duplicate} ->
+          {:ok, s}
+
+        {:ok, ledger, :new} ->
+          record_reply(measure_bounds(%{next | ledger: ledger}), operation, request)
+
+        {:error, :conflicting_operation} ->
+          record_reply(next, operation, request)
+
+        _ ->
+          denied(s)
       end
     end
+  end
+
+  defp measure_bounds(s) do
+    stats = Credit.stats(s.ledger)
+
+    next = %{
+      s
+      | max_pending_bytes: max(s.max_pending_bytes, stats.outstanding_bytes),
+        max_pending_frames: max(s.max_pending_frames, stats.outstanding_frames)
+    }
+
+    :telemetry.execute(
+      [:mf_exam, :acquisition_ingress, :bounds],
+      Map.take(next, [
+        :max_frame_bytes,
+        :max_payload_bytes,
+        :max_pending_bytes,
+        :max_pending_frames
+      ]),
+      %{stream: s.binding["stream"]}
+    )
+
+    next
   end
 
   defp checkpoint(s) do

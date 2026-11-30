@@ -373,7 +373,6 @@ defmodule MedFabric.Handheld.Session do
 
       {:error, reason}
       when reason in [:denied, :permanent_source_refusal, :device_control_lost] ->
-        if config["resuming_source"], do: IO.puts("restart-diagnostic fatal: #{reason}")
         :ets.insert(hub, [{:stop, true}, {:stop_reason, to_string(reason)}])
         {:error, :authority_ended}
 
@@ -1091,19 +1090,6 @@ defmodule MedFabric.Handheld.Session do
   end
 
   defp session_report(config, outcome, spool) do
-    if config["resuming_source"] do
-      case outcome do
-        {:error, reason} when is_atom(reason) ->
-          IO.puts("restart-diagnostic outcome: #{reason}")
-
-        {:error, {phase, _}} when phase in ~w(verification_blocked integrity_blocked) ->
-          IO.puts("restart-diagnostic outcome: #{phase}")
-
-        _ ->
-          :ok
-      end
-    end
-
     %{
       "acquisition" => config["acquisition"],
       "status" => if(match?({:ok, _}, outcome), do: "complete", else: "interrupted"),
