@@ -5,13 +5,18 @@ alias MedFabric.Handheld.{Paired, Transport}
 [cfgpath] = Enum.reject(System.argv(), &(&1 == "--"))
 config = cfgpath |> File.read!() |> JSON.decode!()
 epoch = 2
-sources = Paired.sources(Map.put(config, "boot", "denial-fixture"))
 
-descriptors =
-  Map.new(sources, fn {name, {_, spec}} ->
+descriptors_for = fn acquisition ->
+  config
+  |> Map.merge(%{"boot" => "denial-fixture", "acquisition" => acquisition})
+  |> Paired.sources()
+  |> Map.new(fn {name, {_, spec}} ->
     spec = %{spec | source_epoch: epoch}
     {name, Serialization.to_map(%{spec | descriptor_ref: Serialization.descriptor_ref(spec)})}
   end)
+end
+
+descriptors = descriptors_for.(config["acquisition"])
 
 hello = %{
   "api_revision" => 3,
@@ -128,14 +133,19 @@ denied.(Transport.recv(stream))
 Transport.close(stream)
 Transport.close(final_control)
 
-revoke_hello = %{hello | "acquisition" => config["revoke_acquisition"]}
+revoke_id = config["revoke_acquisition"]
+revoke_descriptors = descriptors_for.(revoke_id)
+revoke_hello = %{hello | "acquisition" => revoke_id, "descriptors" => revoke_descriptors}
 {:ok, revoke_control} = Transport.connect(config, "control")
 
 {:ok, %{"type" => "admitted"} = revoke_admission} =
   Transport.request(revoke_control, "hello", revoke_hello)
 
 {{:ok, %{"type" => "durable", "binding" => revoke_binding}}, revoke_stream} =
-  open.(fields.(revoke_admission))
+  open.(%{
+    fields.(revoke_admission)
+    | "descriptor_ref" => revoke_descriptors["audio"]["descriptor_ref"]
+  })
 
 :ok = Transport.send_frame(revoke_stream, {:binary, raw})
 
