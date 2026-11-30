@@ -60,21 +60,14 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     with {:ok, msg} <- Control.decode(raw, @ops),
          true <- initial?(msg, s) or msg["binding"] == s.binding do
       state = %{s | operation_id: msg["operation_id"]}
-      result = dispatch_text(msg["type"], msg, state, raw)
-
-      if match?({:stop, :normal, 1008, _, _}, result) and
-           match?(%{local?: true}, MedFabric.Exam.lab()) do
-        IO.puts("acquisition-diagnostic denied operation=#{msg["type"]} socket=#{s.kind}")
-      end
-
-      result
+      dispatch_text(msg["type"], msg, state, raw)
     else
-      failure -> denied(s, __ENV__.line, failure)
+      _ -> denied(s)
     end
   rescue
-    _ in [ArgumentError, KeyError, FunctionClauseError, MatchError] -> denied(s, __ENV__.line)
+    _ in [ArgumentError, KeyError, FunctionClauseError, MatchError] -> denied(s)
   catch
-    :exit, _ -> denied(s, __ENV__.line)
+    :exit, _ -> denied(s)
   end
 
   def handle_in({raw, [opcode: :binary]}, %{writer: writer} = s)
@@ -94,10 +87,10 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
       record(s, operation, {:frame, raw}, byte_size(frame.payload))
     else
-      failure -> denied(s, __ENV__.line, failure)
+      _ -> denied(s)
     end
   catch
-    :exit, _ -> denied(s, __ENV__.line)
+    :exit, _ -> denied(s)
   end
 
   def handle_in({raw, [opcode: :binary]}, %{kind: :monitor, bind: bind, monitor_spec: spec} = s)
@@ -109,11 +102,11 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       PreviewGateway.feed(s.preview_token, raw)
       encode_reply("monitor_credit", %{"credit_frames" => 1, "credit_bytes" => 1968}, s)
     else
-      failure -> denied(s, __ENV__.line, failure)
+      _ -> denied(s)
     end
   end
 
-  def handle_in(_, s), do: denied(s, __ENV__.line)
+  def handle_in(_, s), do: denied(s)
 
   defp initial?(%{"type" => "hello"}, %{bind: nil, kind: kind}), do: kind in [:control, :browser]
 
@@ -169,7 +162,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
       _ ->
         DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
-        denied(s, __ENV__.line)
+        denied(s)
     end
   end
 
@@ -271,7 +264,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
           IO.puts("restart-diagnostic open_stream refused: #{reason}")
         end
 
-        denied(s, __ENV__.line)
+        denied(s)
     end
   end
 
@@ -291,7 +284,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       })
     else
       {:error, :control_busy} -> recover_connection(s)
-      failure -> denied(s, __ENV__.line, failure)
+      _ -> denied(s)
     end
   end
 
@@ -318,7 +311,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
       record(s, operation, {:gap, fields})
     else
-      failure -> denied(s, __ENV__.line, failure)
+      _ -> denied(s)
     end
   end
 
@@ -346,8 +339,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         {:error, :outcome_unknown} ->
           recover_connection(s)
 
-        failure ->
-          denied(s, __ENV__.line, failure)
+        _ ->
+          denied(s)
       end
     else
       reply("refused", %{"reason" => "durable_drain_required", "retry" => true}, s)
@@ -380,8 +373,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:error, :control_busy} ->
         recover_connection(s)
 
-      failure ->
-        denied(s, __ENV__.line, failure)
+      _ ->
+        denied(s)
     end
   end
 
@@ -401,7 +394,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     else
       {:error, :control_busy} -> recover_connection(s)
       {:error, {:database_busy, _}} -> recover_connection(s)
-      failure -> denied(s, __ENV__.line, failure)
+      _ -> denied(s)
     end
   end
 
@@ -413,8 +406,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:error, :control_busy} ->
         recover_connection(s)
 
-      failure ->
-        denied(s, __ENV__.line, failure)
+      _ ->
+        denied(s)
     end
   end
 
@@ -424,7 +417,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     case DeviceCommands.result(s.context.db, s.bind, result) do
       {:ok, :ok} -> reply("result_saved", %{}, s)
       {:error, :control_busy} -> recover_connection(s)
-      failure -> denied(s, __ENV__.line, failure)
+      _ -> denied(s)
     end
   end
 
@@ -450,7 +443,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
       save_fact(s, "probe", fact)
     else
-      denied(s, __ENV__.line)
+      denied(s)
     end
   end
 
@@ -458,10 +451,10 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     if type != "anchor" or
          (s.principal.kind == :device and msg["method"] == "fixture_acquisition_tick"),
        do: save_fact(s, type, Map.drop(msg, ["schema", "type", "binding", "operation_id"])),
-       else: denied(s, __ENV__.line)
+       else: denied(s)
   end
 
-  defp dispatch(_, _, s, _), do: denied(s, __ENV__.line)
+  defp dispatch(_, _, s, _), do: denied(s)
 
   defp reserve_source(s, id) do
     case S.phase(s.context.db, id) do
@@ -498,7 +491,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     case S.record_fact(s.context.db, s.bind, type, body) do
       {:ok, :ok} -> reply("recorded", %{}, %{s | probe: nil})
       {:error, :control_busy} -> recover_connection(s)
-      failure -> denied(s, __ENV__.line, failure)
+      _ -> denied(s)
     end
   end
 
@@ -527,8 +520,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         {:error, :conflicting_operation} ->
           record_reply(next, operation, request)
 
-        failure ->
-          denied(s, __ENV__.line, failure)
+        _ ->
+          denied(s)
       end
     end
   end
@@ -560,7 +553,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     case call_writer(s.writer, :checkpoint) do
       {:ok, %{receipt: receipt}} -> durable_reply(cancel(s), receipt)
       {:error, :outcome_unknown} -> recover_connection(s)
-      failure -> denied(s, __ENV__.line, failure)
+      _ -> denied(s)
     end
   end
 
@@ -580,17 +573,26 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
           receipt: receipt
       })
     else
-      failure ->
-        detail =
-          "previous=#{s.receipt.journal_generation}/#{s.receipt.durable_sequence} " <>
-            "incoming=#{receipt.journal_generation}/#{receipt.durable_sequence}"
-
-        denied(s, __ENV__.line, failure, detail)
+      _ -> denied(s)
     end
   end
 
   # CheckpointSchedule and its one-shot timer are owned by the serial ingress.
   defp cancel(s), do: s
+
+  # A timer notification sent by the serial ingress can remain queued while
+  # GenServer.call returns a newer receipt from that same connection. Such
+  # notifications must not regress the ledger or publish another durable reply.
+  def handle_info(
+        {:acquisition_durable, connection, %Receipt{journal_generation: generation} = receipt},
+        %{bind: %{connection: connection}, receipt: %Receipt{} = current} = s
+      )
+      when generation <= current.journal_generation do
+    case Receipt.observe(receipt, current) do
+      :ok -> {:ok, s}
+      _ -> denied(s)
+    end
+  end
 
   def handle_info(
         {:acquisition_durable, connection, receipt},
@@ -677,7 +679,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     else
       {:error, :control_busy} -> recover_connection(s)
       {:error, {:database_busy, _}} -> recover_connection(s)
-      failure -> denied(s, __ENV__.line, failure)
+      _ -> denied(s)
     end
   end
 
@@ -717,7 +719,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
     case Control.encode(type, fields) do
       {:ok, bytes} -> {:push, {:text, bytes}, s}
-      failure -> denied(s, __ENV__.line, failure)
+      _ -> denied(s)
     end
   end
 
@@ -746,28 +748,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp recover_connection(s), do: {:stop, :normal, {1011, "reconcile_required"}, cancel(s)}
 
-  defp denied(s, line, failure \\ :unspecified, detail \\ "") do
-    log_denial(s, line, failure, detail)
-    {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, cancel(s)}
-  end
-
-  defp log_denial(s, line, failure, detail \\ "") do
-    if match?(%{local?: true}, MedFabric.Exam.lab()) do
-      reason =
-        case failure do
-          {:error, reason} when is_atom(reason) -> reason
-          {:error, {reason, _}} when is_atom(reason) -> reason
-          reason when is_atom(reason) -> reason
-          _ -> :unexpected
-        end
-
-      stream = (s.binding && s.binding["stream"]) || "unbound"
-
-      IO.puts(
-        "acquisition-diagnostic site=#{line} socket=#{s.kind} stream=#{stream} reason=#{reason} #{detail}"
-      )
-    end
-  end
+  defp denied(s), do: {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, cancel(s)}
 
   defp record_reply(s, operation, request) do
     case call_writer(s.writer, request) do
@@ -806,12 +787,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     }
 
     case Control.encode("refused", fields) do
-      {:ok, bytes} ->
-        log_denial(s, __ENV__.line, reason)
-        {:stop, :normal, 1008, {:text, bytes}, s}
-
-      failure ->
-        denied(s, __ENV__.line, failure)
+      {:ok, bytes} -> {:stop, :normal, 1008, {:text, bytes}, s}
+      _ -> denied(s)
     end
   end
 end

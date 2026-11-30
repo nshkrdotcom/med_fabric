@@ -373,9 +373,7 @@ defmodule MedFabric.Handheld.Session do
 
       {:error, reason}
       when reason in [:denied, :permanent_source_refusal, :device_control_lost] ->
-        if config["resuming_source"] || config["local_monitor_fault"],
-          do: IO.puts("acquisition-diagnostic fatal: #{reason}")
-
+        if config["resuming_source"], do: IO.puts("restart-diagnostic fatal: #{reason}")
         :ets.insert(hub, [{:stop, true}, {:stop_reason, to_string(reason)}])
         {:error, :authority_ended}
 
