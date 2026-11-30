@@ -21,7 +21,7 @@ defmodule MedFabric.Qualification.FaultBuild do
     modules = [
       {MedFabric.Exam.AcquisitionIngress, %{start_writer: 1, checkpoint: 1, stage: 1, stall: 1}},
       {MedFabric.Exam.AcquisitionManifest, %{install: 1, promote: 1}},
-      {MedFabric.ExamWeb.AcquisitionSocket, %{measurement: 1}}
+      {MedFabric.ExamWeb.AcquisitionSocket, %{measurement: 1, command_result: 1}}
     ]
 
     previous = Code.compiler_options(ignore_module_conflict: true)
@@ -174,6 +174,18 @@ defmodule MedFabric.Qualification.FaultBuild do
     {wrapped, add(counts, :measurement)}
   end
 
+  defp rewrite(
+         {{:., _, [{:__aliases__, _, [:DeviceCommands]}, :result]}, _, [_, _, result]} = call,
+         counts
+       ) do
+    wrapped =
+      quote do
+        unquote(__MODULE__).command_result(fn -> unquote(call) end, unquote(result))
+      end
+
+    {wrapped, add(counts, :command_result)}
+  end
+
   defp rewrite(node, counts), do: {node, counts}
   defp add(counts, key), do: Map.update(counts, key, 1, &(&1 + 1))
   defp block(prefix, body), do: {:__block__, [], [prefix, body]}
@@ -214,6 +226,30 @@ defmodule MedFabric.Qualification.FaultBuild do
 
   defp storage(:after_object_install, stream, _), do: hit("after_object_install", stream)
   defp storage(_, _, _), do: :ok
+
+  # Refuse one actual applied result before SQL, forcing the normal recoverable
+  # socket close. The independent Handheld has already persisted its result.
+  def command_result(fun, %{"status" => "applied"} = result) do
+    [{:directory, directory}] = :ets.lookup(@table, :directory)
+    path = Path.join(directory, "command_result.all.armed")
+
+    case File.rename(path, path <> ".claimed") do
+      :ok ->
+        File.write!(String.replace_suffix(path, ".armed", ".reached"), JSON.encode!(result), [
+          :exclusive
+        ])
+
+        {:error, :control_busy}
+
+      {:error, :enoent} ->
+        fun.()
+
+      error ->
+        raise "Could not claim command result fault: #{inspect(error)}"
+    end
+  end
+
+  def command_result(fun, _), do: fun.()
 
   def after_result(fun, point, stream, payload) do
     result = fun.()

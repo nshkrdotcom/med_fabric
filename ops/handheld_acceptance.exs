@@ -12,6 +12,7 @@ defmodule MedFabric.HandheldAcceptance do
   @root Path.expand("..", __DIR__)
   @suites ~w(paired spot-check browser-microphone)
   @checkpoint_suite "checkpoint-recovery"
+  @command_suite "command-recovery"
   @restart_suite "paired-restart"
   @limits %{
     pending_frames: 16,
@@ -72,10 +73,11 @@ defmodule MedFabric.HandheldAcceptance do
                       "paired-faults",
                       "paired-baseline",
                       @checkpoint_suite,
+                      @command_suite,
                       @restart_suite
                     ]) and
         preview in ["off", "isolated"],
-      "Usage: elixir ops/handheld_acceptance.exs --suite paired|spot-check|browser-microphone|paired-faults|paired-baseline|checkpoint-recovery|paired-restart|all|soak --preview off|isolated [--fhir hapi] [--run-dir DIR] [--report FILE] [--seconds 3..1740] [--installed-consumers DIR]"
+      "Usage: elixir ops/handheld_acceptance.exs --suite paired|spot-check|browser-microphone|paired-faults|paired-baseline|checkpoint-recovery|command-recovery|paired-restart|all|soak --preview off|isolated [--fhir hapi] [--run-dir DIR] [--report FILE] [--seconds 3..1740] [--installed-consumers DIR]"
     )
 
     check!(
@@ -143,6 +145,7 @@ defmodule MedFabric.HandheldAcceptance do
         "paired-faults" => 180_000,
         "paired-baseline" => 240_000,
         @checkpoint_suite => 120_000,
+        @command_suite => 120_000,
         @restart_suite => 240_000,
         "spot-check" => 300_000,
         "browser-microphone" => 300_000,
@@ -246,6 +249,7 @@ defmodule MedFabric.HandheldAcceptance do
     lab
   end
 
+  defp run_suite!(@command_suite, lab, _, _), do: command_recovery!(lab)
   defp run_suite!(@restart_suite, lab, _, _), do: source_reset_and_restart!(lab)
 
   defp run_suite!("soak", lab, seconds, evidence), do: soak!(lab, seconds, evidence)
@@ -1193,13 +1197,14 @@ defmodule MedFabric.HandheldAcceptance do
 
   defp paired_case!(lab, name, settings, fault \\ nil) do
     IO.puts("Paired fixture: #{name}")
-    lab = fault_build(lab, not is_nil(fault) or name == "baseline")
+    lab = fault_build(lab, not is_nil(fault) or name in ["baseline", @command_suite])
     armed = if fault, do: fault_seam(lab, fault)
     if armed, do: arm!(armed)
     {cfg, child} = client!(lab, "paired_exam", name, settings)
 
     if cfg["local_monitor_fault"] == "stop", do: stop_monitor_fault!(lab, cfg, child)
     if name == "spool-capacity", do: exhaust_source_quota!(lab, cfg, child)
+    if name == @command_suite, do: lose_command_result!(lab, cfg, child)
 
     lab = paired_baseline!(lab, name, cfg, child)
     {lab, staged} = apply_paired_fault!(lab, armed, fault, cfg, child)
@@ -1237,6 +1242,14 @@ defmodule MedFabric.HandheldAcceptance do
       )
 
     if name == "baseline", do: verify_baseline!(lab, cfg, manifest, result)
+
+    result =
+      if name == @command_suite do
+        verify_command_recovery!(lab, cfg, manifest)
+        Map.put(result, :command_outcome_reconciled, true)
+      else
+        result
+      end
 
     verify_review!(lab, cfg, name, digest, manifest, result)
   end
@@ -1676,25 +1689,33 @@ defmodule MedFabric.HandheldAcceptance do
     spool_root = at(lab, "spool/" <> cfg["acquisition"])
     spool_result = read(Path.join(spool_root, "result.json"))
 
-    source_records =
-      Enum.reduce(~w(audio ecg), 0, fn name, total ->
-        total + integer(read(Path.join([spool_root, name, "source.json"]))["sequence"])
+    streams =
+      Map.new(~w(audio ecg), fn name ->
+        records = integer(read(Path.join([spool_root, name, "source.json"]))["sequence"])
+        queue = Map.fetch!(spool_result["spool"], name)
+        visits = queue["reclamation_visits"]
+        # The clean fixture writes audio in batches of at most five, ECG singly.
+        minimum = if name == "audio", do: div(records + 4, 5), else: records
+
+        check!(
+          records == seconds * if(name == "audio", do: 50, else: 10) and
+            is_integer(visits) and visits >= minimum and visits <= records * 2 and
+            queue["bytes"] == 0,
+          "Spool reclaim work or retained bytes differ for #{name}"
+        )
+
+        {name, %{source_records: records, visits: visits, remaining_bytes: queue["bytes"]}}
       end)
 
-    queues = Map.values(spool_result["spool"])
-    visits = Enum.reduce(queues, 0, fn queue, count -> count + queue["reclamation_visits"] end)
-
-    check!(
-      is_integer(visits) and visits >= div(source_records + 63, 64) and
-        visits <= source_records * 2,
-      "Spool reclaim work exceeded the linear source-record bound"
-    )
+    source_records = Enum.sum(Enum.map(Map.values(streams), & &1.source_records))
+    visits = Enum.sum(Enum.map(Map.values(streams), & &1.visits))
 
     result =
       Map.put(result, :reclamation, %{
         visits: visits,
         source_records: source_records,
-        max_visits: source_records * 2
+        max_visits: source_records * 2,
+        streams: streams
       })
 
     measured_bounds!(lab)
@@ -1755,6 +1776,55 @@ defmodule MedFabric.HandheldAcceptance do
     lab
   end
 
+  defp command_recovery!(lab) do
+    {lab, _} = paired_case!(lab, @command_suite, %{"seconds" => 20, "preview" => false})
+    fault_build(lab, false)
+  end
+
+  defp lose_command_result!(lab, cfg, child) do
+    id = cfg["acquisition"]
+
+    ProcessLab.wait!(
+      fn ->
+        count!(
+          lab,
+          "stream_attempts",
+          "acquisition_id='#{id}' AND (receipt->>'durable_sequence')::bigint>0"
+        ) == 2
+      end,
+      15_000,
+      child,
+      "durable paired admission before command loss"
+    )
+
+    arm!(fault_seam(lab, "command_result.all"))
+    apply_monitor_gain!(lab, id, child, 15_000)
+  end
+
+  defp verify_command_recovery!(lab, cfg, manifest) do
+    result = read(reached(fault_seam(lab, "command_result.all")))
+    id = result["id"]
+    ledger = read(at(lab, "spool/#{cfg["acquisition"]}/monitor.json"))
+
+    check!(
+      result["status"] == "applied" and ledger["epoch"] == "1" and ledger["gain"] == "half" and
+        map_size(ledger["cache"]) == 1 and ledger["cache"][id]["result"] == result,
+      "Lost result did not match the single durable device mutation"
+    )
+
+    history =
+      for %{"type" => kind, "body" => %{"id" => ^id} = body} <- manifest["facts"],
+          kind in ["command_outcome_unknown", "command_applied"],
+          do: {kind, body}
+
+    check!(
+      history == [{"command_outcome_unknown", %{"id" => id}}, {"command_applied", result}],
+      "Frozen manifest must prove unknown outcome followed by exact historical application"
+    )
+
+    record(%{unknown_command_outcome_exercised: true})
+  end
+
   defp monitor_faults!(lab) do
     Enum.reduce(["stall", "kill", "startup", "stop"], lab, fn fault, current ->
       {next, _} =
@@ -1773,6 +1843,7 @@ defmodule MedFabric.HandheldAcceptance do
     lab = monitor_faults!(lab)
 
     lab = baseline!(lab)
+    lab = command_recovery!(lab)
 
     {lab, _} = paired_case!(lab, "source-gap", %{"seconds" => 3, "gap" => true})
     {lab, _} = paired_case!(lab, "multi-sequence-gap", %{"seconds" => 3, "gap" => 3})

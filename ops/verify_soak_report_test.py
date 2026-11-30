@@ -36,7 +36,9 @@ def report():
                                     lag_budget_ms=2000, consecutive_limit=2),
                         sampled_timings=[dict(timing, stream=stream, stage=stage)
                             for stream in ("audio", "ecg") for stage in ("checkpoint", "writer_checkpoint")]),
-                    reclamation=dict(source_records=100, visits=110, max_visits=200),
+                    reclamation=dict(source_records=104400, visits=34800, max_visits=208800,
+                        streams=dict(audio=dict(source_records=87000, visits=17400, remaining_bytes=0),
+                                     ecg=dict(source_records=17400, visits=17400, remaining_bytes=0))),
                     preview=dict(enabled=False))))
 
 
@@ -101,10 +103,20 @@ class SoakReportTest(unittest.TestCase):
     def test_wrong_source_bytes_or_unbounded_reclaim_refuse(self):
         changed = report(); changed['scenarios']['soak']['oracle_payload_digests']['audio'] = 'c'*64
         self.check(changed, False)
-        changed = report(); changed['scenarios']['soak']['reclamation']['visits'] = 201
+        changed = report(); changed['scenarios']['soak']['reclamation']['visits'] = 208801
         self.check(changed, False)
         changed = report(); changed['scenarios']['soak']['streams']['audio']['samples'] -= 1
         self.check(changed, False)
+
+    def test_reclamation_counts_batch_files_and_requires_drained_streams(self):
+        value = report()
+        self.check(value, True)
+        for stream, field, bad in [('audio', 'visits', 17399), ('ecg', 'visits', 17399),
+                                   ('audio', 'remaining_bytes', 1), ('ecg', 'source_records', 17399)]:
+            changed = report(); reclaim = changed['scenarios']['soak']['reclamation']
+            reclaim['streams'][stream][field] = bad
+            reclaim['visits'] = sum(s['visits'] for s in reclaim['streams'].values())
+            self.check(changed, False)
 
 
 if __name__ == '__main__':

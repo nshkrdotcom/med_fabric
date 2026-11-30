@@ -62,10 +62,16 @@ installed_evidence and
   ([$soak.performance.sampled_timings[] |
     .count > 0 and .p50_us >= 0 and .p95_us >= .p50_us and
     .p99_us >= .p95_us and .max_us >= .p99_us] | all) and
-  $soak.reclamation.source_records > 0 and
-  $soak.reclamation.visits >= $soak.reclamation.source_records and
-  $soak.reclamation.max_visits == ($soak.reclamation.source_records * 2) and
-  $soak.reclamation.visits <= $soak.reclamation.max_visits and
+  ($soak.reclamation as $r |
+    ($r.streams | keys) == ["audio", "ecg"] and
+    $r.streams.audio.source_records == 87000 and $r.streams.ecg.source_records == 17400 and
+    $r.source_records == ($r.streams.audio.source_records + $r.streams.ecg.source_records) and
+    $r.visits == ($r.streams.audio.visits + $r.streams.ecg.visits) and
+    $r.streams.audio.visits >= (($r.streams.audio.source_records / 5) | ceil) and
+    $r.streams.ecg.visits >= $r.streams.ecg.source_records and
+    (all($r.streams[]; (.visits | type) == "number" and (.visits | floor) == .visits and
+      .visits <= 2 * .source_records and .remaining_bytes == 0)) and
+    $r.max_visits == ($r.source_records * 2) and $r.visits <= $r.max_visits) and
   (if $preview == "isolated" then
     .preview_role_isolation_verified == true and $soak.preview.stopped == true and
     $soak.preview.elapsedMs >= 1700000 and

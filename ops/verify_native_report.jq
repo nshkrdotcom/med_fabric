@@ -49,7 +49,11 @@ def exact_coverage:
   frame_bytes:65536,wire_frame_bytes:65584,metadata_records:100000}) and
 (.measured_maxima | keys | sort) == (.configured_limits | keys | sort) and
 .clock_holdout_violations == 0 and .duplicate_logical_frames == 0 and
-.unknown_command_outcome_exercised and .command_mutations == 1 and
+.unknown_command_outcome_exercised == true and .command_mutations == 1 and
+.independent_command_applied_with_monitor_stalled == true and
+.scenarios["command-recovery"].command_outcome_reconciled == true and
+.scenarios["command-recovery"].coverage.audio.samples == 960000 and
+.scenarios["command-recovery"].coverage.ecg.samples == 5000 and
 (.monitor_checked_samples > 0 and .monitor_skipped_samples >= 0 and
  .monitor_checked_samples + .monitor_skipped_samples == 2880000) and
 .monitor_trace_digest == .monitor_oracle_trace_digest and
@@ -72,7 +76,7 @@ def exact_coverage:
 (.scenarios as $cases |
   ["baseline", "local-monitor-startup", "local-monitor-stall", "local-monitor-kill", "local-monitor-stop", "source-gap", "multi-sequence-gap", "rational-s24", "staged_before_checkpoint", "durable_before_projection",
    "journal_sync", "after_object_install", "manifest_install", "db_completion", "spool-capacity",
-   "source-reset", "handheld-restart"] |
+   "source-reset", "handheld-restart", "command-recovery"] |
   map($cases[.] | .raw_payload_digests == .oracle_payload_digests and
       .duplicate_logical_frames == 0 and ([.coverage[] | exact_coverage] | all)) | all) and
 ([.processes[] | select(.name == "exam-mix" and .exit == 137)] | length) >= (if $ARGS.named.suite == "paired" then 5 else 6 end) and
