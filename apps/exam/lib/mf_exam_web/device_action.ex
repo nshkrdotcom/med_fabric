@@ -29,9 +29,27 @@ defmodule MedFabric.ExamWeb.DeviceAction do
       |> put_resp_content_type("application/json")
       |> send_resp(200, Jason.encode!(%{status: "saved", result: result}))
     else
-      _ -> send_resp(conn, 409, "Action refused")
+      failure ->
+        trace_monitor_refusal(body, id, failure)
+        send_resp(conn, 409, "Action refused")
     end
   end
+
+  defp trace_monitor_refusal(%{"action" => "monitor_gain"}, "local-monitor-stop-" <> _, failure) do
+    if match?(%{local?: true}, Exam.lab()) do
+      reason =
+        case failure do
+          {:error, {:database_busy, code}} when is_atom(code) -> {:database_busy, code}
+          {:error, reason} when is_atom(reason) -> reason
+          false -> :session_check_refused
+          _ -> :unexpected
+        end
+
+      IO.puts("monitor-command-diagnostic refusal=#{inspect(reason)}")
+    end
+  end
+
+  defp trace_monitor_refusal(_, _, _), do: :ok
 
   defp action(%{"action" => "review"} = b, c, e, id, a),
     do:
