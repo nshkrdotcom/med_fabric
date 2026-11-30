@@ -793,7 +793,12 @@ defmodule MedFabric.HandheldAcceptance do
         lab,
         "preview",
         "mix",
-        ["run", "--no-halt", "-e", "IO.puts(\"Synthetic preview ready\")"],
+        [
+          "run",
+          "--no-halt",
+          "-e",
+          "Application.put_env(:mf_preview, :lab_diagnostics, true); IO.puts(\"Synthetic preview ready\")"
+        ],
         nil,
         env
       )

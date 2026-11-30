@@ -174,13 +174,28 @@ defmodule MedFabric.Preview.Peer do
   end
 
   defp action_call({operation, grant, _}, _, state) when operation in ["status", "close"] do
-    if current?(state.grant) and current?(grant) and
-         Capability.key(state.grant) == Capability.key(grant) and
-         Capability.source(state.grant) == Capability.source(grant) do
+    peer_current? = current?(state.grant)
+    request_current? = current?(grant)
+    same_viewer? = Capability.key(state.grant) == Capability.key(grant)
+    same_source? = Capability.source(state.grant) == Capability.source(grant)
+
+    if peer_current? and request_current? and same_viewer? and same_source? do
       if operation == "close",
         do: {:stop, :normal, {:ok, %{"state" => "closed"}}, state},
         else: {:reply, {:ok, %{"state" => state.status, "dropped_frames" => state.drops}}, state}
     else
+      if operation == "status" and
+           match?("baseline-" <> _, grant.claims["acquisition"]) and
+           Application.get_env(:mf_preview, :lab_diagnostics, false) do
+        IO.puts(
+          "preview-diagnostic #{grant.claims["acquisition"]} status_peer " <>
+            "peer_generation=#{state.grant.claims["generation"]} " <>
+            "request_generation=#{grant.claims["generation"]} " <>
+            "peer_current=#{peer_current?} request_current=#{request_current?} " <>
+            "same_viewer=#{same_viewer?} same_source=#{same_source?}"
+        )
+      end
+
       {:reply, {:error, :denied}, state}
     end
   end
