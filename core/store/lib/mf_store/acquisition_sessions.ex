@@ -1319,9 +1319,26 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
   @doc "The single compare-and-promote transaction. All bytes have been independently verified before entry."
   def promote(db, id, proof) do
-    settlement(db, id, fn tx, s ->
-      promote_locked(tx, s, id, proof)
-    end)
+    # These immutable terms need no database lock. Keep their potentially
+    # large canonical encodings outside the bounded control transaction.
+    with :ok <- validate_promotion_digests(proof) do
+      settlement(db, id, fn tx, s ->
+        promote_locked(tx, s, id, proof)
+      end)
+    end
+  end
+
+  defp validate_promotion_digests(proof) do
+    cond do
+      Serialization.digest(proof.manifest) != proof.digest ->
+        {:error, :promotion_conflict}
+
+      Enum.any?(proof.outputs, fn {_, out} -> Serialization.digest(out.index) != out.digest end) ->
+        {:error, :terminal_conflict}
+
+      true ->
+        :ok
+    end
   end
 
   defp promote_locked(tx, session, id, proof) do
@@ -1351,8 +1368,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defp promote_manifest!(tx, s, id, proof) do
     unless s.state == "finalizing" and proof.manifest["acquisition"] == id and
              proof.manifest["freeze_id"] == proof.freeze_id and
-             proof.manifest["frozen_digest"] == proof.frozen_digest and
-             Serialization.digest(proof.manifest) == proof.digest,
+             proof.manifest["frozen_digest"] == proof.frozen_digest,
            do: abort(tx, :promotion_conflict)
 
     expected = expected_terminal_set(tx, s)
@@ -1434,9 +1450,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
   end
 
   defp promote_terminal!(tx, out, status, reason) do
-    unless out.index["terminal"] == status and out.index["terminal_reason"] == reason and
-             Serialization.digest(out.index) == out.digest,
-           do: abort(tx, :terminal_conflict)
+    unless out.index["terminal"] == status and out.index["terminal_reason"] == reason,
+      do: abort(tx, :terminal_conflict)
 
     rows(
       tx,
