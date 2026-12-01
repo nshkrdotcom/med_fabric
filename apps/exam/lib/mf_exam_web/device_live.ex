@@ -213,9 +213,9 @@ defmodule MedFabric.ExamWeb.DeviceLive do
           </section>
           <div :for={{name,stream} <- row.manifest["streams"]}>
             <h3>{name}</h3>
+            <p :if={name == "ecg"}>Open a verified segment to view its ECG waveform.</p>
             <div :for={segment <- Enum.sort_by(stream["index"]["segments"], &String.to_integer(&1["first_sample"]))}>
               <audio :if={name == "audio"} controls preload="none" data-first-sample={segment["first_sample"]} src={"/encounters/#{@enc}/acquisitions/#{row.id}/segment/#{name}/#{segment["first_sample"]}/#{segment["sha256"]}?revision=#{row.digest}"}></audio>
-              <img :if={name == "ecg"} alt="Verified synthetic ECG segment" src={"/encounters/#{@enc}/acquisitions/#{row.id}/segment/#{name}/#{segment["first_sample"]}/#{segment["sha256"]}?revision=#{row.digest}"} />
               <a href={"/encounters/#{@enc}/acquisitions/#{row.id}/segment/#{name}/#{segment["first_sample"]}/#{segment["sha256"]}?revision=#{row.digest}"}>Verified segment {segment["first_sample"]}–{segment["end_sample"]}</a>
             </div>
             <p>Clock mapping: {stream["clock"]["state"]}. Source uncertainty remains part of the evidence.</p>
