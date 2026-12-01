@@ -7,15 +7,17 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-Med Fabric 0.4.0 coordinates source-preserving examination acquisition, native
-clinical review and independent delivery. It uses MedEx 0.5.0 technical contracts
-and protocol revision 3. Browser microphone and paired waveform inputs share
-one writer/journal/manifest path; PLX is event-only, and manual pulse is native
-clinical evidence awaiting an explicit clinician decision.
+Med Fabric 0.4.0 is an Elixir reference host for examination acquisition, clinical
+review and delivery of accepted observations. It uses [MedEx](https://github.com/nshkrdotcom/med_ex)
+0.5.0 for technical
+source recording and verification, and owns the acquisition protocol, clinical
+authority and durable application state. Browser microphone and paired audio/ECG
+share one recording path; PLX spot checks retain discrete measurement events,
+and manual pulse entry produces evidence for a separate clinician decision.
 
 | Published package | Version | Construction | Purpose |
 |---|---|---|---|
-| mf_exam | 0.4.0 | Weld monolith | Clinical host plus private Domain/Store/Interop |
+| mf_exam | 0.4.0 | Weld composition | Clinical host with private Domain, Store and Interop |
 | mf_handheld | 0.4.0 | Direct Mix | Device source, bounded durable spool and uploader |
 | mf_preview | 0.4.0 | Direct Mix | Optional isolated Opus/WebRTC monitoring |
 
@@ -26,40 +28,53 @@ packages. Exactly two Weld artifacts and four direct Mix packages span both repo
 
 ## Runtime behavior
 
-Exam owns `medfabric.acquisition.v3` and derives device or patient authority at
-the transport boundary. Staging uses no SQL and sends no accepted reply. Each
-owner authorizes one immutable checkpoint group with a pre-query monotonic
-admission cutoff, projects the resulting durable receipt, and checks current
-authority before ACK. Four control connections and eight effect connections,
-with root-owned try-only permits before checkout, isolate ordinary control. Clients match the current
-connection incarnation; a historical ACK cannot renew permission. Unknown
-filesystem/DB outcomes retire the writer and require positive effect quiescence
-and verified recovery. Browser capture retains only bounded current-page buffers;
-page death cannot claim offline continuity.
+Exam authenticates devices and patients at the transport boundary and
+authorizes each immutable checkpoint group under `medfabric.acquisition.v3`.
+Staging requires no SQL or filesystem mutation. Only a durable receipt projected
+under current authority can acknowledge waveform data. Separate control and
+protected-effect pools, with root-owned permits before checkout, reserve
+capacity for control operations. Unknown filesystem or database outcomes retire
+the writer; recovery requires proof that outstanding effects have stopped.
+Browser buffers are confined to the current page, with no offline continuity
+claim after page loss.
 
-Finalization closes source admission in `settlement_pending`, creates one bounded
-immutable snapshot atomically with `finalizing`, verifies files outside SQL locks,
-and publishes one exact content-addressed manifest in `sealed`. Blocked states
-preserve the snapshot and evidence. Polling does not launch another verifier.
-Handheld uses independent per-stream immutable batch queues and persisted ACK
-witnesses; the browser uses 28 credits from its 30-buffer transfer pool.
+Finalization closes source admission (`settlement_pending`), freezes one
+bounded immutable input (`finalizing`), verifies files outside SQL locks and
+promotes one content-addressed manifest (`sealed`). Blocked states preserve
+evidence; polling reads persisted progress. Handheld retains per-stream batches
+until it has persisted exact acknowledgment witnesses. Browser capture uses
+at most 28 credits from its 30-buffer transfer pool.
 
-Pure Domain validates evidence and selections. One Store transaction commits a
-native decision, immutable observations and export intent. Missing FHIR config,
-unrepresentable mapping or network failure cannot undo valid acceptance. The
-outbox independently pins identity/resource/destination and records blocked,
-unresolved, retryable, conflict or confirmed outcomes with safe retry predicates.
+Domain validates evidence and selections; Store commits the native decision,
+immutable observations and delivery intents in one transaction. Interop maps
+committed observations to FHIR R4. The outbox pins the resource, external
+identifier and destination and distinguishes blocked, unresolved, retryable,
+conflict and confirmed outcomes. A mapping or delivery failure cannot undo
+valid native acceptance.
 
 Verified manifest/index/segment routes serve exact bounded bytes. Optional Preview
-runs in another BEAM and cannot block recording/review. Direct browser talkback
+runs in a separate OS BEAM; recording and review do not depend on it. Direct browser talkback
 has independent call authorization and cooperating-client renewal/teardown;
 server signaling cannot forcibly stop established direct P2P media.
+
+## Guides
+
+- [Architecture and ownership](guides/architecture_and_roadmap.md) and the
+  [acquisition specification](guides/acquisition_spec_v0_4.md).
+- [Browser capture](guides/browser_to_record.md), [Handheld demo](guides/handheld_demo.md)
+  and [Preview isolation](guides/preview_isolation.md).
+- [Media verification](guides/media_verification.md) and
+  [clinical core](guides/clinical_core.md).
+- [Operations and telemetry](guides/operations_and_telemetry.md),
+  [failure matrix](guides/failure_matrix.md) and
+  [security and clinical boundary](guides/security_and_clinical_boundary.md).
+- [Release qualification](guides/releasing_exam.md).
 
 ## Development
 
 The six application targets are `core/domain`, `core/store`, `core/interop`,
 `apps/exam`, `apps/handheld` and `apps/preview`. The root remains an empty
-coordinator: it contributes genuine tooling lint/tests and overview docs to
+coordinator: it contributes tooling lint/tests and overview docs to
 quality, but is never a Dialyzer target. `tools/maintainer` remains a private
 compile boundary. A test path requires explicit `--project`; root-relative
 paths are never broadcast into six unrelated projects.
@@ -73,10 +88,10 @@ is imposed by the workspace runner.
 
 | Command | Default behavior |
 |---|---|
-| `mix setup` | Fetch genuine root tooling first, then each real project's dev/test/prod dependencies; no upgrade-all. |
+| `mix setup` | Fetch root tooling first, then each application's dev/test/prod dependencies; no upgrade-all. |
 | `mix test` | Run all ordinary application suites once, with test compilation and warnings as errors. |
-| `mix credo` | Strict Credo in every real application, with exact nonempty source-inventory comparison. |
-| `mix dialyzer` | Analyze each real application's nonempty own BEAM inventory using its existing PLT context. |
+| `mix credo` | Strict Credo in every application, with exact nonempty source-inventory comparison. |
+| `mix dialyzer` | Analyze each application's own nonempty BEAM inventory using its existing PLT context. |
 | `mix quality` | Format, warning-free dev/test compile, ordinary tests, strict Credo, Dialyzer and docs; include private boundary/root tooling checks. |
 | `mix docs` | Build root overview and application documentation with warnings as errors. |
 
@@ -96,9 +111,9 @@ A missing expected suite, empty BEAM set or incomplete Credo inventory fails.
 Cold PLTs can be slow; valid PLTs are not forcibly rebuilt. Root commands do not
 start PostgreSQL, HAPI, TURN, browsers, physical ENOSPC or long capture runs.
 
-The implementation environment lacked Elixir/Mix. The command contract and new
-Elixir regressions require real workstation compilation and execution before
-release; no source documentation asserts an unobserved passing gate.
+These commands require the pinned toolchain. They do not replace the
+[release qualification](guides/releasing_exam.md) for installed artifacts,
+real services, native media and long soaks.
 
 `.mix_sources.json` is the sole development source selector. Choose trusted paths,
 exact Git refs or ordinary/signed registry packages for the three upstream SDK
@@ -125,10 +140,8 @@ in approved checksummed offline archives. Restoring an older backup requires
 accounting for later irreversible evidence and external writes; otherwise remain
 non-writable. No automatic destructive reset or writable restore clone.
 
-Synthetic/reference qualification proves software behavior, not sensor
-calibration or clinical readiness. See the [acquisition specification](guides/acquisition_spec_v0_4.md),
-[failure matrix](guides/failure_matrix.md),
-[clinical boundary](guides/security_and_clinical_boundary.md),
-[private core guide](guides/clinical_core.md), and package READMEs.
+Synthetic/reference qualification establishes software behavior, not sensor
+calibration or clinical readiness. The package READMEs describe their respective
+runtime responsibilities.
 
 **License:** [MIT](LICENSE).

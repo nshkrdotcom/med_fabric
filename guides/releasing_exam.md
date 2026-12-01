@@ -2,9 +2,8 @@
 
 ## Fixed package train
 
-The current SDK API,
-acquisition wire, journal/index, Fabric manifest/schema and Handheld spool are
-revision 3. MEX1/MEJ1 binary framing and Weld's own v2 composition/evidence
+SDK API, acquisition wire, journal/index, Fabric manifest/schema and Handheld
+spool are at revision 3. MEX1/MEJ1 binary framing and Weld's own v2 composition/evidence
 formats retain their identities because those formats have not changed.
 
 | Package | Version | Construction | Runtime ecosystem dependencies |
@@ -16,10 +15,11 @@ formats retain their identities because those formats have not changed.
 | mf_handheld | 0.4.0 | Direct Mix | med_ex ~> 0.5.0 |
 | mf_preview | 0.4.0 | Direct Mix | med_ex ~> 0.5.0, Opus ~> 0.4.0, RTC ~> 0.3.1 |
 
-RTC 0.3.1 corrects the peer lease/freshness coupling discovered in qualification.
-The other five new release entries remain dated 2026-11-28. Domain, Store and
-Interop are private source components of
-Exam; the Fabric root is an empty coordinator. Exactly six public packages,
+RTC 0.3.1 separates peer authority leases from packet freshness. The current
+release entries are dated 2026-11-30; the release matrix and package versions
+identify the candidate train independently of the changelog dates. Domain,
+Store and Interop are private source components of Exam. The Fabric root is
+a source coordinator, not a public package. Exactly six public packages,
 two Weld artifacts and four direct Mix packages remain. No old API/format,
 version dispatch, compatibility layer or migration is shipped.
 
@@ -91,9 +91,8 @@ runners create private databases and containers.
 
 The default complete run may take hours on a cold machine, especially PLTs,
 compilation, candidate consumers and service startup. The two clean soaks alone
-capture 58 minutes. Stages have finite command deadlines. The driver does not
-claim success from log text, partial reports or omitted tests. It verifies the
-existing native/soak report contracts. Both long soaks run last and sequentially.
+capture 58 minutes. Stages have finite command deadlines. The driver verifies the native and soak report contracts; log text, partial
+reports and omitted tests are insufficient. Both long soaks run last and sequentially.
 
 ## Debugging, formatting and locks
 
@@ -128,11 +127,9 @@ and retain actual bundle identities. Only the SDK projection is tracked by its
 existing preparation helper. Never hand-create or modify generated projections,
 current pointers, bundle IDs, archives or resolution entries.
 
-MedEx's candidate Weld precedes downstream installed qualification. A provisional
-Exam Weld is necessary to obtain the real `mf_exam` archive whose bytes will be
-qualified. It does **not** complete the final Fabric release train. Final Fabric
-Weld/track/tag/release completion remains pending all comprehensive gates and
-resolution of every resulting defect.
+MedEx's candidate Weld precedes downstream installed qualification. A provisional Exam Weld constructs the `mf_exam` archive for qualification.
+It does not finalize the Fabric release. Final Weld preparation, tracking,
+tagging and release require all mandatory gates and resolution of defects.
 
 `candidate-inputs.json` uses the existing `medfabric.detached_inputs.v2` tooling
 contract. It contains exactly six package archive paths, outer SHA-256 hashes,
@@ -221,10 +218,12 @@ The new registry invocation has a new private URL/key; preserve its new evidence
 and verify that actual resolved package bytes remain identical. Tracking is a
 later human-run projection-branch action. It does not publish the package or
 replace the preceding complete qualification. The engineering handoff in the
-Fabric root gives the full preparation, debugging and cleanup sequence.
+Fabric root records the preparation, debugging and cleanup sequence from the
+implementation snapshot. Use the current package matrix and actual qualification
+evidence for release decisions.
 
-This implementation work publishes nothing. A selected version is not evidence
-that a public registry slot remains unused. Remote Git equality/publication gates
+Candidate construction does not publish a package. Verify that the selected
+version is available in the public registry before authorized publication. Remote Git equality/publication gates
 require actual authorized remote refs; they cannot be manufactured locally.
 Weld's own independent CI/minimum-toolchain gates remain the responsibility of
 that tool's release, not an extra product in this train.

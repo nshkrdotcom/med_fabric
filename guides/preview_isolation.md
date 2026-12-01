@@ -1,8 +1,8 @@
 # Optional monitoring isolation
 
-`mf_preview` 0.4.0 is a separate BEAM process using `med_ex_opus` 0.4.0 and the
+Run `mf_preview` 0.4.0 in a separate OS BEAM with `med_ex_opus` 0.4.0 and
 `med_ex_rtc` 0.3.1. Exam and Handheld do not install native providers.
-Monitoring is a disclosed, ephemeral, lossy derivative. No preview byte, RTP
+Monitoring produces a disclosed, ephemeral, lossy rendition. No preview byte, RTP
 timestamp, listener, encoder or sidecar response is evidence or capture authority.
 
 ## Source and relay ownership
@@ -40,13 +40,15 @@ feed requests and four signaling requests, with finite listener connections.
 Peer defaults are 32 total / four per source, and the existing 100/s viewer
 rate cap remains.
 
-Peer operation IDs are consecutive positive u64 values in one Opus incarnation.
-The old unbounded ID history and arbitrary string identifiers are removed.
-Only successful admission advances the counter; exhaustion retires. On encoder
+Peer operation IDs are consecutive positive uint64 integers within one Opus
+incarnation. Successful admission advances the counter; exhaustion retires the
+encoder. Only the last ID and pending operation are retained. On encoder
 replacement, old resources must quiesce and old completion messages are drained
 before restarting at 1. A caller timeout retains the actual owner and capacity;
 uncertain cleanup quarantines the reservation rather than spawning a replacement.
-RTC's existing acknowledged stats barrier remains unchanged.
+RTC confirms asynchronous packet submission with its ordered statistics query.
+Its separate peer lease expires even before the first packet; a known stale
+packet does not shorten the lease.
 
 ## Independent authorization and clocks
 
@@ -56,7 +58,7 @@ lifetime is 25 seconds, with verified clock uncertainty at most two seconds
 subtracted conservatively. Renewal requires a fresh Exam authorization for the
 same scope. Recheck before allocation, signaling, fanout, encoding and actual
 RTC submission. A changed grant cannot reuse an old pending packet. A tokenized
-expiry/idle timer closes silent peers; freshness is ≤200 ms locally and idle
+expiry/idle timer closes silent peers; local freshness is at most 200 ms and idle
 expiry is 65 seconds. Neither activity nor status renews authority.
 
 Monotonic timestamps are local to each process; sidecar receipt time does not

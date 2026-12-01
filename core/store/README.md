@@ -1,8 +1,9 @@
 # Private native Store
 
-`mf_store` **0.4.0** is composed into public `mf_exam` 0.4.0. Reusable operations
-receive an explicit database or transaction. Store owns SQL authority, immutable
-native facts and exact external-effect accounting.
+`mf_store` 0.4.0 is a private source component of public `mf_exam` 0.4.0. It
+maintains clinical authority, immutable native evidence and external-effect
+accounting in PostgreSQL. Reusable operations receive an explicit database or
+transaction handle.
 
 ## Current baseline
 
@@ -18,8 +19,8 @@ effect lane. Control transactions reserve root-owned permits before checkout;
 encounter-wide scopes preselect and atomically reserve the exact bounded
 acquisition set, then recheck it under the encounter lock. The fixed control and
 effect pools cannot borrow each other's connections. Lock waits, checkout and
-transaction outcome waits are bounded. Uncertain check-in does not return a
-permit on the strength of a caller timeout.
+transaction outcome waits are bounded. If connection check-in is uncertain, a caller timeout does not release its
+permit.
 
 ## Acquisition facts
 
@@ -49,9 +50,9 @@ Terminal index bodies are excluded from the input to avoid duplicating verified
 output. Frozen source evidence cannot be rewritten by heartbeat, retries,
 clock observations, command outcomes or later transport responses.
 
-Verification reads that snapshot once outside SQL. Promotion checks the current
-root incarnation, phase, freeze identity/digest, exact receipts and installed
-index/manifest proofs in one compare-and-set. The only persisted publication is
+A verification attempt reads the frozen snapshot outside SQL. One
+compare-and-set checks the current root incarnation, phase, freeze identity and
+digest, exact receipts and installed index/manifest proofs before promotion. The only persisted publication is
 the resulting sealed manifest. There is no manifest staging table or transport
 observation audit stream. Verification retries name the same frozen input.
 Resource refusals share the same persisted two-attempt ceiling as verification

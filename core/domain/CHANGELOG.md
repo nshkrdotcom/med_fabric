@@ -1,10 +1,12 @@
 # Domain changelog
 
-## 0.4.0 - 2026-11-28
+## 0.4.0 - 2026-11-30
 
-Preserve pure native evidence/review semantics while binding current MedEx 0.5.0 typed contracts and the Exam 0.4.0 composition.
+Bind native evidence and review plans to the MedEx 0.5.0 typed contracts in
+Exam 0.4.0. Preserve pure eligibility and decision semantics, including atomic
+validation of multi-metric selections.
 
-This is a private component version, not a new public package.
+This is a private component version, not a separately published package.
 
 ## 0.2.0 - 2026-11-26
 

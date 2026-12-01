@@ -9,18 +9,18 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/handheld/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-`mf_handheld` 0.4.0 is a direct Mix package for a reference device producer,
-immutable local evidence queues, and authenticated TLS upload. It depends on
-`med_ex ~> 0.5.0` and Gun. The paired acoustic/ECG and PLXS spot-check fixtures
-exercise software contracts; they do not establish physical calibration or
-clinical qualification.
+`mf_handheld` 0.4.0 is a reference device application that records source data
+in immutable local queues and uploads it to Exam over authenticated TLS. Build
+it directly with Mix; its runtime dependencies are `med_ex ~> 0.5.0` and Gun.
+The paired acoustic/ECG and PLX spot-check fixtures exercise software behavior,
+not physical-device calibration or clinical readiness.
 
 ## Ownership
 
 `Session` coordinates source admission, control and bounded reconnect. One
 session root owns the exclusive OS `flock`; one temporary `Spool` process owns
 each active audio, ECG or event queue. Independent producers and uploaders do
-not wait on another stream's queue owner. A failed queue is retired.
+not wait on another stream's queue owner. A failed queue owner is retired rather than reused.
 
 `DeviceControl` is mandatory for the paired profile. It owns one command slot
 and the durable 4,096-entry exact result/readback ledger. `Monitor` is a separate,
@@ -54,24 +54,29 @@ batch is validated, written, synchronized and exclusively installed before the
 local cursor advances. A producer offers only metadata to `DeviceControl`
 immediately afterward, then optionally offers a disposable monitor batch.
 
-The selected budgets are 32 operations and 262,144 encoded bytes per waveform
-connection. The uploader holds one verified disk batch and a bounded ordered
+The reference credit window is 32 operations and 262,144 encoded bytes per
+waveform connection. The uploader holds one verified disk batch and a bounded ordered
 operation ledger. One coalesced spool wake drives progress. Immediately after a
 frame exhausts either credit dimension, or when the next known record cannot
 fit, it sends one independent explicit drain and waits for that exact response.
 The host owns nominal group checkpoint timing; the source does not poll it.
 
-Only a binding-matched nine-field `Receipt` proves remote durability. The spool
+Only an authenticated, binding-matched nine-field `Receipt` establishes the
+remote durable prefix for the source. The spool
 verifies retained coverage and the complete relevant batches, synchronizes the
 new `ack.json` witness, and then reclaims wholly covered batches. A partial ACK
 never rewrites or deletes an uncovered batch suffix. Fresh admission refusal
 retires the entire binding and retains every uncovered byte for reconciliation.
 
-Source stop drains the actual local tail, obtains `stream_closed`, then requests
+Waveform source stop drains the actual local tail, obtains `stream_closed`, then requests
 `finish_acquisition`. `settlement_pending` and `finalizing` are polled at least
 one second apart with the same operation identity. Frozen status polling does
-not renew capture. Only `sealed` with a manifest digest and disposition is
+not renew capture. Only `sealed` with a manifest digest and disposition establishes acquisition
 completion; verification/integrity blocks remain explicit failures.
+
+PLX is event-only: event acknowledgments bind exact event IDs and fingerprints,
+not waveform receipts. Before deleting event bodies, synchronize the complete
+authenticated final inventory and verify surviving records against it.
 
 ## Guides and verification
 

@@ -9,15 +9,16 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/preview/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-`mf_preview` 0.4.0 is an optional monitoring service in a separate BEAM OS
-process. It directly composes `med_ex_opus ~> 0.4.0` and
-`med_ex_rtc ~> 0.3.1`, with `med_ex ~> 0.5.0` for technical contracts. It has no
-database, evidence store, source queue or recording authority.
+`mf_preview` 0.4.0 provides optional, lossy live monitoring of an examination.
+Run it in a separate OS BEAM without access to clinical databases, evidence
+roots or source queues. It uses `med_ex_opus ~> 0.4.0` for encoding,
+`med_ex_rtc ~> 0.3.1` for WebRTC and `med_ex ~> 0.5.0` for technical contracts.
+It has no recording authority.
 
 ## Runtime and authority
 
-The loopback Bandit listener, exact source-indexed Feed, Registry and temporary
-peer supervisor have finite admission limits. Defaults are 32 total peers and
+The loopback Bandit listener, source-indexed `Feed`, `Registry` and temporary
+peer supervisor enforce finite admission limits. Defaults are 32 total peers and
 four per exact source. Each viewer has its own latest frame slot, coalesced wake,
 encoder and opaque RTC handle. A frame feed never creates a peer. Only mono
 48 kHz s16le, 960-sample, 1,968-byte MEX1 monitor frames are eligible.
@@ -29,10 +30,10 @@ two seconds and subtracts it from the monotonic deadline. Feed, status, replayed
 tokens and media activity never extend authority. Renewal requires a newer
 Exam check for the exact same scope and a new nonce.
 
-Authority and local 200 ms freshness are checked before encoding and again
-before the existing RTC submission barrier. Grant replacement cannot reuse a
-pending encoded packet. Silence still expires through a tokenized deadline
-and 65-second idle bound. Previously admitted work may settle or emit after
+Preview checks authority and the local 200 ms freshness limit before encoding
+and again before RTC submission. Replacing a grant invalidates pending encoded
+packets. A tokenized authority deadline and a 65-second idle bound close silent
+peers. RTC independently enforces the lease even before the first packet. Previously admitted work may settle or emit after
 expiry; this is no remote-packet recall guarantee.
 
 ## Bounded lifecycle

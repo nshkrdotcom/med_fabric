@@ -1,6 +1,7 @@
 # Six-package installed smoke
 
-This private Mix consumer installs exact coordinated candidates:
+This private Mix consumer checks dependency resolution, installed package
+contents and API integration for the six coordinated release candidates:
 
 | Package | Version | Artifact owner |
 |---|---|---|
@@ -13,7 +14,7 @@ This private Mix consumer installs exact coordinated candidates:
 
 Copy this directory to a directory outside both repositories. Resolve it against
 the authenticated signed candidate registry during qualification, then against
-the official registry after the separately authorised release. Keep exact locks
+the official registry after the separately authorized release. Keep exact locks
 and archive/checksum identities. Candidate checksums are generated from actual
 archives; no checksum is guessed or copied from an earlier release.
 
@@ -30,7 +31,7 @@ before every cache use. An explicitly selected offline source must be absolute,
 readable and match the pin.
 
 Tests check API revision 3, Exam-owned browser assets, absence of SDK browser
-assets, a synthetic PLX reading through the SDK codec, and actual PCM encoding
+assets, a synthetic PLX reading through the SDK typed-value codec, and actual PCM encoding
 and RTP delivery through isolated Preview ownership and the concrete Opus/RTC
 capabilities. Preview uses a bounded purpose/source/generation/viewer capability;
 no application-global provider selection exists. The local test listener uses an
@@ -44,8 +45,8 @@ MedEx, Exam and Handheld closures add no application-owned or third-party NIF
 dependencies; OTP itself can use native implementations. Opus uses an external
 C Port process. RTC's `ex_webrtc` closure includes native `ex_dtls`, `ex_libsrtp`
 and `shmex` code, so production Preview must run in its own OS BEAM, with no
-clinical database or raw-evidence access. A separate supervisor in Exam's VM does
-not provide that boundary.
+clinical database or raw-evidence access. A separate supervisor within Exam's VM does
+not provide OS process isolation.
 
 The executable consumer must load safe Logger settings explicitly: dependency
 project configuration is not automatically imported. Use `config :logger,

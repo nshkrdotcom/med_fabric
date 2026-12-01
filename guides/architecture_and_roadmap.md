@@ -1,9 +1,10 @@
 # Architecture and ownership
 
-Exam owns authenticated clinical composition. Domain owns deterministic native
-validity/decision plans. Store owns SQL, transactions and durable identities with
-explicit db/tx arguments. Interop owns checked FHIR mapping and remote effects
-after clinical commit. None may silently take another owner's responsibility.
+Exam coordinates acquisition and clinical workflows under authenticated
+authority. Domain determines native validity and constructs decision plans;
+Store owns SQL transactions and durable identities with explicit database or
+transaction handles. Interop maps committed observations to FHIR and performs
+remote effects after native acceptance.
 
 Handheld owns source production and durable local spool. The browser owns bounded
 volatile source buffers in its current page. The SDK journal is authoritative for
@@ -34,17 +35,18 @@ persists across unknown outcomes until actual storage/OS quiescence.
 Native acceptance is independent of mapping/configuration/destination. Manual
 pulse has immutable manual evidence, not a dummy stream. Browser microphone,
 paired audio/ECG and PLX share source-neutral review; PLX has no waveform index.
-One active acquisition per encounter/profile permits distinct profiles together.
+Store enforces one active acquisition per encounter/profile. Separately, each
+artifact root admits one active source acquisition and at most two native writers
+for that acquisition; distinct profiles do not bypass root capacity.
 
-Build one mf_exam Weld monolith and two direct Mix apps. The optional sidecar is
-a separate BEAM with concrete providers. Keep no second recorder, provider facade,
-backend, generalized workflow engine or private-core publication.
+Weld composes `mf_exam`; Handheld and Preview are direct Mix packages. Preview
+runs in a separate OS BEAM with concrete media providers. Domain, Store and
+Interop remain private. The system has one waveform recording path and one
+supported storage backend.
 
-
-Finalization first closes admission in settlement_pending, then atomically
-freezes one bounded canonical input with finalizing. Verification installs exact
-content-addressed index/manifest files outside SQL locks; one short compare-and-
-promote enters sealed. Blocked states preserve the same evidence. There is no
+Finalization closes admission in `settlement_pending`, then atomically freezes
+one bounded canonical input in `finalizing`. Verification installs exact
+content-addressed index/manifest files outside SQL locks; one short compare-and-promote enters `sealed`. Blocked states preserve the same evidence. There is no
 persistent candidate table. Four control and eight effect connections plus
 root-owned try-only ordinary/urgent permits bound unrelated control progress.
 

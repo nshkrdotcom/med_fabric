@@ -1,10 +1,10 @@
 # Current acquisition contract — Med Fabric 0.4.0
 
-This contract covers SDK API 3 and `medfabric.acquisition.v3`.
-The implementation and this contract do not by themselves establish executed
-release qualification, physical durability, an OEM device claim or clinical
-readiness. Refer to the engineering handoff and actual qualification reports for
-what was run.
+This specification defines Fabric's acquisition, persistence and authorization
+contract for SDK API revision 3 and `medfabric.acquisition.v3`. It is intended
+for host and device implementers. Qualification claims require actual reports;
+this contract does not establish physical durability, OEM-device fidelity or
+clinical readiness.
 
 ## 1. Scope and composition
 
@@ -18,9 +18,9 @@ Fabric is a single writable POSIX reference host. Exam 0.4.0 composes private
 Domain, Store and Interop with Phoenix/LiveView. Handheld 0.4.0 is a direct Mix
 source application. Preview 0.4.0 is an optional separate BEAM using independent
 Opus 0.4.0 and RTC 0.3.1. Recording and review do not require Preview.
-The root remains a poncho coordinator; Blitz performs source project work and
-Weld constructs only MedEx and Exam. No seventh package, universal device
-framework, distributed storage service or migration exists.
+The Fabric root coordinates source projects through Blitz. Weld constructs only
+MedEx and Exam; the four other release packages use direct Mix builds. The
+supported deployment has no distributed storage service or migration layer.
 
 Supported compositions are standalone local SDK capture or event-only use;
 independent optional Opus/RTC; Exam with its browser; Exam with Handheld; and
@@ -129,7 +129,7 @@ copied into each role.
 |---|---|
 | Source batching | nominal 100 ms |
 | Oldest pending remote checkpoint | 250 ms, earlier on capacity |
-| Host operation credit | 32 operations and 262,144 native bytes |
+| Host operation credit | 32 operations and 262,144 encoded bytes |
 | Browser transfer pool / maximum credit | 30 buffers / 28 operations |
 | Reference SDK checkpoint group | 16 frames, 262,144 native bytes |
 | SDK maximum supported group | 64 frames |
@@ -139,7 +139,7 @@ copied into each role.
 | Source grant | renewable 30 s; stop at conservative local expiry |
 | Produced witness P | nominal 1 s |
 
-There are no accepted replies. A source retains exact operations until an
+The protocol has no accepted-progress reply. A source retains exact operations until an
 authenticated current-binding durable receipt covers their contiguous prefix.
 Timer ACKs and committed-duplicate ACKs can be unsolicited; correlated drains
 carry their exact operation identity. Terminal replies are `stream_closed`, with
@@ -233,14 +233,18 @@ Later events, probes, receipts, source attempts, descriptors, inventories and
 command mutations cannot alter frozen evidence. Authority/review/delivery state
 has its own explicitly checked operations.
 
-A bounded scanner reconstructs work from database phase and starts at most the
-configured verification workers (default two, maximum eight). Polling observes
-state and does not create a job. Verify each terminal stream once for finalization,
+A bounded scanner reconstructs work from the persisted phase and starts at most
+the configured verification workers (default two, maximum eight). Polling reads
+state without creating a job. Within a verification attempt, verify each
+terminal stream once,
 install its exact immutable index, build/install one content-addressed manifest,
 and use one short exact-snapshot compare-and-promote. There is no persistent
 candidate/staging table or repeated full verification inside the SQL transaction.
-One automatic transient retry is allowed; later retry is explicit and preserves
-the same snapshot. Unknown cleanup retains capacity and gates.
+Automatic verification and known resource refusals share a persisted
+two-attempt budget. Later retry is explicit and names the same frozen digest.
+Before freeze, exhaustion produces `integrity_blocked` with
+`settlement_resource_capacity`; after freeze it produces `verification_blocked`.
+Unknown cleanup retains capacity and gates.
 
 Recovery distinguishes terminal recorded/no index, unpromoted files bound to a
 known frozen input, promoted exact identity, prepared unpublished attempts and
@@ -269,10 +273,11 @@ subscribers. Offers and wakes are coalesced. Recording does not synchronously
 wait for optional Preview. Browser candidate offers cannot publish without a
 current source/grant check. ECG uses its own exact bounded latest slots.
 
-Opus owns one Port and one pending operation. IDs are consecutive uint64 integers
-starting at one; only the next counter is retained, with no ever-growing reuse
-set or production override. RTC 0.3.1 separates peer leases from packet freshness. Monitor/Preview derive
-logical packet sequence and 48 kHz time including dropped intervals.
+Opus owns one Port and one pending operation. Operation IDs are consecutive
+uint64 integers starting at one; the provider retains only the last admitted ID
+and pending operation. RTC 0.3.1 separates peer leases from packet freshness.
+Monitor and Preview derive logical packet sequence and 48 kHz media time,
+including dropped intervals.
 
 Explicit named Finch pools separate feed and signaling. Worker/connection/fanout
 caps and try-only authorization bound admission. An absolute monotonic deadline
@@ -302,9 +307,9 @@ is silently waived.
 ## 12. Product boundary
 
 The reference software keeps committed native evidence, exact known gaps and
-unknown tails distinct. It intentionally deletes first-admitted transport digest
-and SQL insertion-time history because reference review requires native source
-facts. It does not preserve equivalent network-forensics evidence. A deployment
+unknown tails distinct. Revision 3 retains native source facts rather than first-admitted transport
+digests and SQL insertion-time history. It does not preserve equivalent
+network-forensics evidence. A deployment
 that needs arrival audit must specify that distinct host requirement explicitly.
 
 A 250 ms checkpoint target and a 2 s soak lag threshold are engineering settings,

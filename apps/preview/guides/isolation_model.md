@@ -1,5 +1,8 @@
 # Isolation model
 
+This guide defines the data, authorization and resource boundaries that keep
+monitoring independent of authoritative recording.
+
 ## Authority and data
 
 Run Preview in a separate BEAM and service user with its installed code and
@@ -36,8 +39,8 @@ packets or RTP timestamps to establish evidence continuity or clinical clocks.
 
 The feed path looks up only the exact source index; it never scans every peer
 for each packet or creates a fanout task. Each latest slot and wake is keyed by
-viewer and unique registration ticket. Clear-before-take ensures a concurrent
-offer is either consumed or leaves another wake. Stale releases cannot remove a
+viewer and unique registration ticket. Clearing the wake before taking the slot ensures a concurrent offer is either
+consumed or leaves another wake. Stale releases cannot remove a
 replacement ticket. A one-second sweep handles bounded incomplete negotiations
 and dead request owners; it does not poll media.
 
@@ -55,8 +58,8 @@ or shortening the lease; an unknown submission or renewal retires the peer.
 Before allocating native resources, Feed marks the peer's reservation active.
 A caller timeout does not return that capacity or spawn a replacement. It marks
 the exact request retiring; the real owner remains responsible while its bounded
-call settles. Known cleanup releases the reservation. A native/RTC cleanup
-whose termination cannot be established leaves capacity unavailable. An owner
+call settles. Known cleanup releases the reservation. When native or RTC cleanup cannot be confirmed, its capacity remains
+unavailable. An owner
 exit alone is not substituted for proof that every native resource is quiescent.
 
 Replacement closes the opaque RTC handle and stops/monitors the Opus owner. Only
@@ -68,8 +71,7 @@ These bounds cover retained application payload and admitted work. They do not
 assert a fixed kernel/network/runtime overhead or instantaneous remote packet
 revocation. Qualification measures real sockets, Ports, processes, mailboxes
 and memory under never-reply intake, ICE churn, stopped workers and cleanup
-uncertainty. Persistent quarantine is visible unavailable capacity, not a license
-to allocate another native owner.
+uncertainty. Persistent quarantine is visible unavailable capacity, not permission to allocate another native owner.
 
 ## Time and grants
 

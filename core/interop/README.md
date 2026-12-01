@@ -8,17 +8,16 @@
 </p>
 
 `mf_interop` 0.4.0 is a private component composed into `mf_exam` 0.4.0. It maps
-already committed native observations to FHIR R4, performs bounded HTTP and
-returns typed remote outcomes. It neither accepts clinical evidence nor chooses
-a reusable global database.
+committed native observations to FHIR R4, performs bounded HTTP requests and
+returns typed remote outcomes. Clinical acceptance and database ownership
+remain outside Interop.
 
 ## Mapping after acceptance
 
 `FhirClient.resource_checked/3` receives the native observation, the pinned
 external identifier and explicit references. It returns a representation or an
-explicit mapping error. Store acceptance does not call it. Missing references,
-destination/configuration or unsupported representation leaves the valid native
-decision intact and its delivery blocked for deliberate remediation.
+explicit mapping error. Store acceptance does not call it. Missing references or destination configuration, or unsupported mapping, block
+delivery for explicit remediation without changing the native decision.
 
 Manual pulse and eligible PLX pulse/SpO₂ selections retain exact values, unit,
 method, source event, measured/available time, device provenance and simulation
@@ -41,7 +40,7 @@ Store alone decides whether an attempt result permits confirmed, retryable,
 blocked, conflict or unresolved state. A matching record is insufficient if an
 unsafe stale request could still create another resource. Conditional-create
 safety requires retained qualification for the destination and every possibly
-outstanding request, not an optimistic flag.
+outstanding request, not merely a configuration flag.
 
 HTTP has bounded request/response/time limits. Automatic transport retries must
 not turn unknown submission into duplicate clinical writes. Diagnostics omit

@@ -5,20 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2026-11-28
+## [0.4.0] - 2026-11-30
 
-- Select MedEx 0.5.0, Opus 0.4.0 and RTC 0.3.1, including independently
-  renewable RTC leases that do not expire on a disposable media gap.
-- Replace media polling/full subscriber scans with exact source-indexed latest
-  slots and bounded coalesced wakes/fanout.
-- Bind capabilities to current source kind/profile, generation, descriptor,
-  purpose and expiry; keep media distinct from authoritative evidence.
-- Bound request workers and preserve uncertain HTTP/peer/native cleanup capacity
-  until actual quiescence; remove timeout-based slot recycling.
-- Update generic frame/uint64 parsing, consecutive Opus operations, runtime
-  composition, isolation tests and current deployment documentation.
+### Authority and lifecycle
 
-All mandatory runtime/installed/native/soak gates must pass before publication.
+- Select MedEx 0.5.0, Opus 0.4.0 and RTC 0.3.1. Renew RTC authority separately
+  from per-packet freshness so a disposable media gap does not retire a valid
+  leased peer. Silent peers still expire at their authority deadline.
+- Bind capabilities to exact source kind/profile, generation, descriptor,
+  purpose and expiry. Media remains separate from authoritative evidence.
+- Replace media polling and full subscriber scans with exact source-indexed
+  latest slots, bounded fanout and coalesced wakes.
+- Bound request workers and retain uncertain HTTP, peer and native reservations
+  until actual cleanup instead of recycling slots on timeout.
+- Use current typed frame/uint64 parsing and consecutive Opus operation IDs.
+  Refresh runtime composition, isolation tests and deployment documentation.
+
+All mandatory runtime, installed-artifact, native and soak gates must pass
+before publication.
 
 ## [0.3.0] - 2026-11-26
 

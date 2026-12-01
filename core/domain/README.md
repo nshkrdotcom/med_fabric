@@ -8,8 +8,9 @@
 </p>
 
 `mf_domain` 0.4.0 is a private source component composed into public `mf_exam`
-0.4.0. It is not a seventh package. Its pure functions own native clinical
-eligibility and review plans, without PostgreSQL, Phoenix or HTTP effects.
+0.4.0, not a separately published package. Its pure functions determine native
+clinical eligibility and construct review plans without PostgreSQL, Phoenix or
+HTTP effects.
 
 - `Evidence` constructs and validates immutable manual pulse evidence with
   explicit actor, exact decimal value, unit, effective time and recorded time.
@@ -22,11 +23,11 @@ eligibility and review plans, without PostgreSQL, Phoenix or HTTP effects.
   decision content and explicit time. It returns stable native decision and
   observation identities, or a native validation error.
 
-Waveform ranges must be covered by real segments within the appropriate
-configuration epoch. Complete review requires no defects; partial review must
+Selected waveform ranges must be covered by actual segments within the
+appropriate configuration epoch. Complete review requires no defects; partial review must
 acknowledge the exact defects and include a reason. Native manual evidence and
-measurement-event selections produce observations; waveform review, reject and
-repeat do not create fake clinical measurements.
+measurement-event selections produce observations; waveform review, rejection and
+repeat decisions do not create clinical measurements.
 
 Domain never selects a destination or calls FHIR. Store atomically commits a
 valid plan and any resulting delivery intents. If a multi-metric native choice

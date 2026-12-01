@@ -1,21 +1,21 @@
 # Operations, restoration and telemetry
 
-Use one authoritative Exam capture service per database/evidence namespace and
-one exclusive trusted local root. Bind an immutable deployment UUID to both DB
+Operate one authoritative Exam capture service per database/evidence namespace,
+with exclusive ownership of a trusted local root. Bind an immutable deployment UUID to both DB
 identity and root marker. Root-lock loss stops writable service activity; restart
 requires confirmed old-service/storage-worker/OS quiescence. No simultaneous
 writable clones, shared-filesystem failover or automatic root reacquisition.
 
 The schema bootstraps only empty or exactly current revision-3 state under an
-advisory lock. Partial/unsupported schema refuses without reset. SQL and browser
+advisory lock. Startup refuses partial or unsupported schemas without resetting them. SQL and browser
 assets resolve from the installed mf_exam application, not checkout paths.
 Validate required production runtime settings, TLS/CA, pool bounds, secrets and
 filesystem ownership before listener activation. Optional Preview may be absent;
 an explicitly invalid configuration is an error, never insecure fallback.
 
-Backup requires coordinated quiescence/inventory of DB cut point, deployment
-UUID, journal/index/manifest hashes, device spool/ACK coverage and unresolved
-pinned delivery attempts. An older internally consistent snapshot can omit later
+Before taking a backup, establish coordinated quiescence and inventory the
+database cut point, deployment UUID, journal/index/manifest hashes, device
+spool and ACK coverage, and unresolved pinned delivery attempts. An older internally consistent snapshot can omit later
 irreversible actions. Use trusted later evidence/WAL/attempt records and remote
 identity reconciliation to account for them. Never invent a missing decision or
 new external ID. Quarantine affected scope and block writes/dispatch if accounting
@@ -36,11 +36,13 @@ and spool inventory. `AcquisitionRecovery.reconcile(context, bytes, digest)`
 re-reads actual SDK recovery proofs under those gates and permits continuation
 only when deployment identity, schema, cut point, native catalog, attempt
 history, journals and manifests agree. Unknown artifact directories, missing
-later facts or conflicting prefixes refuse recovery. The inventory is not an
-operator assertion that no later effects exist, and this operation does not
-invent absent decisions or reconstruct them from remote FHIR resources.
+later facts or conflicting prefixes refuse recovery. An operator assertion that no later effects exist cannot replace this
+inventory. Reconciliation cannot reconstruct missing decisions from remote
+FHIR resources.
 
-Record low-cardinality state codes, counts and latency/lag/drop/recovery metrics.
+## Telemetry and privacy
+
+Record low-cardinality state codes, counts, latency, lag, drops and recovery metrics.
 Keep logs private and bounded; no clinical payload, raw audio, SDP, token or
 remote body. Observe pending frames/bytes, spool peak, mailbox/queue peaks,
 checkpoint/ACK latency, recovery time, native process cleanup and actual reclaim
@@ -72,6 +74,8 @@ third-party direct stdout/stderr writes or newly introduced namespaces. Run the
 secret-sentinel startup, SQL-fault and native failed-negotiation regressions in
 the actual source and installed executable hosts before qualification.
 
+## Worker failure and delivery recovery
+
 Expiry and delivery workers, plus the optional Preview gateway, are siblings in
 a one-for-one background supervisor after Endpoint. A child fault leaves the
 other workers and admitted capture intact. Repeated fatal failures can still
@@ -90,6 +94,8 @@ confirmation. Missing, mismatched or terminal current-claim history returns
 repair is made. This is a release-blocking corruption condition requiring a
 separately authorized reconciliation plan, not permission to backfill old data.
 
+## Filesystem ownership
+
 Effective UID checks read the effective field of Linux `/proc/self/status` or use
 a bounded, trusted absolute POSIX `id -u` executable when procfs is unavailable.
 Identity resolution uses no VM-global cache. Every existing ownership boundary
@@ -99,11 +105,10 @@ held lock. Handheld rechecks its owned root before spool operations. Root lock
 and flock requirements, unsupported platforms, and the ext4 qualification target
 remain explicit; this UID fallback alone does not make those facilities portable.
 Measure commit/recovery and full clean-soak performance on the final closure;
-these changes do not establish a performance improvement.
+source changes alone do not establish performance improvements.
 
 See the release guide for approval and preservation prerequisites. No automatic
 evidence deletion or destructive downgrade is permitted.
-
 
 ## Watching a candidate soak
 

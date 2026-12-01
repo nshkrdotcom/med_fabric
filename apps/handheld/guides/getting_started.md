@@ -1,11 +1,11 @@
 # Getting started
 
-Use an installed `mf_handheld ~> 0.4.0` consumer and the matching revision-3 Exam
-release. A development checkout selects MedEx through the repository's single
+Configure an installed `mf_handheld ~> 0.4.0` application against the matching
+revision-3 Exam host. A development checkout selects MedEx through the repository's single
 `.mix_sources.json` mechanism. Published package dependencies remain normal,
 bounded Hex requirements.
 
-An example configuration, with operator-provisioned paths and enrolled identity:
+Create a configuration file with provisioned paths and an enrolled identity:
 
 ```json
 {
@@ -42,16 +42,16 @@ opens its own stream binding and receives a fully durable verified prefix.
 Lease validity is measured from the start of the admission/heartbeat request;
 delayed replies do not start a fresh local timer.
 
-The reference oscillator uses actual observed synthetic packet coordinates,
-source boot identity and declared timing uncertainty. Its declared fixture
-calibration applies only to the simulator. Keep source files and reports for the
+The reference oscillator reports observed synthetic packet coordinates, source
+boot identity and declared timing uncertainty. Its calibration applies only to
+the simulator. Keep source files and reports for the
 exact native test run; `status: complete` in `result.json` requires a verified
 sealed host manifest, whereas `interrupted` preserves retained local evidence.
 
 Audio and ECG quotas are independent: 60 MiB / 90,000 retained records and
 4 MiB / 10,000 respectively. The event-only queue has a 64 MiB / 100,000-record
 bound. The source validates full maximum encoded records and batch headroom
-before starting. Lower advertised credits must still fit a legal frame and gap.
+before starting. Lower advertised byte credit must still fit a complete encoded frame and gap.
 Preview off still runs mandatory device command persistence; it creates no
 optional Monitor worker. Do not reuse a revision-2 spool root.
 

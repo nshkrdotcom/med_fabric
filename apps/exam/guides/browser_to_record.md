@@ -1,8 +1,9 @@
 # Browser microphone, native evidence and review
 
-Browser microphone is the `browser_microphone` acquisition profile. An
-authenticated patient creates a server-owned acquisition bound to the current
-encounter, actor, session and page incarnation. A clinician can review evidence
+The `browser_microphone` profile records patient-authorized microphone input
+and exposes verified evidence for clinician review. The authenticated patient
+creates a server-owned acquisition bound to the encounter, actor, session and
+page incarnation. A clinician can review evidence
 but cannot use that role to impersonate the patient's producer.
 
 ## Source and transport
@@ -13,12 +14,12 @@ MEX1 frames. Sequence/sample coordinates use `BigInt`; conversion through
 JavaScript `Number` is not permitted for protocol counters. Source settings and
 provenance remain explicit; resampling is not a calibration claim.
 
-The producer has bounded transferable buffer ownership across the worklet and
-main thread, a bounded WebSocket send budget and negotiated frame/byte credit.
-Frames remain locally retained until an authenticated, identity-matching durable
-receipt proves the exact covered prefix. Staging returns an internal `Staged` value; it is not a receipt and is never
-reported as a durable acknowledgment. Repeated acknowledgments release no additional credit;
-a replaced connection's reply releases none. JSON control messages use strict
+A 30-buffer transfer pool spans the worklet and main thread; the browser
+negotiates at most 28 operations and 262,144 encoded bytes, with an independent
+WebSocket send budget. Retain frames until an authenticated, identity-matching
+durable receipt establishes the exact covered prefix. Internal `Staged` results
+are never durable acknowledgments. Duplicate acknowledgments release no extra
+credit; replies from a replaced connection release none. JSON control messages use strict
 bounded decoding, including duplicate-field rejection.
 
 A short final worklet batch is sent, explicitly checkpointed and durably drained
@@ -60,7 +61,7 @@ A waveform decision records explicit stream/sample ranges. `complete` requires
 no manifest defects. `partial` requires the exact defect acknowledgment and a
 reason. Range validation checks actual segment coverage and configuration epochs.
 Reject/repeat are native decisions and do not require a FHIR destination. A
-waveform review is not a fabricated pulse observation.
+waveform review does not itself create a pulse observation.
 
 Manual pulse is a separate immutable native evidence row with actor, unit,
 effective time and recorded time. A clinician can accept that exact evidence;
@@ -77,8 +78,8 @@ clients stop and close tracks/peers when renewal fails, signaling disappears,
 the encounter closes or authority expires. Poll-start monotonic time prevents a
 delayed renewal response from extending the grant.
 
-The server controls signaling and grants. It cannot forcibly terminate an
-already established peer-to-peer media path in a noncooperating client. This
+The server controls signaling and grants, but cannot forcibly terminate an
+established peer-to-peer media path in a noncooperating client. This
 limit is separate from Preview's server-owned RTC submission deadline.
 
 ## Verification

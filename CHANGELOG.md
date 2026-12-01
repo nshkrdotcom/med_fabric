@@ -1,45 +1,57 @@
 # Changelog
 
-## 0.4.0 - 2026-11-28
+## 0.4.0 - 2026-11-30
 
-### Acquisition and storage
+### Breaking changes
 
-- Implement the sole current Fabric acquisition wire, SQL/root/manifest and
-  immutable batch spool contracts at revision 3, consuming MedEx 0.5.0.
-- Stage waveform groups without SQL or accepted replies; use explicit owner
-  schedules, conservative pressure, original admission cutoffs and exact durable
-  projections. Retain gates and permits through actual effect quiescence.
-- Separate four control and eight effect connections; bound root ordinary/urgent
-  try permits before checkout and reserve aggregate source/closure resources.
-- Freeze one bounded immutable input atomically with finalizing, independently
-  verify outside SQL locks and promote one content-addressed manifest in sealed.
-  Remove persistent manifest staging and first-admitted transport observations.
-- Use independent per-stream Handheld immutable batches, ACK-before-delete
-  witnesses, bounded upload wakes and independent control ownership.
-- Use 28 browser credits from 30 buffers, independent control budget and zero-
-  credit drains; close and replay the binding on exceptional fresh refusal.
-- Index optional latest media slots by exact source; bound fanout, named HTTP
-  pools, absolute deadlines and cleanup occupancy. Keep Preview separate and RTC
-  0.3.0 unchanged while selecting Opus 0.4.0.
-- Preserve pure clinical Domain, explicit Store/Interop, atomic native review
-  and observations, and independently pinned outbox effects.
+- Adopt Fabric acquisition v3, MedEx 0.5.0, SQL/root/manifest revision 3 and the
+  current immutable batch spool. Earlier control, schema, artifact and spool
+  readers are removed. Preserve existing evidence and provision fresh namespaces.
+- Remove accepted-progress replies and obsolete SDK RPC callers. Only an exact
+  durable receipt projected under current authority acknowledges waveform data.
+- Remove persistent manifest staging and first-admitted transport observations.
+  The frozen acquisition input and promoted manifest retain native evidence,
+  not an equivalent network-arrival audit history.
 
-### Deletion, tooling and release preparation
+### Acquisition and recovery
 
-- Delete obsolete SDK RPC callers, production Barrier selectors, per-record
-  spool paths, speculative transport records and earlier schema/fixture support.
-- Adapt native fault and soak oracles to current batches/phases/content-addressed
-  manifests. Identify precise deterministic fault builds separately from
-  unchanged installed-candidate process/DB/network/native faults and clean soaks.
-- Recompute Exam 0.4.0 browser asset hashes and update package versions,
-  requirements, build composition, public guides, examples and release workflow.
-- Preserve existing poncho/Blitz/Weld and exact archive/registry qualification.
-  Require genuine Mix/Weld output and explicit review of candidate lock changes;
-  remove automatic source commits from the soak wrapper.
-- Consolidate the prior unreleased acquisition specification and coordinated
-  hardening under this release.
-- Complete source implementation does not claim unrun Elixir, native service,
-  installed artifact, physical or clinical gates. Publication remains separate.
+- Stage waveform groups without SQL, then authorize each immutable checkpoint
+  with its original admission cutoff and separate outcome wait. Retain effect
+  gates and permits until actual cleanup, including after uncertain outcomes.
+- Separate four control connections from eight effect connections. Acquire
+  bounded ordinary and urgent permits before checkout and reserve source and
+  closure resources before admission.
+- Close source admission, freeze one bounded immutable input, verify outside SQL
+  locks and promote one content-addressed manifest. Polling reads persisted
+  progress; it does not start a new verifier.
+- Use independent Handheld stream owners and immutable batches. Persist ACK
+  witnesses before reclaiming covered files, retain partially covered batches
+  and drive uploads through bounded, coalesced wakes.
+- Allocate browser credit from a 30-buffer pool (at most 28 operations), drain
+  at zero credit and retire a refused binding before replaying retained data.
+
+### Clinical review and optional media
+
+- Preserve atomic native decisions, observations and delivery intents. Pin
+  external effects independently so mapping or network failure cannot undo
+  valid native acceptance.
+- Index disposable monitoring by exact source identity, separate feed and
+  signaling pools, bound request deadlines and retain uncertain capacity until
+  cleanup. Preview uses Opus 0.4.0 and RTC 0.3.1, including independent RTC
+  authority leases and packet freshness.
+
+### Release verification
+
+- Update browser asset hashes, shared vectors, package composition, examples
+  and fault/soak oracles for the current contracts. Remove production fault
+  selectors; identify instrumented fault builds separately from unchanged
+  installed-candidate tests and clean soaks.
+- Require genuine Mix/Weld output, exact archive/registry proof and review of
+  candidate lock changes. The soak wrapper no longer commits source changes.
+
+Mandatory software, installed-artifact and native qualification remain required;
+physical durability and clinical readiness require separate evidence. Publication
+is a separate authorized step.
 
 ## 0.3.1 — 2026-11-26
 

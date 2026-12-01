@@ -5,21 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2026-11-28
+## [0.4.0] - 2026-11-30
 
-- Speak Fabric acquisition v3 with nine-field durable receipts, exact binding,
-  zero-credit drains, terminal-recorded replies and asynchronous finalization.
-- Replace per-record spool files with immutable current MBQ1 batches; verify
-  actual bytes before use, persist ACK witnesses before whole-batch reclaim,
-  preserve straddling suffixes and distinguish produced/local/remote progress.
-- Give each stream an independent owner and bounded wake-driven uploader; remove
+### Breaking changes
+
+- Require Fabric acquisition v3 and MedEx 0.5.0. Use exact connection bindings,
+  nine-field durable receipts, terminal-recorded replies and asynchronous
+  finalization. Provision a new revision-3 spool; earlier layouts are not read.
+- Replace per-record waveform files with immutable MBQ1 batches. Verify full
+  batch bytes, persist ACK witnesses before deleting covered files and keep
+  partially covered batches for suffix replay.
+
+### Source reliability
+
+- Distinguish produced, locally durable and remotely acknowledged positions.
+  Preserve retained evidence across loss of acknowledgments and uncertain
+  installations; explicitly drain at zero credit even without a next frame.
+- Give each stream its own owner and bounded wake-driven uploader, removing
   shared waveform serialization and retained payload history.
-- Separate DeviceControl from optional Monitor, use exact cached command lookup
-  with bounded capacity, and preserve uncertain outcomes at committed boundaries.
-- Update source quotas, replay/fault oracles, guides and tests; depend only on
-  MedEx ~> 0.5.0 and transport closure, with no native media dependency.
+- Keep mandatory `DeviceControl` independent of optional `Monitor`. Use bounded
+  exact cached-command lookup and preserve uncertain outcomes at committed
+  boundaries rather than infer results from current settings.
+- Update source quotas, replay/fault oracles and integration documentation.
+  The package continues to require only MedEx and its transport dependencies,
+  not native media providers.
 
-All mandatory runtime/installed/native/soak gates must pass before publication.
+All mandatory runtime, installed-artifact, native and soak gates must pass
+before publication.
 
 ## [0.3.0] - 2026-11-26
 

@@ -1,10 +1,10 @@
 # Independent clinical core host
 
-This is a private test consumer, not a seventh release package. It imports only
-Domain, Store and Interop, obtains two explicit database handles and executes
-manual evidence entry, native review, atomic observation and outbox acceptance,
-authorised replay after closure, independent FHIR mapping, pinned dispatch and
-exact remote reconciliation. No Exam application, routes, sockets, process names,
+This private test consumer exercises Domain, Store and Interop without the
+Exam application. With two explicit database handles, it records manual
+evidence, commits native review, observations and outbox intents atomically,
+checks authorized replay after closure, then maps and dispatches FHIR resources
+and reconciles exact remote outcomes. It is not a public release package. No Exam application, routes, sockets, process names,
 recording root or peripheral participates.
 
 Set `MF_CORE_DATABASE_URL_A`, `MF_CORE_DATABASE_URL_B`, two distinct stable
@@ -28,9 +28,9 @@ dependency tree, stdout, versions and registry/archive checksums as evidence.
 The copied consumer has no runtime checkout-relative access to Exam. The script
 retains its evidence directory and never publishes a package.
 
-Database B proves that an unavailable external reference representation blocks
-its export intent after native acceptance; a negative pulse is separately
-rejected as native invalidity. The broader integration suite additionally tests
+The Database B case checks that an unavailable external reference
+representation blocks export after native acceptance. A separate case rejects
+a negative pulse as invalid native evidence. The broader integration suite additionally tests
 multi-metric atomicity, unsupported mapping, concurrency, lost responses and
 both safe retry/confirmation predicates. This fixture makes one first dispatch;
 it does not assert conditional-create qualification for an arbitrary server.

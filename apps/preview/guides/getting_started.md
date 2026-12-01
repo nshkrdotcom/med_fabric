@@ -1,8 +1,9 @@
 # Getting started
 
-Install `{:mf_preview, "~> 0.4.0"}` into a separate release. Use the pinned
-revision-3 package family (MedEx 0.5.0; Opus/Exam/Handheld/Preview 0.4.0; RTC 0.3.1) as Exam and Handheld, with exact locks and
-archive checksums recorded for qualification. Preview is built directly from
+Install `{:mf_preview, "~> 0.4.0"}` into a separate OS BEAM release. Use the
+coordinated revision-3 versions: MedEx 0.5.0, Opus 0.4.0, RTC 0.3.1, and
+Exam/Handheld/Preview 0.4.0. Record exact locks and archive checksums for
+qualification. Preview is built directly from
 `apps/preview` using Mix and compiles the pinned native codec through its direct
 provider dependency.
 
@@ -26,13 +27,11 @@ The credential is a protected absolute file with a 32–4,096-byte secret, also
 configured on Exam's private relay. `trusted_clock: true` is an operator
 assertion backed by verified same-host time or an established bounded relative
 clock error. Without it the service refuses to boot. Configure the listener
-port and credential path in the JSON file. The listener is loopback only. A remote sidecar
-requires an explicitly secured private transport deployment, not an open
-listener configuration.
+port and credential path in the JSON file. The listener is loopback only. A remote sidecar requires an explicitly secured
+private transport; opening the listener is not a supported configuration.
 
 ICE servers/policy come from trusted service configuration and are validated by
-the concrete RTC provider before allocation. An untrusted offer never supplies a
-remote feed endpoint or ICE configuration. `relay` requires qualified TURN
+the concrete RTC provider before allocation. Offers cannot supply a remote feed endpoint or ICE configuration. `relay` requires qualified TURN
 configuration. Record platform, browser, TURN and pinned libopus identities in
 native qualification evidence.
 

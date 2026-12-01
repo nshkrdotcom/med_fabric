@@ -1,6 +1,8 @@
 # Browser microphone to native review
 
-An authenticated patient first creates a page-bound acquisition through
+This guide follows browser microphone capture from patient authorization to
+clinician review. An authenticated patient first creates a page-bound acquisition
+through
 `POST /encounters/:encounter_id/acquisitions/browser` with a bounded page instance
 and stable creation request ID. The server allocates authority identity. The page
 then connects to the authenticated browser stream endpoint, supplies actual
@@ -9,24 +11,25 @@ credit and verified starting receipt before sending MEX1 frames.
 
 Exam owns the microphone/worklet assets. At most 30 frame buffers cover assembly,
 transferred messages, retained pending and in-flight data; at most 28 source
-record operations and 262144 native payload bytes may be outstanding. Credit is separate
-from durability. Backpressure cannot pretend the microphone paused without loss.
+record operations and 262,144 encoded bytes may be outstanding. Credit accounts
+for full encoded records, not only native PCM, and does not prove durability.
+Backpressure must account for source loss rather than assume the microphone
+paused.
 Actual rate/resampling and timing uncertainty are recorded without calibration
 claims. Exact BigInt counters use canonical decimal strings.
 
 Stop production, account for actual partial tail, send the short final batch,
 checkpoint and await durable coverage, then record the stream terminal and request finalization.
 `settlement_pending` and `finalizing` report asynchronous progress; the exact
-promoted digest arrives only in `sealed`. A poll never creates another job. No padding or
-silent discard. Same-page exact replay is allowed only with retained continuity
+promoted digest arrives only in `sealed`. Polling does not create another job.
+The final source tail is neither padded nor silently discarded. Same-page exact replay is allowed only with retained continuity
 and fresh authorized binding. Page death/reload preserves the verified prefix as
 interrupted; a new page normally creates a new acquisition/epoch.
 
 Clinicians review the common immutable manifest and verified bounded segment
 route. WAV is a descriptor-derived playback projection. Gaps remain explicit.
-Browser review does not fabricate a clinical metric from a technically sealed
-waveform. Manual pulse entry and clinician acceptance use native evidence and the
-same decision transaction. Optional monitoring and talkback do not record evidence.
+Review of a sealed waveform does not by itself produce a clinical measurement. Manual pulse entry creates separate native evidence for the clinical decision
+transaction. Optional monitoring and talkback do not record evidence.
 
 Direct talkback requires both cooperating clients to maintain a nonce/call-bound
 authority interval of at most 30 seconds from monotonic request start, renewed by

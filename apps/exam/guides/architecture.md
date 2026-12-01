@@ -1,9 +1,9 @@
 # Exam architecture
 
-Exam 0.4.0 composes private Domain, Store and Interop through Weld. MedEx 0.5.0
-owns the generic stream, receipt, writer, storage, clock and verified-read
-contracts. Fabric owns acquisition v3, clinical authority, SQL and application
-phases. Handheld and Preview remain independent packages.
+Exam 0.4.0 coordinates acquisition v3, clinical authority, SQL and application
+phases. Its Weld package combines private Domain, Store and Interop. MedEx
+0.5.0 supplies the technical stream, receipt, writer, storage, clock and
+verified-read contracts; Handheld and Preview are independent packages.
 
 ## Effect admission
 
@@ -18,19 +18,20 @@ actual proof callers and manifest installers to complete normally, then waits
 for the lock helper's successful exit. Abnormal physical-owner death remains
 fail-stop. A fresh startup must reacquire and reconcile the root.
 
-A stream owner takes its root gate before any acquisition scope. `push/3` and
-`record_gap/3` validate and stage in memory and return `Staged`; they do not
-checkout SQL or publish a receipt. `CheckpointSchedule` flushes the oldest
-pending group within 250 ms and drains immediately when pressure would make
-the next dequeue unsafe. Empty checkpoints return the existing durable receipt.
+A stream owner takes its root gate before any acquisition scope. MedEx `StreamWriter.push/4` and
+`record_gap/4` validate and stage in memory, returning `Staged` without SQL
+checkout or receipt publication. Exam's owner uses `CheckpointSchedule` to
+target the oldest pending group's 250 ms deadline, checkpointing immediately
+when pressure would make the next dequeue unsafe. The schedule itself performs
+no I/O. Empty checkpoints return the existing durable receipt.
 
 Each nonempty group enters the eight-connection effect pool. Its monotonic
 admission start is captured before checkout and lock acquisition. Under the
 locked current principal, encounter, grant/session, generation and lease, Exam
 computes the one cutoff from the earliest remaining database authority and the
 short admission budget. It passes that original `admit_by`, plus a separate
-bounded `wait_until`, to the SDK. The transaction remains open while the admitted
-exact group finishes and its receipt is projected. Later groups require new
+bounded `wait_until`, to the SDK. The transaction remains open while the admitted group settles and its exact
+receipt is projected. Later groups require new
 authorization. A SQL rollback cannot undo physical journal progress.
 
 Recovery retires actual writer ownership and takes the SDK attempt lock before
@@ -75,8 +76,8 @@ phase. An expired reservation with no source evidence cannot invent a waveform.
 Source hello and terminal status may rebind to a current authorized disclosure
 session after capture has frozen; they do not renew the expired capture lease.
 
-Final acceptance checks the exact waveform terminals or PLX inventory before
-closing new source admission. Requested commands close as rejected; dispatched
+Finalization admission checks the exact waveform terminals or PLX inventory
+before closing new source admission. Requested commands close as rejected; dispatched
 commands without a proven outcome close as unknown. The finalizer settles old
 effects, then stores exactly one canonical input of at most 16 MiB containing
 frozen authority, source descriptors, attempt receipts, events, commands and
@@ -88,9 +89,8 @@ index. Exam builds and installs one canonical manifest of at most 64 MiB.
 A single SQL compare-and-set checks the root incarnation, freeze identity and
 digest, phase, exact terminal receipts and exact installed outputs, then writes
 the final manifest reference and `sealed` phase. There is no candidate/staging
-table and no durable transport observation table. Source polling never reruns
-verification. Automatic verification and known resource refusals share one persisted budget
-of two attempts. Exhaustion after freeze becomes `verification_blocked`, and an
+table and no durable transport observation table. Source polling never reruns verification. Automatic verification and known
+resource refusals share one persisted two-attempt budget. Exhaustion after freeze becomes `verification_blocked`, and an
 operator retry must name the same frozen digest. Exhaustion before freeze is
 unavailable settlement: `integrity_blocked` with `settlement_resource_capacity`.
 It cannot enter verification without a frozen input or use a nil-digest retry.

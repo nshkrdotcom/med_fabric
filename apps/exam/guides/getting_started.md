@@ -1,8 +1,8 @@
 # Getting Started
 
-Exam 0.4.0 uses Fabric acquisition v3, SQL/artifact revision 3 and base MedEx 0.5.0. Choose the
-qualified Elixir `~> 1.20`/OTP toolchain, PostgreSQL and a local filesystem with
-working exclusive OS locking and durable sync. Create a new dedicated database,
+Configure Exam 0.4.0 with Fabric acquisition v3, SQL/artifact revision 3 and
+MedEx 0.5.0. Use the qualified Elixir `~> 1.20`/OTP toolchain, PostgreSQL and
+a local filesystem with verified exclusive OS locking and durable sync. Create a new dedicated database,
 artifact directory and immutable deployment UUID. Preserve that UUID across
 restores of the same deployment; independent deployments need different UUIDs.
 
@@ -59,8 +59,8 @@ supporting a FHIR header is not proof of atomic safe repetition.
 | `preview_feed_workers` | Optional feed owners: default 4, allowed 1–8 |
 | `preview_signal_workers` | Independent optional signaling owners: default 2, allowed 1–4 |
 
-The ordinary HTTP listener binds loopback. The exact encounter URL includes
-`/encounters/<id>`; `/` is not a landing route. Local keys establish a signed
+The ordinary HTTP listener binds to loopback. Open `/encounters/<id>`; `/` is
+not a landing route. Local keys establish a signed
 session, after which requests use the current encounter membership, role and
 session. The public proxy path also checks current identity; a retained cookie
 alone cannot authorize a replaced actor.
@@ -106,10 +106,11 @@ The direct source app has a single runtime configuration file; build it from
 exist there. An embedding application's dependency runtime file is not loaded
 automatically: the host must install and exercise the equivalent configuration.
 
-Startup acquires the actual root lock, validates package-relative SQL and all
-three browser assets, applies the single fresh SQL baseline transactionally,
-checks its checksum/schema fingerprint and deployment identity, reconciles
-actual journal prefixes, unpublished reservations and persisted finalization state, then starts the listener. A locked, incompatible,
+Before starting the listener, Exam acquires the root lock, validates
+package-relative SQL and all three browser assets, applies the fresh SQL
+baseline transactionally, checks its checksum, schema fingerprint and deployment
+identity, and reconciles journal prefixes, unpublished reservations and
+persisted finalization state. A locked, incompatible,
 incomplete or restore-blocked deployment must remain unavailable. Never fix a
 startup refusal by deleting evidence or silently resetting the database.
 
@@ -121,7 +122,6 @@ unit tests, `credo --strict`, Dialyzer and `docs --warnings-as-errors`. Also run
 HAPI suites, `ops/verify_browser.sh` and the native acceptance driver. The release
 guide describes detached package testing and the independent clinical-core
 consumer. Source startup alone is not installed-resource qualification.
-
 
 Resource admission is fail-closed. Unknown filesystem or SQL cleanup retains
 its reservation; a later source request cannot reclaim it merely because a

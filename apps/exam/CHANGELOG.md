@@ -5,26 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2026-11-28
+## [0.4.0] - 2026-11-30
 
-- Implement Fabric acquisition v3 and MedEx 0.5.0 integration with pure stage,
-  one protected group, absolute admission/wait deadlines and durable-only ACKs.
-- Reserve independent control/effect pools and root try permits, retain unknown
-  cleanup occupancy, and enforce source/history/metadata/closure budgets.
-- Replace staged-manifest finalization with one immutable frozen input, bounded
-  verification workers, exact content-addressed install and single promotion.
-- Replace current schema/root identity and recovery catalog with v3; delete
-  transport observations, production Barrier selectors and obsolete recorder.
-- Enforce 28-credit browser capture and zero-credit drains, finalization phases,
-  truthful visibility/context stop, exact media slots and named bounded HTTP.
-- Preserve native review/outbox semantics; update current tests/docs/assets and
-  select release revision 0.4.0 with recomputed browser SHA-256 pins.
+### Breaking changes
 
-- Isolate each Preview signaling operation on a fresh bounded HTTP/1 connection
-  rather than reuse a socket approaching the sidecar's idle timeout. Preserve
-  no-retry semantics and the independent lossy feed pool.
+- Require Fabric acquisition v3 and MedEx 0.5.0, with fresh SQL, root and
+  manifest namespaces. Remove the obsolete recorder and accepted-progress
+  replies; earlier data layouts are not supported.
+- Remove transport observation history, persistent manifest staging and
+  production fault-barrier selectors.
 
-All mandatory runtime/installed/native/soak gates must pass before publication.
+### Acquisition and finalization
+
+- Stage waveform groups without SQL. Authorize each immutable checkpoint with
+  separate absolute admission and outcome-wait deadlines, then acknowledge
+  only the exact durable receipt. Retain gates through uncertain cleanup.
+- Separate control and effect pools, reserve root permits before checkout and
+  enforce cumulative source, metadata and closure budgets.
+- Freeze one bounded immutable input at finalization, verify terminal artifacts
+  outside SQL and promote one content-addressed manifest. Source polls read
+  persisted phases rather than create new verification work.
+- Bound browser capture to 28 credits, explicitly drain at zero credit and
+  report visibility/context loss without claiming offline continuity.
+
+### Clinical review and media
+
+- Preserve atomic native review and outbox acceptance independently of export.
+- Bound optional media by exact source and use a fresh bounded HTTP/1 connection
+  for each Preview signaling operation to avoid idle-socket retirement races.
+  Preserve no-retry semantics and the independent lossy feed pool.
+- Refresh browser asset checksums, tests and integration documentation.
+
+All mandatory runtime, installed-artifact, native and soak gates must pass
+before publication.
 
 ## [0.3.0] - 2026-11-26
 

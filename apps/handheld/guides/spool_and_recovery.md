@@ -1,5 +1,8 @@
 # Spool and recovery
 
+This guide specifies Handheld's local persistence format, remote acknowledgment
+accounting and recovery boundaries. It applies to revision-3 namespaces only.
+
 ## One root lock, independent queue owners
 
 A session owns one exclusive OS `flock` and an exact persisted acquisition,
@@ -45,8 +48,7 @@ per batch (100 ms), and a separate batch at a known gap or final short tail.
 Audio has 60 MiB / 90,000 retained-record maximums; ECG has 4 MiB / 10,000. An
 explicit `spool_limits` map may select a smaller real byte quota that still fits
 a legal batch plus the witness reserve; profile keys and maximums are validated.
-Capacity
-includes framing and checksum bytes. The physical check reserves at least
+Capacity includes framing and checksum bytes. The physical check reserves at least
 1 MiB plus twice the next installation size and 16 free inodes for witness and
 cleanup operations. Unknown storage headroom fails closed. Owner state retains
 metadata and fingerprints, not duplicated raw payloads; an uploader reads and
@@ -87,16 +89,16 @@ Activation parses before field access, checks exact identity and monotonic
 progression, then independently proves local coverage. A changed fence requires
 an authenticated host handoff of the actual previous receipt, successor and
 imported prefix. When earlier open replies were lost, the host also supplies
-verified ancestor receipts, newest first. The device checks each intervening
-identity-only journal back to its stored ACK. The device verifies the assertion and its retained coverage;
-it does not claim to have read the host's filesystem.
+verified ancestor receipts, newest first. The device checks each intervening identity-only journal back to its stored
+ACK. It verifies the authenticated handoff assertion and retained local
+coverage, not the host's filesystem.
 
 Before reclaiming, reverify each complete relevant batch and synchronize the
 canonical binding/receipt witness. Reclaim only whole batches ending at or
 before D, then synchronize the directory. A partly covered file remains
 immutable and fully charged against the quota. Startup permits one bounded
-sweep for an already persisted ACK. Normal ACKs visit newly covered batches;
-an identical witness causes no redundant durable write. Stale or invalidated
+sweep for an already persisted ACK. Normal ACKs visit only newly covered batches; an identical witness requires
+no new durable write. Stale or invalidated
 bindings cannot replace the witness or release credit.
 
 ## Wake-driven upload and bounded authority
