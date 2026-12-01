@@ -179,7 +179,14 @@ if [[ "$suite" != all ]]; then
         mix deps.get --check-locked
       fi
       mix compile --warnings-as-errors
-      mix run --no-start ../../ops/prove_fabric_sources.exs
+      # Source ownership proof is build-time only. Preview requires its real
+      # runtime configuration outside test; the private lab creates it later.
+      (
+        export MIX_ENV=test
+        mix deps.get --check-locked
+        mix compile --warnings-as-errors
+        mix run --no-start ../../ops/prove_fabric_sources.exs
+      )
     )
     done
   fi

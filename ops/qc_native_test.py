@@ -1,5 +1,6 @@
 """Test native-runner source selection without starting services or the BEAM."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -19,8 +20,16 @@ class NativeSourceSelectionTest(unittest.TestCase):
         self.root = Path(temporary.name)
         (self.root / "ops").mkdir()
         shutil.copy(SCRIPT, self.root / "ops/qc_native.sh")
-        for app in ("exam", "handheld"):
+        for app in ("exam", "handheld", "preview"):
             (self.root / "apps" / app).mkdir(parents=True)
+
+        # Browser dependencies are already prepared in this synthetic fixture.
+        ops = self.root / "ops"
+        lock = ops / "package-lock.json"
+        lock.write_text("{}")
+        (ops / "node_modules").mkdir()
+        (ops / "node_modules/.fabric-lock-sha256").write_text(hashlib.sha256(lock.read_bytes()).hexdigest())
+        (ops / "qc_preflight.sh").write_text('#!/bin/sh\ntest "$1" = browser\n')
 
         state = self.root / "sdk/.weld/v2"
         identity = "a" * 64
@@ -50,9 +59,22 @@ else
   test -f ../../.mix_sources.json || exit 93
   python3 -c 'import json,os; assert json.load(open("../../.mix_sources.json"))["med_ex"]["path"] == os.environ["QC_TEST_PROJECT"]'
 fi
+# A no-start Mix run still evaluates runtime.exs. The ownership proof
+# must not read a Preview deployment config before the lab exists.
+case "$*" in
+  'run --no-start ../../ops/prove_fabric_sources.exs')
+    test "${MIX_ENV:-}" = test || exit 94
+    printf 'proof:%s\n' "$MF_SOURCE_QC_PROFILE" >> "$QC_TEST_LOG"
+    ;;
+  'compile --warnings-as-errors')
+    if [ -z "${MIX_ENV:-}" ]; then
+      printf 'runtime-build:%s\n' "$MF_SOURCE_QC_PROFILE" >> "$QC_TEST_LOG"
+    fi
+    ;;
+esac
 printf '%s\n' "$MF_SOURCE_QC_PROFILE" >> "$QC_TEST_LOG"
 """,
-            "elixir": "#!/bin/sh\nprintf 'acceptance\\n' >> \"$QC_TEST_LOG\"\n",
+            "elixir": "#!/bin/sh\ntest -z \"${MIX_ENV:-}\" || exit 95\nprintf 'acceptance\\n' >> \"$QC_TEST_LOG\"\n",
         }
         for name, content in scripts.items():
             executable = tools / name
@@ -85,9 +107,16 @@ printf '%s\n' "$MF_SOURCE_QC_PROFILE" >> "$QC_TEST_LOG"
         self.assertIn("exam", calls)
         self.assertIn("handheld", calls)
         self.assertEqual(calls[-1], "acceptance")
+        return calls
 
     def test_default_soak_does_not_select_a_stale_candidate_pointer(self):
         self.run_soak("default")
+
+    def test_isolated_source_soak_proves_ownership_without_runtime_config(self):
+        calls = self.run_soak("default", "--preview", "isolated")
+        for app in ("exam", "handheld", "preview"):
+            self.assertIn(f"runtime-build:{app}", calls)
+            self.assertIn(f"proof:{app}", calls)
 
     def test_explicit_candidate_is_still_selected(self):
         self.run_soak("candidate", "--med-ex-project", str(self.candidate))
