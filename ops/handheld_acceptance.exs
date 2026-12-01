@@ -64,6 +64,19 @@ defmodule MedFabric.HandheldAcceptance do
     preview = opts[:preview] || "off"
     seconds = opts[:seconds] || 1740
 
+    validate_suite!(suite, preview, rest, errors)
+    validate_duration!(suite, seconds, opts)
+    required = if suite == "all", do: @suites, else: [suite]
+
+    check!(
+      "spot-check" not in required or opts[:fhir] == "hapi",
+      "Spot-check requires --fhir hapi"
+    )
+
+    {opts, suite, preview, seconds, required}
+  end
+
+  defp validate_suite!(suite, preview, rest, errors) do
     check!(
       rest in [[], ["acceptance"]] and errors == [] and
         suite in (@suites ++
@@ -84,16 +97,6 @@ defmodule MedFabric.HandheldAcceptance do
       suite != "paired-baseline" or preview == "isolated",
       "Baseline diagnosis requires isolated Preview"
     )
-
-    validate_duration!(suite, seconds, opts)
-    required = if suite == "all", do: @suites, else: [suite]
-
-    check!(
-      "spot-check" not in required or opts[:fhir] == "hapi",
-      "Spot-check requires --fhir hapi"
-    )
-
-    {opts, suite, preview, seconds, required}
   end
 
   defp validate_duration!(suite, seconds, opts) do
@@ -1205,9 +1208,7 @@ defmodule MedFabric.HandheldAcceptance do
     if armed, do: arm!(armed)
     {cfg, child} = client!(lab, "paired_exam", name, settings)
 
-    if cfg["local_monitor_fault"] == "stop", do: stop_monitor_fault!(lab, cfg, child)
-    if name == "spool-capacity", do: exhaust_source_quota!(lab, cfg, child)
-    if name == @command_suite, do: lose_command_result!(lab, cfg, child)
+    paired_device_faults!(lab, name, cfg, child)
 
     lab = paired_baseline!(lab, name, cfg, child)
     {lab, staged} = apply_paired_fault!(lab, armed, fault, cfg, child)
@@ -1223,19 +1224,7 @@ defmodule MedFabric.HandheldAcceptance do
         manifest_path: Path.relative_to(Path.join(root, digest <> ".manifest.mej1"), lab.dir)
       })
 
-    result =
-      if staged do
-        frozen =
-          sql!(
-            lab,
-            "SELECT digest,encode(bytes,'hex') FROM acquisition_frozen_inputs WHERE acquisition_id='#{cfg["acquisition"]}'"
-          )
-
-        check!(staged == frozen, "Immutable frozen input changed across restart")
-        Map.put(result, :frozen_bytes_preserved, true)
-      else
-        result
-      end
+    result = verify_frozen_input!(lab, cfg, staged, result)
 
     result =
       Map.put(
@@ -1255,6 +1244,27 @@ defmodule MedFabric.HandheldAcceptance do
       end
 
     verify_review!(lab, cfg, name, digest, manifest, result)
+  end
+
+  defp paired_device_faults!(lab, name, cfg, child) do
+    if cfg["local_monitor_fault"] == "stop", do: stop_monitor_fault!(lab, cfg, child)
+    if name == "spool-capacity", do: exhaust_source_quota!(lab, cfg, child)
+    if name == @command_suite, do: lose_command_result!(lab, cfg, child)
+  end
+
+  defp verify_frozen_input!(lab, cfg, staged, result) do
+    if staged do
+      frozen =
+        sql!(
+          lab,
+          "SELECT digest,encode(bytes,'hex') FROM acquisition_frozen_inputs WHERE acquisition_id='#{cfg["acquisition"]}'"
+        )
+
+      check!(staged == frozen, "Immutable frozen input changed across restart")
+      Map.put(result, :frozen_bytes_preserved, true)
+    else
+      result
+    end
   end
 
   defp verify_review!(lab, cfg, name, digest, manifest, result) do
@@ -1602,31 +1612,7 @@ defmodule MedFabric.HandheldAcceptance do
     viewer_stop = at(lab, "soak-viewer.stop")
     viewer_metrics = Path.join(evidence, "soak-preview.json")
 
-    viewer =
-      if lab.preview? do
-        ready = at(lab, "soak-viewer.ready")
-
-        process =
-          launch!(lab, "soak-rtc-viewer", "node", [
-            Path.join(@root, "ops/handheld/monitor_viewer.mjs"),
-            at(lab, "server.json"),
-            id,
-            ready,
-            viewer_stop,
-            viewer_metrics,
-            to_string(seconds),
-            at(lab, "spool/" <> cfg["acquisition"])
-          ])
-
-        ProcessLab.wait!(
-          fn -> File.regular?(ready) end,
-          30_000,
-          process,
-          "soak actual RTP viewer"
-        )
-
-        process
-      end
+    viewer = start_soak_viewer!(lab, cfg, seconds, viewer_stop, viewer_metrics)
 
     IO.puts(
       "Soak started: #{seconds}s of capture. Rates and lag every #{div(Soak.interval_ms(), 1_000)}s."
@@ -1654,12 +1640,14 @@ defmodule MedFabric.HandheldAcceptance do
 
     result = report().scenarios["soak"]
     performance = Map.put(result.performance, :failures, failures)
+
     result =
       Map.merge(result, %{
         performance: performance,
         client_exit: exit_status,
         client_result: ProcessLab.result(child)
       })
+
     scenario("soak", result)
 
     preview =
@@ -1694,37 +1682,7 @@ defmodule MedFabric.HandheldAcceptance do
         progress: progress
       })
 
-    spool_root = at(lab, "spool/" <> cfg["acquisition"])
-    spool_result = read(Path.join(spool_root, "result.json"))
-
-    streams =
-      Map.new(~w(audio ecg), fn name ->
-        records = integer(read(Path.join([spool_root, name, "source.json"]))["sequence"])
-        queue = Map.fetch!(spool_result["spool"], name)
-        visits = queue["reclamation_visits"]
-        # The clean fixture writes audio in batches of at most five, ECG singly.
-        minimum = if name == "audio", do: div(records + 4, 5), else: records
-
-        check!(
-          records == seconds * if(name == "audio", do: 50, else: 10) and
-            is_integer(visits) and visits >= minimum and visits <= records * 2 and
-            queue["bytes"] == 0,
-          "Spool reclaim work or retained bytes differ for #{name}"
-        )
-
-        {name, %{source_records: records, visits: visits, remaining_bytes: queue["bytes"]}}
-      end)
-
-    source_records = Enum.sum(Enum.map(Map.values(streams), & &1.source_records))
-    visits = Enum.sum(Enum.map(Map.values(streams), & &1.visits))
-
-    result =
-      Map.put(result, :reclamation, %{
-        visits: visits,
-        source_records: source_records,
-        max_visits: source_records * 2,
-        streams: streams
-      })
+    result = verify_soak_reclamation!(lab, cfg, seconds, result)
 
     measured_bounds!(lab)
     scenario("soak", result)
@@ -1782,6 +1740,66 @@ defmodule MedFabric.HandheldAcceptance do
     )
 
     lab
+  end
+
+  defp start_soak_viewer!(lab, cfg, seconds, viewer_stop, viewer_metrics) do
+    if lab.preview? do
+      ready = at(lab, "soak-viewer.ready")
+
+      process =
+        launch!(lab, "soak-rtc-viewer", "node", [
+          Path.join(@root, "ops/handheld/monitor_viewer.mjs"),
+          at(lab, "server.json"),
+          cfg["acquisition"],
+          ready,
+          viewer_stop,
+          viewer_metrics,
+          to_string(seconds),
+          at(lab, "spool/" <> cfg["acquisition"])
+        ])
+
+      ProcessLab.wait!(
+        fn -> File.regular?(ready) end,
+        30_000,
+        process,
+        "soak actual RTP viewer"
+      )
+
+      process
+    end
+  end
+
+  defp verify_soak_reclamation!(lab, cfg, seconds, result) do
+    spool_root = at(lab, "spool/" <> cfg["acquisition"])
+    spool_result = read(Path.join(spool_root, "result.json"))
+
+    streams =
+      Map.new(~w(audio ecg), fn name ->
+        records = integer(read(Path.join([spool_root, name, "source.json"]))["sequence"])
+        queue = Map.fetch!(spool_result["spool"], name)
+        visits = queue["reclamation_visits"]
+        # The clean fixture writes audio in batches of at most five, ECG singly.
+        minimum = if name == "audio", do: div(records + 4, 5), else: records
+
+        check!(
+          records == seconds * if(name == "audio", do: 50, else: 10) and
+            is_integer(visits) and visits >= minimum and visits <= records * 2 and
+            queue["bytes"] == 0,
+          "Spool reclaim work or retained bytes differ for #{name}"
+        )
+
+        {name, %{source_records: records, visits: visits, remaining_bytes: queue["bytes"]}}
+      end)
+
+    source_records = Enum.sum(Enum.map(Map.values(streams), & &1.source_records))
+    visits = Enum.sum(Enum.map(Map.values(streams), & &1.visits))
+
+    Map.put(result, :reclamation, %{
+      visits: visits,
+      source_records: source_records,
+      max_visits: source_records * 2,
+      streams: streams
+    })
   end
 
   defp command_recovery!(lab) do

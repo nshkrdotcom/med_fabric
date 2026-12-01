@@ -52,6 +52,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
 
       job ->
         Process.cancel_timer(job.timer)
+
         if reason != :normal do
           LogPrivacy.failure("verification_worker_exit", reason)
           S.verification_uncertain(s.context.db, job.id, :worker_exit)

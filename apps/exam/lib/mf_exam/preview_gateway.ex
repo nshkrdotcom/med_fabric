@@ -492,19 +492,18 @@ defmodule MedFabric.Exam.PreviewGateway do
         if now() < deadline, do: {:ok, bytes}, else: {:error, :preview_deadline}
 
       failure ->
-        if path != "feed" do
-          case failure do
-            {:ok, %{status: status}} when status in 100..599 ->
-              LogPrivacy.failure("preview_signal_#{path}_#{status}", :http_response)
-
-            error ->
-              LogPrivacy.failure("preview_signal_#{path}", error)
-          end
-        end
-
+        report_http_failure(path, failure)
         {:error, :preview_unavailable}
     end
   end
+
+  defp report_http_failure("feed", _failure), do: :ok
+
+  defp report_http_failure(path, {:ok, %{status: status}}) when status in 100..599,
+    do: LogPrivacy.failure("preview_signal_#{path}_#{status}", :http_response)
+
+  defp report_http_failure(path, failure),
+    do: LogPrivacy.failure("preview_signal_#{path}", failure)
 
   defp bounded_body({:data, data}, {request, response}, deadline) do
     body = response.body || ""

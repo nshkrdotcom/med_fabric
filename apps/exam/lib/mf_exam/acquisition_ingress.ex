@@ -61,8 +61,12 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
   def open(context, bind, name, digest) when name in ["audio", "ecg"] do
     case DynamicSupervisor.start_child(context.writers, {__MODULE__, {context, {bind.id, name}}}) do
-      {:ok, pid} -> open_call(pid, bind, name, digest)
-      {:error, {:already_started, pid}} -> open_call(pid, bind, name, digest)
+      {:ok, pid} ->
+        open_call(pid, bind, name, digest)
+
+      {:error, {:already_started, pid}} ->
+        open_call(pid, bind, name, digest)
+
       failure ->
         LogPrivacy.failure("ingress_start_#{name}", failure)
         {:error, :ingress_unavailable}
@@ -206,12 +210,18 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       latest = if staged.classification == :fresh, do: raw, else: s.latest
       staged_result(%{s | latest: latest}, staged, false)
     else
-      false -> {:refused, :invalid_frame, s}
-      {:error, :duplicate_conflict} -> conflict(s)
+      false ->
+        {:refused, :invalid_frame, s}
+
+      {:error, :duplicate_conflict} ->
+        conflict(s)
+
       {:error, {:staging_unknown, _}} = failure ->
         LogPrivacy.failure("ingress_stage_#{elem(s.key, 1)}", failure)
         {:error, :outcome_unknown}
-      {:error, reason} -> {:refused, reason, s}
+
+      {:error, reason} ->
+        {:refused, reason, s}
     end
   end
 
@@ -241,12 +251,18 @@ defmodule MedFabric.Exam.AcquisitionIngress do
            StreamWriter.record_gap(s.writer, s.attempt.fence, gap, @wait) do
       staged_result(s, staged, true)
     else
-      {:error, :duplicate_conflict} -> conflict(s)
+      {:error, :duplicate_conflict} ->
+        conflict(s)
+
       {:error, {:staging_unknown, _}} = failure ->
         LogPrivacy.failure("ingress_stage_#{elem(s.key, 1)}", failure)
         {:error, :outcome_unknown}
-      false -> {:refused, :invalid_gap, s}
-      {:error, reason} -> {:refused, reason, s}
+
+      false ->
+        {:refused, :invalid_gap, s}
+
+      {:error, reason} ->
+        {:refused, reason, s}
     end
   end
 

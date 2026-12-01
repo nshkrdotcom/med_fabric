@@ -50,7 +50,9 @@ defmodule MedFabric.Handheld.Transport do
              retry: 0,
              connect_timeout: 5_000
            }) do
-        {:ok, pid} -> upgrade(pid, uri, route, credential)
+        {:ok, pid} ->
+          upgrade(pid, uri, route, credential)
+
         failure ->
           Diagnostics.warning("connect_#{route}", failure)
           {:error, :connect_failed}
@@ -131,19 +133,39 @@ defmodule MedFabric.Handheld.Transport do
 
   def recv_event({pid, ref}, spool, token, timeout) do
     receive do
-      {:spool_ready, ^spool, ^token} -> :source_ready
-      {:spool_ready, _, _} -> :stale_wake
-      {:gun_ws, ^pid, ^ref, {:text, raw}} -> decode_reply(raw)
-      {:gun_ws, ^pid, ^ref, {:close, 1008, _}} -> {:error, :denied}
-      {:gun_ws, ^pid, ^ref, {:close, 1011, _}} -> disconnected("stream_close", :reconcile_required)
-      {:gun_ws, ^pid, ^ref, _} -> {:error, :disconnected}
-      {:gun_down, ^pid, _, reason, _} -> disconnected("stream_down", reason)
-      {:gun_error, ^pid, _, reason} -> disconnected("stream_error", reason)
-      {:gun_error, ^pid, reason} -> disconnected("connection_error", reason)
+      {:spool_ready, ^spool, ^token} ->
+        :source_ready
+
+      {:spool_ready, _, _} ->
+        :stale_wake
+
+      {:gun_ws, ^pid, ^ref, {:text, raw}} ->
+        decode_reply(raw)
+
+      {:gun_ws, ^pid, ^ref, {:close, 1008, _}} ->
+        {:error, :denied}
+
+      {:gun_ws, ^pid, ^ref, {:close, 1011, _}} ->
+        disconnected("stream_close", :reconcile_required)
+
+      {:gun_ws, ^pid, ^ref, _} ->
+        {:error, :disconnected}
+
+      {:gun_down, ^pid, _, reason, _} ->
+        disconnected("stream_down", reason)
+
+      {:gun_error, ^pid, _, reason} ->
+        disconnected("stream_error", reason)
+
+      {:gun_error, ^pid, reason} ->
+        disconnected("connection_error", reason)
+
       {:DOWN, _, :process, ^spool, reason} ->
         Diagnostics.warning("spool_owner_lost", reason)
         {:error, :spool_owner_lost}
-      :stop -> :source_ready
+
+      :stop ->
+        :source_ready
     after
       timeout -> {:error, :authority_or_transport_deadline}
     end

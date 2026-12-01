@@ -18,6 +18,7 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
   test "interruption reporting retains nested failure codes without private call arguments" do
     secret = "private-call-argument"
     cause = {:error, {:resume_deadline, {:error, {:authority_expired, {:timeout, secret}}}}}
+
     assert %{"status" => "interrupted", "manifest_digest" => nil, "failure" => reason} =
              Diagnostics.outcome(cause)
 

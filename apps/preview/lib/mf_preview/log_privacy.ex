@@ -110,6 +110,7 @@ defmodule MedFabric.Preview.LogPrivacy do
 
   defp safe_reason(_, 0), do: :details_redacted
   defp safe_reason({:error, value}, depth), do: safe_reason(value, depth - 1)
+
   defp safe_reason(%{__exception__: true, __struct__: module, reason: value}, depth)
        when is_atom(module),
        do: {module, safe_reason(value, depth - 1)}
@@ -132,7 +133,9 @@ defmodule MedFabric.Preview.LogPrivacy do
   defp safe_reason(_, _), do: :details_redacted
 
   def failure(stage, value, stacktrace \\ []) do
-    Logger.warning("mf_preview_failure stage=#{stage} reason=#{reason(value)}#{locations(stacktrace)}")
+    Logger.warning(
+      "mf_preview_failure stage=#{stage} reason=#{reason(value)}#{locations(stacktrace)}"
+    )
   end
 
   defp locations([]), do: ""

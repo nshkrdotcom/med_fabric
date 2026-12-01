@@ -153,9 +153,11 @@ defmodule MedFabric.Acceptance.ProcessLab do
   defp poll!(fun, deadline, child, label) do
     drain()
     if Process.get({__MODULE__, :interrupted}), do: raise("Acceptance interrupted")
+
     if child do
       if code = status(child), do: raise("#{failure(child, code)} before #{label}")
     end
+
     if System.monotonic_time(:millisecond) >= deadline, do: raise("Deadline expired: #{label}")
 
     case fun.() do

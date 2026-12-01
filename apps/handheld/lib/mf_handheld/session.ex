@@ -626,11 +626,12 @@ defmodule MedFabric.Handheld.Session do
   defp heartbeat_identity(reply, nonce, config, admission) do
     if reply["nonce"] == nonce and reply["generation"] == admission["binding"]["generation"] and
          reply["boot"] == config["boot"],
-      do: :ok,
-      else: {:error, :heartbeat_identity_mismatch}
+       do: :ok,
+       else: {:error, :heartbeat_identity_mismatch}
   end
 
-  defp heartbeat_deadline(remaining, started) when is_integer(remaining) and remaining in 1..30_000 do
+  defp heartbeat_deadline(remaining, started)
+       when is_integer(remaining) and remaining in 1..30_000 do
     if started + remaining > System.monotonic_time(:millisecond),
       do: :ok,
       else: {:error, :heartbeat_deadline_elapsed}
@@ -654,7 +655,9 @@ defmodule MedFabric.Handheld.Session do
       end
 
     case DeviceControl.control(control, hub, operation, command, authority) do
-      {:ok, _} -> :ok
+      {:ok, _} ->
+        :ok
+
       {:error, reason} ->
         Diagnostics.warning("device_command", reason)
         :ok
@@ -1336,6 +1339,7 @@ defmodule MedFabric.Handheld.CLI do
           :stderr,
           "Acquisition interrupted; retained source requires reconciliation: #{failure}"
         )
+
         Logger.flush()
         System.halt(1)
     end

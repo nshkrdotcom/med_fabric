@@ -668,9 +668,14 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
            sample_request(:reply_authority, s, fn -> reply_authority(scope, type, s) end) do
       encode_reply(type, fields, s)
     else
-      {:error, :control_busy} -> recover_connection(s, "reply_authority_#{type}", :control_busy)
-      {:error, {:database_busy, _}} = failure -> recover_connection(s, "reply_authority_#{type}", failure)
-      failure -> denied(s, "reply_authority_#{type}", failure)
+      {:error, :control_busy} ->
+        recover_connection(s, "reply_authority_#{type}", :control_busy)
+
+      {:error, {:database_busy, _}} = failure ->
+        recover_connection(s, "reply_authority_#{type}", failure)
+
+      failure ->
+        denied(s, "reply_authority_#{type}", failure)
     end
   end
 
