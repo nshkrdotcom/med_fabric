@@ -2,7 +2,7 @@ defmodule MedFabric.Exam.PreviewGateway do
   @moduledoc "Exact registered latest slots, coalesced wakes and fixed independently bounded optional HTTP owners."
   use GenServer
   alias MedEx.Wire.FrameV1
-  alias MedFabric.Exam.{Context, DeviceRootLock}
+  alias MedFabric.Exam.{Context, DeviceRootLock, LogPrivacy}
   alias MedFabric.Store.{AcquisitionSessions, Postgres}
   @slots __MODULE__.Slots
   @latest __MODULE__.Latest
@@ -455,7 +455,9 @@ defmodule MedFabric.Exam.PreviewGateway do
       result
     end
   catch
-    :exit, _ -> {:error, :preview_unavailable}
+    :exit, reason ->
+      LogPrivacy.failure("preview_signal_#{path}", reason, __STACKTRACE__)
+      {:error, :preview_unavailable}
   end
 
   # Req into:function and HTTP1 keep the actual stream in this process. The
@@ -489,7 +491,17 @@ defmodule MedFabric.Exam.PreviewGateway do
       {:ok, %{status: 200, body: bytes}} when is_binary(bytes) and byte_size(bytes) <= 65_536 ->
         if now() < deadline, do: {:ok, bytes}, else: {:error, :preview_deadline}
 
-      _ ->
+      failure ->
+        if path != "feed" do
+          case failure do
+            {:ok, %{status: status}} when status in 100..599 ->
+              LogPrivacy.failure("preview_signal_#{path}_#{status}", :http_response)
+
+            error ->
+              LogPrivacy.failure("preview_signal_#{path}", error)
+          end
+        end
+
         {:error, :preview_unavailable}
     end
   end

@@ -1,7 +1,7 @@
 defmodule MedFabric.Exam.AcquisitionFinalizer do
   @moduledoc "Bounded root jobs reconstructed from DB phase. No durable job table or source-poll-triggered verification."
   use GenServer
-  alias MedFabric.Exam.AcquisitionManifest
+  alias MedFabric.Exam.{AcquisitionManifest, LogPrivacy}
   alias MedFabric.Store.AcquisitionSessions, as: S
 
   def start_link(context),
@@ -52,7 +52,11 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
 
       job ->
         Process.cancel_timer(job.timer)
-        if reason != :normal, do: S.verification_uncertain(s.context.db, job.id, :worker_exit)
+        if reason != :normal do
+          LogPrivacy.failure("verification_worker_exit", reason)
+          S.verification_uncertain(s.context.db, job.id, :worker_exit)
+        end
+
         {:noreply, %{s | jobs: Map.delete(s.jobs, ref)}}
     end
   end
@@ -65,6 +69,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
       job ->
         # A timeout cannot cancel a filesystem operation. Quarantine the live
         # owner and its root reservation; a late result cannot promote phase.
+        LogPrivacy.failure("verification_worker", :verification_deadline)
         S.verification_uncertain(s.context.db, job.id, :verification_deadline)
         {:noreply, put_in(s.jobs[ref], %{job | retiring: true})}
     end
@@ -81,6 +86,8 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     do: S.verification_uncertain(db, id, :verification_cleanup_unknown)
 
   defp verification_result(db, id, {:error, reason} = result) do
+    LogPrivacy.failure("verification_result", reason)
+
     transient =
       reason in [
         :manifest_capacity,
@@ -102,9 +109,13 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
       try do
         S.recovery_ids(s.context.db)
       rescue
-        _ -> []
+        error ->
+          LogPrivacy.failure("verification_scan", error, __STACKTRACE__)
+          []
       catch
-        :exit, _ -> []
+        :exit, reason ->
+          LogPrivacy.failure("verification_scan", reason, __STACKTRACE__)
+          []
       end
 
     active = Enum.map(s.jobs, fn {_, job} -> job.id end)

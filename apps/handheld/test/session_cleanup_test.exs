@@ -1,6 +1,6 @@
 defmodule MedFabric.Handheld.SessionCleanupTest do
   use ExUnit.Case, async: true
-  alias MedFabric.Handheld.{Paired, Session, Transport}
+  alias MedFabric.Handheld.{Diagnostics, Paired, Session, Transport}
 
   setup do
     root =
@@ -13,6 +13,24 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     File.chmod!(root, 0o700)
     on_exit(fn -> File.rm_rf!(root) end)
     %{tmp_dir: root}
+  end
+
+  test "interruption reporting retains nested failure codes without private call arguments" do
+    secret = "private-call-argument"
+    cause = {:error, {:resume_deadline, {:error, {:authority_expired, {:timeout, secret}}}}}
+    assert %{"status" => "interrupted", "manifest_digest" => nil, "failure" => reason} =
+             Diagnostics.outcome(cause)
+
+    assert reason =~ "resume_deadline"
+    assert reason =~ "authority_expired"
+    assert reason =~ "timeout"
+    refute reason =~ secret
+  end
+
+  test "event receive classifies an explicit host denial consistently" do
+    ref = make_ref()
+    send(self(), {:gun_ws, self(), ref, {:text, "acquisition_request_denied"}})
+    assert {:error, :denied} = Transport.recv_event({self(), ref}, self(), make_ref(), 0)
   end
 
   test "session dimensions reject clean completion before drain and invalidate authority on disconnect" do

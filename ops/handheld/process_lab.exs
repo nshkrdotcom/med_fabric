@@ -94,8 +94,35 @@ defmodule MedFabric.Acceptance.ProcessLab do
 
   def await_success!(child, timeout) do
     code = await!(child, timeout)
-    unless code == 0, do: raise("#{child.name} exited #{code}; see #{Path.basename(child.log)}")
+    unless code == 0, do: raise(failure(child, code))
     :ok
+  end
+
+  def result(%{result: {path, previous}}) do
+    # Spool.write! installs a new inode by rename. Never attribute an old
+    # result from a prior process to a failed restart.
+    with {:ok, %{type: :regular, size: size}} = current <- File.stat(path),
+         true <- current != previous and size <= 65_536,
+         {:ok, bytes} <- File.read(path),
+         {:ok, result} when is_map(result) <- JSON.decode(bytes) do
+      Map.take(result, ["status", "failure", "manifest_digest"])
+    else
+      _ -> nil
+    end
+  end
+
+  def result(_), do: nil
+
+  def failure(child, code) do
+    message = "#{child.name} exited #{code}; see #{Path.basename(child.log)}"
+
+    case result(child) do
+      %{"status" => "interrupted", "failure" => reason} when is_binary(reason) ->
+        message <> "; " <> reason
+
+      _ ->
+        message
+    end
   end
 
   def await!(child, timeout) do
@@ -126,7 +153,9 @@ defmodule MedFabric.Acceptance.ProcessLab do
   defp poll!(fun, deadline, child, label) do
     drain()
     if Process.get({__MODULE__, :interrupted}), do: raise("Acceptance interrupted")
-    if child && status(child) != nil, do: raise("#{child.name} exited before #{label}")
+    if child do
+      if code = status(child), do: raise("#{failure(child, code)} before #{label}")
+    end
     if System.monotonic_time(:millisecond) >= deadline, do: raise("Deadline expired: #{label}")
 
     case fun.() do

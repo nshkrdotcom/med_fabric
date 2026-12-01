@@ -1,0 +1,63 @@
+defmodule MedFabric.Handheld.Diagnostics do
+  @moduledoc false
+  require Logger
+
+  # Only local codes and exception classes are diagnostic data. Replies, call
+  # arguments, credentials, source bytes and exception messages are not.
+  def reason(value), do: value |> safe_reason(8) |> inspect(limit: 16, printable_limit: 128)
+
+  defp safe_reason(_, 0), do: :details_redacted
+  defp safe_reason({:error, value}, depth), do: safe_reason(value, depth - 1)
+
+  defp safe_reason(%{__exception__: true, __struct__: module, reason: value}, depth)
+       when is_atom(module),
+       do: {module, safe_reason(value, depth - 1)}
+
+  defp safe_reason(%{__exception__: true, __struct__: module}, _) when is_atom(module),
+    do: module
+
+  defp safe_reason(value, _) when is_atom(value), do: value
+
+  defp safe_reason({phase, _}, _) when phase in ~w(verification_blocked integrity_blocked),
+    do: phase
+
+  defp safe_reason({%{__exception__: true} = exception, trace}, depth) when is_list(trace),
+    do: safe_reason(exception, depth - 1)
+
+  defp safe_reason({cause, {module, function, args}}, depth)
+       when is_atom(module) and is_atom(function) and is_list(args),
+       do: safe_reason(cause, depth - 1)
+
+  defp safe_reason({code, detail}, depth) when is_atom(code),
+    do: {code, safe_reason(detail, depth - 1)}
+
+  defp safe_reason(_, _), do: :details_redacted
+
+  def warning(stage, failure, stacktrace \\ []) do
+    locations = stacktrace |> Enum.take(8) |> Enum.map_join(" <- ", &location/1)
+    suffix = if locations == "", do: "", else: " at=" <> locations
+    Logger.warning("handheld_failure stage=#{stage} reason=#{reason(failure)}#{suffix}")
+  end
+
+  defp location({module, function, args, info}) when is_list(args),
+    do: location({module, function, length(args), info})
+
+  defp location({module, function, arity, info})
+       when is_atom(module) and is_atom(function) and is_integer(arity) and is_list(info) do
+    mfa = Exception.format_mfa(module, function, arity)
+
+    case List.keyfind(info, :line, 0) do
+      {:line, line} when is_integer(line) -> "#{mfa}:#{line}"
+      _ -> mfa
+    end
+  end
+
+  defp location(_), do: "redacted"
+
+  def outcome({:ok, digest}) when is_binary(digest),
+    do: %{"status" => "complete", "manifest_digest" => digest}
+
+  def outcome(failure) do
+    %{"status" => "interrupted", "manifest_digest" => nil, "failure" => reason(failure)}
+  end
+end

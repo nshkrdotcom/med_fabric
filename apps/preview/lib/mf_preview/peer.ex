@@ -3,7 +3,7 @@ defmodule MedFabric.Preview.Peer do
   use GenServer, restart: :temporary
   alias MedEx.Opus.Provider, as: Opus
   alias MedEx.RTC.Provider, as: RTC
-  alias MedFabric.Preview.{Capability, Feed, Timeline}
+  alias MedFabric.Preview.{Capability, Feed, LogPrivacy, Timeline}
 
   def start_link(opts) do
     case GenServer.start_link(__MODULE__, {self(), opts},
@@ -25,7 +25,9 @@ defmodule MedFabric.Preview.Peer do
       {:error, :busy}
     end
   catch
-    :exit, _ -> {:error, :unavailable}
+    :exit, reason ->
+      LogPrivacy.failure("peer_action", reason, __STACKTRACE__)
+      {:error, :unavailable}
   end
 
   defp start_request(key, token, operation, grant, body, config, deadline) do
@@ -46,10 +48,11 @@ defmodule MedFabric.Preview.Peer do
       max(1, deadline - now())
     )
   catch
-    :exit, _ ->
+    :exit, reason ->
       # Retain the slot until the native owner has settled.
       Feed.retire_request(key, token, pid)
       send(pid, {:retire_request, token})
+      LogPrivacy.failure("peer_call", reason, __STACKTRACE__)
       {:error, :media_outcome_unknown}
   end
 
@@ -206,12 +209,14 @@ defmodule MedFabric.Preview.Peer do
           do: {:reply, {:ok, %{"state" => state.status}}, arm_deadline(%{state | grant: fresh})},
           else: {:stop, :normal, {:error, :expired_authority}, state}
 
-      {:error, {:outcome_unknown, _}} ->
+      {:error, {:outcome_unknown, _}} = failure ->
+        LogPrivacy.failure("peer_renew", failure)
         # As with unknown startup cleanup, do not release native capacity
         # merely because the owner or its wrapper has died.
         {:stop, :normal, {:error, :media_outcome_unknown}, %{state | media_unknown: true}}
 
-      _ ->
+      failure ->
+        LogPrivacy.failure("peer_renew", failure)
         {:stop, :normal, {:error, :denied}, state}
     end
   end
@@ -236,7 +241,10 @@ defmodule MedFabric.Preview.Peer do
   def handle_info({:deadline, _}, state), do: {:noreply, state}
 
   def handle_info({:med_ex_rtc, ref, status}, %{peer_ref: ref} = state)
-      when status in [:closed, :failed, :disconnected], do: {:stop, :normal, state}
+      when status in [:closed, :failed, :disconnected] do
+    LogPrivacy.failure("peer_rtc_state", status)
+    {:stop, :normal, state}
+  end
 
   def handle_info({:med_ex_rtc, ref, status}, %{peer_ref: ref} = state)
       when status in [:connecting, :connected, :new],
@@ -250,8 +258,10 @@ defmodule MedFabric.Preview.Peer do
 
   def handle_info({:EXIT, encoder, _}, %{encoder: encoder} = state), do: {:stop, :normal, state}
 
-  def handle_info({:med_ex_encode_failed, id, _}, %{pending: %{id: id}} = state),
-    do: {:stop, :normal, state}
+  def handle_info({:med_ex_encode_failed, id, reason}, %{pending: %{id: id}} = state) do
+    LogPrivacy.failure("peer_encode", reason)
+    {:stop, :normal, state}
+  end
 
   def handle_info(
         {:med_ex_encoded, id, sample, packet},
@@ -288,7 +298,8 @@ defmodule MedFabric.Preview.Peer do
           {:error, {:not_committed, :expired}} ->
             advance_feed(%{state | pending: nil, drops: state.drops + 1})
 
-          _ ->
+          failure ->
+            LogPrivacy.failure("peer_rtp_send", failure)
             {:stop, :normal, state}
         end
     end
@@ -457,6 +468,7 @@ defmodule MedFabric.Preview.Peer do
         accept_media(stopped.key, grant, answer, next)
 
       {:error, reason, cleanup} ->
+        LogPrivacy.failure("peer_negotiate", reason)
         {:stop, :normal, {:error, reason}, %{stopped | media_unknown: cleanup == :unknown}}
     end
   end

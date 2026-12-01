@@ -10,7 +10,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     AcquisitionRecovery,
     ClockObservations,
     Context,
-    DeviceRootLock
+    DeviceRootLock,
+    LogPrivacy
   }
 
   alias MedFabric.Store.AcquisitionSessions, as: S
@@ -622,9 +623,13 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   defp evaluate_verification(fun) do
     fun.()
   rescue
-    _ -> {:error, :verification_failed}
+    error ->
+      LogPrivacy.failure("manifest_verification", error, __STACKTRACE__)
+      {:error, :verification_failed}
   catch
-    :exit, _ -> {:error, :verification_unknown}
+    :exit, reason ->
+      LogPrivacy.failure("manifest_verification", reason, __STACKTRACE__)
+      {:error, :verification_unknown}
   end
 
   defp finish_gates(context, held, result) do

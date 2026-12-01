@@ -15,6 +15,10 @@
 
 ### Acquisition and recovery
 
+- Preserve local failure codes through Handheld reconnect, interruption and
+  qualification results. Report acquisition, storage and verification failure
+  origins through Logger without exposing credentials or source data.
+
 - Stage waveform groups without SQL, then authorize each immutable checkpoint
   with its original admission cutoff and separate outcome wait. Retain effect
   gates and permits until actual cleanup, including after uncertain outcomes.

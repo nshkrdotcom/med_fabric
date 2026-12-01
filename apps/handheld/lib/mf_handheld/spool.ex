@@ -3,7 +3,7 @@ defmodule MedFabric.Handheld.Spool do
   use GenServer, restart: :temporary
   import Bitwise, only: [band: 2]
   alias MedEx.{Receipt, Serialization, StreamCursor, StreamSpec}
-  alias MedFabric.Handheld.EffectiveUID
+  alias MedFabric.Handheld.{Diagnostics, EffectiveUID}
   alias MedFabric.Handheld.Spool.{Batch, Plan}
   @namespace %{"schema" => "mf_handheld.spool", "revision" => 3}
   @max_records 100_000
@@ -249,7 +249,8 @@ defmodule MedFabric.Handheld.Spool do
       _ -> {:reply, {:error, :invalid_source_batch}, state}
     end
   rescue
-    _ in [File.Error, MatchError, ArgumentError] ->
+    error in [File.Error, MatchError, ArgumentError] ->
+      Diagnostics.warning("spool_batch_#{name}", error, __STACKTRACE__)
       {:stop, :local_outcome_unknown, {:error, :outcome_unknown}, state}
   end
 
@@ -527,7 +528,9 @@ defmodule MedFabric.Handheld.Spool do
       _ -> {:error, :invalid_spool_inventory}
     end
   rescue
-    _ in [File.Error, JSON.DecodeError, ArgumentError, MatchError] -> {:error, :corrupt_spool}
+    error in [File.Error, JSON.DecodeError, ArgumentError, MatchError] ->
+      Diagnostics.warning("spool_inventory", error, __STACKTRACE__)
+      {:error, :corrupt_spool}
   end
 
   defp prepare_root(root, uid) do
@@ -670,7 +673,8 @@ defmodule MedFabric.Handheld.Spool do
       _ -> {:error, :source_identity_or_coverage}
     end
   rescue
-    _ in [File.Error, JSON.DecodeError, ArgumentError, MatchError] ->
+    error in [File.Error, JSON.DecodeError, ArgumentError, MatchError] ->
+      Diagnostics.warning("spool_source_state", error, __STACKTRACE__)
       {:error, :corrupt_source_state}
   end
 
@@ -1145,7 +1149,9 @@ defmodule MedFabric.Handheld.Spool do
       _ -> {:error, :corrupt_source_batch}
     end
   rescue
-    _ -> {:error, :corrupt_source_batch}
+    error ->
+      Diagnostics.warning("spool_verify_batch", error, __STACKTRACE__)
+      {:error, :corrupt_source_batch}
   end
 
   defp verify_batch_records(entries, raws, spec, cursor) do

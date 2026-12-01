@@ -15,6 +15,7 @@ defmodule MedFabric.Handheld.Session do
 
   alias MedFabric.Handheld.{
     DeviceControl,
+    Diagnostics,
     Monitor,
     Paired,
     PLXAdapter,
@@ -200,14 +201,15 @@ defmodule MedFabric.Handheld.Session do
                {:ok, admission} <- validate_admission(reply, config, started) do
             admission
           else
-            _ -> raise ArgumentError, "Handheld admission refused"
+            failure ->
+              raise ArgumentError, "Handheld admission refused: #{Diagnostics.reason(failure)}"
           end
         after
           Transport.close(socket)
         end
 
-      _ ->
-        raise ArgumentError, "Handheld admission unavailable"
+      failure ->
+        raise ArgumentError, "Handheld admission unavailable: #{Diagnostics.reason(failure)}"
     end
   end
 
@@ -231,6 +233,7 @@ defmodule MedFabric.Handheld.Session do
     :ok = stop_capture(hub)
     state = %{phase: :disconnected, binding: nil, authority_deadline: nil, stopped: true}
     outcome = connect(config, sources, %{}, nil, hub, state, deadline)
+    if match?({:error, _}, outcome), do: Diagnostics.warning("session", outcome)
     report = session_report(config, outcome, %{})
     Spool.write!(Path.join(root, "result.json"), JSON.encode!(report))
     report
@@ -334,6 +337,8 @@ defmodule MedFabric.Handheld.Session do
     deadline = session_deadline
 
     outcome = connect(config, sources, spool, monitor, hub, state, deadline)
+    # Report before producer cleanup or a spool stats call can fail independently.
+    if match?({:error, _}, outcome), do: Diagnostics.warning("session", outcome)
     :ets.insert(hub, {:stop, true})
     Task.await_many(tasks, 35_000)
 
@@ -353,7 +358,7 @@ defmodule MedFabric.Handheld.Session do
     deadline = reconnect_deadline(config, hub, deadline)
 
     case result do
-      {:ok, digest} ->
+      {:ok, digest} when is_binary(digest) ->
         {:ok, digest}
 
       {:error, {phase, _}} = blocked when phase in ~w(verification_blocked integrity_blocked) ->
@@ -374,23 +379,28 @@ defmodule MedFabric.Handheld.Session do
       {:error, reason}
       when reason in [:denied, :permanent_source_refusal, :device_control_lost] ->
         :ets.insert(hub, [{:stop, true}, {:stop_reason, to_string(reason)}])
-        {:error, :authority_ended}
+        {:error, reason}
 
-      _ ->
-        reconnect(config, sources, spool, monitor, hub, state, deadline, :retry)
+      failure ->
+        failure =
+          if match?({:ok, _}, failure), do: {:error, :unexpected_session_reply}, else: failure
+
+        Diagnostics.warning("reconnect", failure)
+        reconnect(config, sources, spool, monitor, hub, state, deadline, {:retry, failure})
     end
   catch
-    :exit, _ ->
+    :exit, reason ->
+      Diagnostics.warning("connection_exit", reason, __STACKTRACE__)
       :ets.delete(hub, :authority)
       deadline = reconnect_deadline(config, hub, deadline)
 
-      reconnect(config, sources, spool, monitor, hub, state, deadline, :after_exit)
+      reconnect(config, sources, spool, monitor, hub, state, deadline, {:after_exit, reason})
   end
 
-  defp reconnect(config, sources, spool, monitor, hub, state, deadline, mode) do
+  defp reconnect(config, sources, spool, monitor, hub, state, deadline, {mode, cause}) do
     if System.monotonic_time(:millisecond) >= deadline do
       if mode == :retry, do: :ets.insert(hub, {:stop, true})
-      {:error, :resume_deadline}
+      {:error, {:resume_deadline, cause}}
     else
       backoff = min(5_000, 250 * Integer.pow(2, min(config["reconnect_attempt"] || 0, 5)))
 
@@ -464,7 +474,9 @@ defmodule MedFabric.Handheld.Session do
           for {{name, {_, spec}}, index} <- Enum.with_index(sources) do
             Task.Supervisor.async_nolink(uploads, fn ->
               if index > 0, do: Process.sleep(50 * index)
-              Paired.upload(config, spool[name], admission, name, spec)
+              result = Paired.upload(config, spool[name], admission, name, spec)
+              if result != :ok, do: Diagnostics.warning("upload_#{name}", result)
+              result
             end)
           end
 
@@ -512,6 +524,7 @@ defmodule MedFabric.Handheld.Session do
              "error_us" => "2"
            }) do
         {:ok, %{"type" => "recorded"}} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, {:anchor_outcome_unknown, reason}}}
         _ -> {:halt, {:error, :anchor_outcome_unknown}}
       end
     end)
@@ -546,12 +559,16 @@ defmodule MedFabric.Handheld.Session do
           :ets.insert(hub, {:stop, true})
           {active, :permanent_source_refusal}
 
-        {_, {:ok, {:interrupted, _}}}, {active, _} ->
+        {_, {:ok, {:interrupted, reason}}}, {active, _} ->
           :ets.insert(hub, {:stop, true})
-          {active, :interrupted}
+          {active, {:interrupted, reason}}
 
-        _, {active, _} ->
-          {active, :stream_disconnected}
+        {_, {:ok, failure}}, {active, _} ->
+          {active, {:stream_disconnected, failure}}
+
+        {_, {:exit, reason}}, {active, _} ->
+          Diagnostics.warning("upload_task_exit", reason)
+          {active, {:stream_disconnected, reason}}
       end)
 
     cond do
@@ -572,11 +589,9 @@ defmodule MedFabric.Handheld.Session do
     nonce = Transport.operation_id()
 
     with {:ok, reply} <- request(socket, admission["binding"], "heartbeat", %{"nonce" => nonce}),
-         true <-
-           reply["nonce"] == nonce and reply["generation"] == admission["binding"]["generation"] and
-             reply["boot"] == config["boot"],
-         remaining when is_integer(remaining) and remaining in 1..30_000 <- reply["remaining_ms"],
-         true <- started + remaining > System.monotonic_time(:millisecond) do
+         :ok <- heartbeat_identity(reply, nonce, config, admission),
+         remaining = reply["remaining_ms"],
+         :ok <- heartbeat_deadline(remaining, started) do
       deadline = min(started + remaining, config["session_deadline"])
 
       :ets.insert(hub, [
@@ -602,11 +617,26 @@ defmodule MedFabric.Handheld.Session do
         {:error, :invalid_command_authority}
       end
     else
-      _ ->
+      {:error, reason} ->
         :ets.delete(hub, :authority)
-        {:error, :authority_expired}
+        {:error, {:authority_expired, reason}}
     end
   end
+
+  defp heartbeat_identity(reply, nonce, config, admission) do
+    if reply["nonce"] == nonce and reply["generation"] == admission["binding"]["generation"] and
+         reply["boot"] == config["boot"],
+      do: :ok,
+      else: {:error, :heartbeat_identity_mismatch}
+  end
+
+  defp heartbeat_deadline(remaining, started) when is_integer(remaining) and remaining in 1..30_000 do
+    if started + remaining > System.monotonic_time(:millisecond),
+      do: :ok,
+      else: {:error, :heartbeat_deadline_elapsed}
+  end
+
+  defp heartbeat_deadline(_, _), do: {:error, :invalid_heartbeat_duration}
 
   defp monitor_response(%{"type" => type, "command" => command}, authority, _monitor, hub)
        when type in ["command", "state_query"] do
@@ -625,7 +655,9 @@ defmodule MedFabric.Handheld.Session do
 
     case DeviceControl.control(control, hub, operation, command, authority) do
       {:ok, _} -> :ok
-      {:error, _} -> :ok
+      {:error, reason} ->
+        Diagnostics.warning("device_command", reason)
+        :ok
     end
   end
 
@@ -639,6 +671,9 @@ defmodule MedFabric.Handheld.Session do
         case request(socket, binding, "result", result) do
           {:ok, %{"type" => "result_saved"}} ->
             submit_monitor_results(socket, binding, budget - 1)
+
+          {:error, reason} ->
+            {:error, {:command_result_unknown, reason}}
 
           _ ->
             {:error, :command_result_unknown}
@@ -671,8 +706,12 @@ defmodule MedFabric.Handheld.Session do
          true <- reply["binding"] == binding do
       {:ok, reply}
     else
-      false -> {:error, :stale_binding}
-      error -> error
+      false ->
+        Diagnostics.warning("request_#{type}", :stale_binding)
+        {:error, :stale_binding}
+
+      error ->
+        error
     end
   end
 
@@ -694,7 +733,8 @@ defmodule MedFabric.Handheld.Session do
             {:error, reason} when reason in [:disconnected, :timeout] and attempt < 4 ->
               :retry
 
-            _ ->
+            failure ->
+              Diagnostics.warning("optional_monitor_open", failure)
               :ok
           end
         after
@@ -707,7 +747,9 @@ defmodule MedFabric.Handheld.Session do
       end
     end
   catch
-    :exit, _ -> :ok
+    :exit, reason ->
+      Diagnostics.warning("optional_monitor_exit", reason, __STACKTRACE__)
+      :ok
   end
 
   defp send_latest(socket, binding, control_binding, hub, last) do
@@ -1074,8 +1116,12 @@ defmodule MedFabric.Handheld.Session do
              {Monitor,
               {Map.take(config, ~w(spool trace_monitor trace_limit_bytes)), config["boot"], hub}}
            ) do
-        {:ok, pid} -> pid
-        {:error, _} -> nil
+        {:ok, pid} ->
+          pid
+
+        {:error, reason} ->
+          Diagnostics.warning("optional_monitor_start", reason)
+          nil
       end
     end
   end
@@ -1090,16 +1136,10 @@ defmodule MedFabric.Handheld.Session do
   end
 
   defp session_report(config, outcome, spool) do
-    %{
+    Map.merge(Diagnostics.outcome(outcome), %{
       "acquisition" => config["acquisition"],
-      "status" => if(match?({:ok, _}, outcome), do: "complete", else: "interrupted"),
-      "manifest_digest" =>
-        case outcome do
-          {:ok, digest} -> digest
-          _ -> nil
-        end,
       "spool" => Map.new(spool, fn {name, pid} -> {name, Spool.stats(pid)} end)
-    }
+    })
   end
 
   defp run_admitted(config, sources, spool, monitor, hub, state, socket, admission) do
@@ -1291,8 +1331,12 @@ defmodule MedFabric.Handheld.CLI do
       %{"status" => "complete"} ->
         IO.puts("Synthetic acquisition sealed")
 
-      %{"status" => "interrupted"} ->
-        IO.puts(:stderr, "Acquisition interrupted; retained source requires reconciliation")
+      %{"status" => "interrupted", "failure" => failure} ->
+        IO.puts(
+          :stderr,
+          "Acquisition interrupted; retained source requires reconciliation: #{failure}"
+        )
+        Logger.flush()
         System.halt(1)
     end
   end

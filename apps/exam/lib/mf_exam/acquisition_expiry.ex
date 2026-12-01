@@ -1,8 +1,7 @@
 defmodule MedFabric.Exam.AcquisitionExpiry do
   @moduledoc "Closes admission before independently quiescing and settling actual source effects."
   use GenServer
-  require Logger
-  alias MedFabric.Exam.{AcquisitionIngress, AcquisitionManifest, AcquisitionWorkflow}
+  alias MedFabric.Exam.{AcquisitionIngress, AcquisitionManifest, AcquisitionWorkflow, LogPrivacy}
   alias MedFabric.Store.AcquisitionSessions, as: S
   def start_link(context), do: GenServer.start_link(__MODULE__, context)
   def init(context), do: {:ok, context, {:continue, :start}}
@@ -15,27 +14,26 @@ defmodule MedFabric.Exam.AcquisitionExpiry do
   def handle_info(:sweep, context) do
     case expiring(context) do
       {:ok, ids} ->
-        Enum.each(ids, &log_settlement(context, &1))
+        Enum.each(ids, &sweep_one(context, &1))
 
       {:error, _} ->
-        Logger.warning("acquisition_expiry_poll_failed")
+        :ok
     end
 
     Process.send_after(self(), :sweep, 2_000)
     {:noreply, context}
   end
 
-  defp log_settlement(context, id) do
-    if sweep_one(context, id) != :ok, do: Logger.warning("acquisition_settlement_pending")
-  end
-
   defp expiring(context) do
     :ok = S.expire_unadmitted(context.db)
     {:ok, S.expiring(context.db)}
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :database_unavailable}
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      LogPrivacy.failure("expiry_poll", error, __STACKTRACE__)
+      {:error, :database_unavailable}
   catch
-    :exit, {_, {module, _, _}} when module in [GenServer, DBConnection.Holder] ->
+    :exit, {_, {module, _, _}} = reason when module in [GenServer, DBConnection.Holder] ->
+      LogPrivacy.failure("expiry_poll", reason, __STACKTRACE__)
       {:error, :database_unavailable}
   end
 
@@ -50,14 +48,18 @@ defmodule MedFabric.Exam.AcquisitionExpiry do
       {:ok, :current} ->
         :ok
 
-      _ ->
+      failure ->
+        LogPrivacy.failure("expiry_settlement", failure)
         S.settlement_pending(context.db, id)
         {:error, :settlement_pending}
     end
   rescue
-    _ -> {:error, :settlement_outcome_unknown}
+    error ->
+      LogPrivacy.failure("expiry_settlement", error, __STACKTRACE__)
+      {:error, :settlement_outcome_unknown}
   catch
-    :exit, {_, {module, _, _}} when module in [GenServer, DBConnection.Holder] ->
+    :exit, {_, {module, _, _}} = reason when module in [GenServer, DBConnection.Holder] ->
+      LogPrivacy.failure("expiry_settlement", reason, __STACKTRACE__)
       {:error, :settlement_outcome_unknown}
   end
 end

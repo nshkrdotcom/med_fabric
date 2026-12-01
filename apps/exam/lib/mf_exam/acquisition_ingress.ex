@@ -21,6 +21,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     AcquisitionWorkflow,
     Context,
     DeviceRootLock,
+    LogPrivacy,
     PersistedFrame
   }
 
@@ -62,7 +63,9 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     case DynamicSupervisor.start_child(context.writers, {__MODULE__, {context, {bind.id, name}}}) do
       {:ok, pid} -> open_call(pid, bind, name, digest)
       {:error, {:already_started, pid}} -> open_call(pid, bind, name, digest)
-      _ -> {:error, :ingress_unavailable}
+      failure ->
+        LogPrivacy.failure("ingress_start_#{name}", failure)
+        {:error, :ingress_unavailable}
     end
   end
 
@@ -74,7 +77,9 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       error -> error
     end
   catch
-    :exit, _ -> {:error, :ingress_outcome_unknown}
+    :exit, reason ->
+      LogPrivacy.failure("ingress_open_#{name}", reason, __STACKTRACE__)
+      {:error, :ingress_outcome_unknown}
   end
 
   def call(pid, operation), do: GenServer.call(pid, operation, 40_000)
@@ -165,7 +170,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
         {:stop, :normal, {:error, {:not_committed, reason}},
          %{cancel(next) | retiring: true, gate: settled != :ok}}
 
-      {:error, _} ->
+      {:error, _} = failure ->
+        LogPrivacy.failure("ingress_operation_#{elem(s.key, 1)}", failure)
         settled = retire_writer(%{s | retiring: true})
         if settled == :ok and s.gate, do: DeviceRootLock.release(s.context.root_owner, s.key)
 
@@ -202,7 +208,9 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     else
       false -> {:refused, :invalid_frame, s}
       {:error, :duplicate_conflict} -> conflict(s)
-      {:error, {:staging_unknown, _}} -> {:error, :outcome_unknown}
+      {:error, {:staging_unknown, _}} = failure ->
+        LogPrivacy.failure("ingress_stage_#{elem(s.key, 1)}", failure)
+        {:error, :outcome_unknown}
       {:error, reason} -> {:refused, reason, s}
     end
   end
@@ -234,7 +242,9 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       staged_result(s, staged, true)
     else
       {:error, :duplicate_conflict} -> conflict(s)
-      {:error, {:staging_unknown, _}} -> {:error, :outcome_unknown}
+      {:error, {:staging_unknown, _}} = failure ->
+        LogPrivacy.failure("ingress_stage_#{elem(s.key, 1)}", failure)
+        {:error, :outcome_unknown}
       false -> {:refused, :invalid_gap, s}
       {:error, reason} -> {:refused, reason, s}
     end
@@ -321,13 +331,18 @@ defmodule MedFabric.Exam.AcquisitionIngress do
           do: {:error, :retirement_unknown},
           else: {:ok, value, clear_stage(%{s | receipt: receipt, latest: nil})}
 
-      _ ->
+      failure ->
+        LogPrivacy.failure("ingress_effect_#{elem(s.key, 1)}", failure)
         {:error, :outcome_unknown}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :outcome_unknown}
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      LogPrivacy.failure("ingress_effect", error, __STACKTRACE__)
+      {:error, :outcome_unknown}
   catch
-    :exit, _ -> {:error, :outcome_unknown}
+    :exit, reason ->
+      LogPrivacy.failure("ingress_effect", reason, __STACKTRACE__)
+      {:error, :outcome_unknown}
   end
 
   defp commit_writer_effect(tx, s, operation, admit_by) do
@@ -402,7 +417,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
           send(s.socket, {:acquisition_durable, s.bind.connection, receipt})
           {:noreply, next}
 
-        _ ->
+        failure ->
+          LogPrivacy.failure("ingress_timer_#{elem(s.key, 1)}", failure)
           send(s.socket, {:acquisition_failed, s.bind.connection})
           retire_writer(%{s | retiring: true})
           {:stop, :normal, %{cancel(s) | retiring: true}}
@@ -418,7 +434,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     {:stop, :normal, %{cancel(s) | retiring: true}}
   end
 
-  def handle_info({:EXIT, writer, _}, %{writer: writer} = s) do
+  def handle_info({:EXIT, writer, reason}, %{writer: writer} = s) do
+    LogPrivacy.failure("ingress_writer_exit_#{elem(s.key, 1)}", reason)
     send(s.socket, {:acquisition_failed, s.bind.connection})
     {:stop, :normal, %{cancel(s) | retiring: true}}
   end
@@ -436,7 +453,9 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
     :ok
   catch
-    :exit, _ -> :ok
+    :exit, reason ->
+      LogPrivacy.failure("ingress_terminate", reason, __STACKTRACE__)
+      :ok
   end
 
   defp cancel(s) do
@@ -575,7 +594,9 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       :ok
     end
   catch
-    :exit, _ -> {:error, :prior_effect_not_quiescent}
+    :exit, reason ->
+      LogPrivacy.failure("ingress_retire", reason, __STACKTRACE__)
+      {:error, :prior_effect_not_quiescent}
   end
 
   def recover_previous(_, _, _, _, []), do: {:ok, nil}

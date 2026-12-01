@@ -1,6 +1,6 @@
 defmodule MedFabric.Handheld.Transport do
   @moduledoc "Verified TLS and bounded revision-3 messages. Authentication never implies continuing acquisition authority."
-  alias MedFabric.Handheld.Wire
+  alias MedFabric.Handheld.{Diagnostics, Wire}
 
   @replies ~w(admitted durable stream_closed monitor_credit heartbeat_reply command state_query result_saved probe recorded sealed settlement_pending finalizing verification_blocked integrity_blocked inventory_pending refused error)
 
@@ -51,14 +51,18 @@ defmodule MedFabric.Handheld.Transport do
              connect_timeout: 5_000
            }) do
         {:ok, pid} -> upgrade(pid, uri, route, credential)
-        _ -> {:error, :connect_failed}
+        failure ->
+          Diagnostics.warning("connect_#{route}", failure)
+          {:error, :connect_failed}
       end
     else
       {:error, _} = error -> error
       _ -> {:error, :invalid_credential}
     end
   catch
-    :exit, _ -> {:error, :disconnected}
+    :exit, reason ->
+      Diagnostics.warning("connect_#{route}", reason, __STACKTRACE__)
+      {:error, :disconnected}
   end
 
   def connect(_, _), do: {:error, :invalid_route}
@@ -76,10 +80,18 @@ defmodule MedFabric.Handheld.Transport do
              {:upgrade, ["websocket"], _} <- :gun.await(pid, ref, 5_000) do
           {:ok, {pid, ref}}
         else
-          _ -> {:error, :upgrade_failed}
+          {:response, _, status, _} when is_integer(status) and status in 100..599 ->
+            Diagnostics.warning("upgrade_http_#{status}", :upgrade_failed)
+            {:error, :upgrade_failed}
+
+          failure ->
+            Diagnostics.warning("upgrade", failure)
+            {:error, :upgrade_failed}
         end
       catch
-        :exit, _ -> {:error, :disconnected}
+        :exit, reason ->
+          Diagnostics.warning("upgrade", reason, __STACKTRACE__)
+          {:error, :disconnected}
       end
 
     if match?({:error, _}, result), do: :gun.close(pid)
@@ -101,31 +113,45 @@ defmodule MedFabric.Handheld.Transport do
 
   def recv({pid, ref}, timeout \\ 6_000) do
     case :gun.await(pid, ref, timeout) do
-      {:ws, {:text, "acquisition_request_denied"}} -> {:error, :denied}
+      {:ws, {:text, bytes}} when byte_size(bytes) <= 16_384 -> decode_reply(bytes)
       {:ws, {:close, 1008, _}} -> {:error, :denied}
-      {:ws, {:text, bytes}} when byte_size(bytes) <= 16_384 -> Wire.decode(bytes, @replies)
       {:error, :timeout} -> {:error, :timeout}
+      {:error, reason} -> disconnected("receive", reason)
+      {:ws, {:close, 1011, _}} -> disconnected("receive", :reconcile_required)
       _ -> {:error, :disconnected}
     end
   catch
-    :exit, _ -> {:error, :disconnected}
+    :exit, reason ->
+      Diagnostics.warning("receive", reason, __STACKTRACE__)
+      {:error, :disconnected}
   end
+
+  defp decode_reply("acquisition_request_denied"), do: {:error, :denied}
+  defp decode_reply(bytes), do: Wire.decode(bytes, @replies)
 
   def recv_event({pid, ref}, spool, token, timeout) do
     receive do
       {:spool_ready, ^spool, ^token} -> :source_ready
       {:spool_ready, _, _} -> :stale_wake
-      {:gun_ws, ^pid, ^ref, {:text, raw}} -> Wire.decode(raw, @replies)
+      {:gun_ws, ^pid, ^ref, {:text, raw}} -> decode_reply(raw)
       {:gun_ws, ^pid, ^ref, {:close, 1008, _}} -> {:error, :denied}
+      {:gun_ws, ^pid, ^ref, {:close, 1011, _}} -> disconnected("stream_close", :reconcile_required)
       {:gun_ws, ^pid, ^ref, _} -> {:error, :disconnected}
-      {:gun_down, ^pid, _, _, _} -> {:error, :disconnected}
-      {:gun_error, ^pid, _, _} -> {:error, :disconnected}
-      {:gun_error, ^pid, _} -> {:error, :disconnected}
-      {:DOWN, _, :process, ^spool, _} -> {:error, :spool_owner_lost}
+      {:gun_down, ^pid, _, reason, _} -> disconnected("stream_down", reason)
+      {:gun_error, ^pid, _, reason} -> disconnected("stream_error", reason)
+      {:gun_error, ^pid, reason} -> disconnected("connection_error", reason)
+      {:DOWN, _, :process, ^spool, reason} ->
+        Diagnostics.warning("spool_owner_lost", reason)
+        {:error, :spool_owner_lost}
       :stop -> :source_ready
     after
       timeout -> {:error, :authority_or_transport_deadline}
     end
+  end
+
+  defp disconnected(stage, reason) do
+    Diagnostics.warning(stage, reason)
+    {:error, :disconnected}
   end
 
   def recv_nowait(socket), do: recv(socket, 0)
@@ -139,7 +165,10 @@ defmodule MedFabric.Handheld.Transport do
            correlated_reply(socket, operation, System.monotonic_time(:millisecond) + timeout) do
       {:ok, reply}
     else
-      error -> error
+      error ->
+        stage = if Map.has_key?(Wire.specification().source, type), do: type, else: "invalid"
+        Diagnostics.warning("request_#{stage}", error)
+        error
     end
   end
 

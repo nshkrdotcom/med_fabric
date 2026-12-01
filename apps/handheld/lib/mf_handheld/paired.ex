@@ -446,6 +446,9 @@ defmodule MedFabric.Handheld.Paired do
       after
         Spool.invalidate(spool, reply["binding"])
       end
+    else
+      false -> {:error, :stream_binding_mismatch}
+      error -> error
     end
   end
 
@@ -677,6 +680,7 @@ defmodule MedFabric.Handheld.Paired do
          {:ok, ledger, _} <- Credit.acknowledge(stream.ledger, stream.ledger_binding, receipt) do
       {:ok, apply_durable_receipt(stream, receipt, ledger, operation)}
     else
+      {:error, reason} -> {:error, {:uncovered_receipt, reason}}
       _ -> {:error, :uncovered_receipt}
     end
   end
@@ -762,6 +766,7 @@ defmodule MedFabric.Handheld.Paired do
                {mark["sequence"], mark["sample"]} do
       :ok
     else
+      {:error, reason} -> {:interrupted, {:premature_terminal, reason}}
       _ -> {:interrupted, :premature_terminal}
     end
   end

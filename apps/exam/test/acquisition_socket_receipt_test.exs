@@ -22,6 +22,23 @@ defmodule MedFabric.Exam.AcquisitionSocketReceiptTest do
              )
   end
 
+  test "queued receipt denial records the local cause without disclosing the fence" do
+    {older, current, state} = socket()
+    secret = "private-fence-for-diagnostics"
+    invalid = %{older | fence: secret}
+    assert {:error, cause} = Receipt.observe(invalid, current)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, ^state} =
+                 AcquisitionSocket.handle_info({:acquisition_durable, "c", invalid}, state)
+      end)
+
+    assert log =~ "socket_deny_queued_receipt"
+    assert log =~ Atom.to_string(cause)
+    refute log =~ secret
+  end
+
   test "only consistent receipts from the same connection can be superseded" do
     {older, current, state} = socket()
     invalid = %{older | fence: "different"}

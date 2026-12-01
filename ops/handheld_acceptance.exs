@@ -1009,6 +1009,8 @@ defmodule MedFabric.HandheldAcceptance do
 
   defp run_client!(lab, cfg, profile) do
     path = at(lab, cfg["acquisition"] <> ".json")
+    result_path = at(lab, "spool/#{cfg["acquisition"]}/result.json")
+    previous_result = File.stat(result_path)
 
     entry =
       cond do
@@ -1037,6 +1039,7 @@ defmodule MedFabric.HandheldAcceptance do
         ],
       path
     )
+    |> Map.put(:result, {result_path, previous_result})
   end
 
   defp manifest!(lab, cfg) do
@@ -1651,7 +1654,12 @@ defmodule MedFabric.HandheldAcceptance do
 
     result = report().scenarios["soak"]
     performance = Map.put(result.performance, :failures, failures)
-    result = Map.merge(result, %{performance: performance, client_exit: exit_status})
+    result =
+      Map.merge(result, %{
+        performance: performance,
+        client_exit: exit_status,
+        client_result: ProcessLab.result(child)
+      })
     scenario("soak", result)
 
     preview =
@@ -1660,7 +1668,7 @@ defmodule MedFabric.HandheldAcceptance do
     result = Map.put(result, :preview, preview)
     scenario("soak", result)
     check!(failures == [], "Soak exceeded its performance guardrail")
-    check!(exit_status == 0, "Soak acquisition did not seal")
+    check!(exit_status == 0, ProcessLab.failure(child, exit_status))
 
     progress =
       sql!(lab, """

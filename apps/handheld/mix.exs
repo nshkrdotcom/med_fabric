@@ -39,7 +39,7 @@ defmodule MedFabric.Handheld.MixProject do
   def application do
     [
       mod: {MedFabric.Handheld.Application, []},
-      extra_applications: [:crypto, :ssl, :public_key]
+      extra_applications: [:logger, :crypto, :ssl, :public_key]
     ]
   end
 
