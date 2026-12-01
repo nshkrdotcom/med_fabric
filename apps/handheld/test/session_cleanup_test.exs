@@ -28,6 +28,30 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     refute reason =~ secret
   end
 
+  test "late reconnect uses the renewed lease and never exceeds the session ceiling" do
+    hub = :ets.new(:session_deadline_test, [:set])
+    session_deadline = 180_000
+    :ets.insert(hub, {:production_deadline, 30_000})
+    assert Session.reconnect_deadline(hub, session_deadline) == 30_000
+
+    # After 98 seconds of capture, the original lease is long past; the last
+    # authenticated heartbeat has supplied a fresh 30-second budget.
+    now = 98_000
+    :ets.insert(hub, {:production_deadline, 127_000})
+    assert Session.reconnect_deadline(hub, session_deadline) - now == 29_000
+
+    # Losing the live binding cannot erase or extend the last production lease.
+    :ets.delete(hub, :authority)
+    assert Session.reconnect_deadline(hub, session_deadline) == 127_000
+    assert Session.reconnect_deadline(hub, session_deadline) < 128_000
+
+    :ets.insert(hub, {:production_deadline, 190_000})
+    assert Session.reconnect_deadline(hub, session_deadline) == session_deadline
+
+    :ets.insert(hub, [{:production_deadline, 127_000}, {:finalization_only, true}])
+    assert Session.reconnect_deadline(hub, session_deadline) == session_deadline
+  end
+
   test "event receive classifies an explicit host denial consistently" do
     ref = make_ref()
     send(self(), {:gun_ws, self(), ref, {:text, "acquisition_request_denied"}})

@@ -232,7 +232,7 @@ defmodule MedFabric.Handheld.Session do
     config = config |> Map.put("hub", hub) |> Map.put("session_deadline", deadline)
     :ok = stop_capture(hub)
     state = %{phase: :disconnected, binding: nil, authority_deadline: nil, stopped: true}
-    outcome = connect(config, sources, %{}, nil, hub, state, deadline)
+    outcome = connect(config, sources, %{}, nil, hub, state)
     if match?({:error, _}, outcome), do: Diagnostics.warning("session", outcome)
     report = session_report(config, outcome, %{})
     Spool.write!(Path.join(root, "result.json"), JSON.encode!(report))
@@ -334,9 +334,7 @@ defmodule MedFabric.Handheld.Session do
     if config["profile"] == "plx_spot_check", do: collect(config, spool["events"])
     state = %{phase: :disconnected, binding: nil, authority_deadline: nil, stopped: resuming}
 
-    deadline = session_deadline
-
-    outcome = connect(config, sources, spool, monitor, hub, state, deadline)
+    outcome = connect(config, sources, spool, monitor, hub, state)
     # Report before producer cleanup or a spool stats call can fail independently.
     if match?({:error, _}, outcome), do: Diagnostics.warning("session", outcome)
     :ets.insert(hub, {:stop, true})
@@ -348,14 +346,11 @@ defmodule MedFabric.Handheld.Session do
     report
   end
 
-  defp connect(config, sources, spool, monitor, hub, state, deadline) do
-    deadline = reconnect_deadline(config, hub, deadline)
+  defp connect(config, sources, spool, monitor, hub, state) do
     {:ok, state} = transition(state, :resume, System.monotonic_time(:millisecond))
 
     result =
       connect_once(config, sources, spool, monitor, hub, state)
-
-    deadline = reconnect_deadline(config, hub, deadline)
 
     case result do
       {:ok, digest} when is_binary(digest) ->
@@ -385,20 +380,23 @@ defmodule MedFabric.Handheld.Session do
         failure =
           if match?({:ok, _}, failure), do: {:error, :unexpected_session_reply}, else: failure
 
-        Diagnostics.warning("reconnect", failure)
-        reconnect(config, sources, spool, monitor, hub, state, deadline, {:retry, failure})
+        reconnect(config, sources, spool, monitor, hub, state, {:retry, failure})
     end
   catch
     :exit, reason ->
       Diagnostics.warning("connection_exit", reason, __STACKTRACE__)
       :ets.delete(hub, :authority)
-      deadline = reconnect_deadline(config, hub, deadline)
-
-      reconnect(config, sources, spool, monitor, hub, state, deadline, {:after_exit, reason})
+      reconnect(config, sources, spool, monitor, hub, state, {:after_exit, reason})
   end
 
-  defp reconnect(config, sources, spool, monitor, hub, state, deadline, {mode, cause}) do
-    if System.monotonic_time(:millisecond) >= deadline do
+  defp reconnect(config, sources, spool, monitor, hub, state, {mode, cause}) do
+    # A connection can survive many lease renewals. Read the last authenticated
+    # production deadline only now, not the one that preceded connect_once/5.
+    deadline = reconnect_deadline(hub, config["session_deadline"])
+    remaining = deadline - System.monotonic_time(:millisecond)
+    Diagnostics.warning("reconnect mode=#{mode} remaining_ms=#{remaining}", cause)
+
+    if remaining <= 0 do
       if mode == :retry, do: :ets.insert(hub, {:stop, true})
       {:error, {:resume_deadline, cause}}
     else
@@ -417,22 +415,19 @@ defmodule MedFabric.Handheld.Session do
         spool,
         monitor,
         hub,
-        %{state | phase: :disconnected, binding: nil, authority_deadline: nil},
-        if(mode == :retry, do: config["session_deadline"], else: deadline)
+        %{state | phase: :disconnected, binding: nil, authority_deadline: nil}
       )
     end
   end
 
-  defp reconnect_deadline(config, hub, deadline) do
-    if :ets.member(hub, :finalization_only),
-      do: config["session_deadline"],
-      else: capture_deadline(hub, deadline)
-  end
+  @doc false
+  def reconnect_deadline(hub, session_deadline) do
+    case {:ets.member(hub, :finalization_only), :ets.lookup(hub, :production_deadline)} do
+      {false, [{:production_deadline, authority_deadline}]} ->
+        min(session_deadline, authority_deadline)
 
-  defp capture_deadline(hub, deadline) do
-    case :ets.lookup(hub, :production_deadline) do
-      [{:production_deadline, authority_deadline}] -> min(deadline, authority_deadline)
-      _ -> deadline
+      _ ->
+        session_deadline
     end
   end
 
