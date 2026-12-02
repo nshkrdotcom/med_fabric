@@ -2,8 +2,7 @@ defmodule MedFabric.ExamWeb.DeviceAction do
   @moduledoc false
   import Plug.Conn
   alias MedFabric.Exam
-  alias MedFabric.Exam.Context
-  alias MedFabric.Exam.{AcquisitionReviews, AcquisitionWorkflow}
+  alias MedFabric.Exam.{AcquisitionReviews, AcquisitionWorkflow, Context}
   alias MedFabric.Store.{DeviceCommands, Encounters}
   def init(opts), do: opts
 

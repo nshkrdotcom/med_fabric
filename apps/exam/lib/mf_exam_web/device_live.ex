@@ -3,8 +3,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
   use Phoenix.LiveView
   alias MedFabric.Domain.Review
   alias MedFabric.Exam
-  alias MedFabric.Exam.Context
-  alias MedFabric.Exam.{AcquisitionManifest, AcquisitionWorkflow}
+  alias MedFabric.Exam.{AcquisitionManifest, AcquisitionWorkflow, Context}
   alias MedFabric.ExamWeb.ProxyIdentity
   alias MedFabric.Store.{DeviceCommands, DeviceSessions, Encounters}
 
