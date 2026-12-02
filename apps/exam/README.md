@@ -9,6 +9,10 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/exam/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
+> **Release status.** Med Fabric Exam is under active development. The planned
+> 0.5.0 release will include breaking changes to the acquisition protocol and
+> storage schema and will require a fresh database and evidence directory.
+
 `mf_exam` 0.4.0 is the Phoenix/LiveView application for authenticated examination
 acquisition, evidence verification, clinical review and delivery of accepted
 observations to FHIR R4. It uses Fabric acquisition v3 and combines the private
