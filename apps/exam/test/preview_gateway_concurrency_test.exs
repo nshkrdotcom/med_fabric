@@ -72,6 +72,71 @@ defmodule MedFabric.Exam.PreviewGatewayConcurrencyTest do
     end
   end
 
+  test "the sweep recovers a live slot when its publisher dies before notifying Gateway" do
+    path = Barrier.source("apps/exam/lib/mf_exam/preview_gateway.ex", @root)
+    wake = "send(__MODULE__, {:ready, token})"
+    replacement = "MedFabric.SourceBarrier.before_call(:wake, fn -> #{wake} end)"
+
+    Barrier.with_source(Gateway, path, [{wake, replacement}], fn ->
+      start_supervised!({Gateway, {%{}, %{feed_workers: 1, signal_workers: 1}}})
+
+      bind = %{
+        id: "wake",
+        source_kind: :device,
+        profile: "paired_exam",
+        generation: 1,
+        connection: "conn"
+      }
+
+      spec = %{
+        encoding: :s16le,
+        sample_rate: {48_000, 1},
+        channels: [%{}],
+        source_epoch: 0,
+        descriptor_ref: "digest"
+      }
+
+      {:ok, token} = Gateway.register(%{}, bind, spec, self())
+
+      {:ok, raw} =
+        FrameV1.encode(%FrameV1{
+          stream_number: 3,
+          source_epoch: 0,
+          config_epoch: 0,
+          sequence: 0,
+          first_sample: 0,
+          sample_count: 960,
+          payload: :binary.copy(<<0>>, 1920)
+        })
+
+      [worker] = Map.keys(:sys.get_state(Gateway).workers)
+      true = :erlang.suspend_process(worker)
+      gateway = Process.whereis(Gateway)
+      :sys.suspend(gateway)
+
+      {pid, ref} =
+        spawn_monitor(fn ->
+          receive do
+            :publish -> Gateway.feed(token, raw)
+          end
+        end)
+
+      Barrier.arm(:wake, pid)
+      send(pid, :publish)
+      assert_receive {:media_barrier, ^pid, :wake, _, :before}, 1_000
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+      assert :ets.lookup_element(Gateway.Slots, token, 9)
+      :erlang.trace(gateway, true, [:receive])
+      :sys.resume(gateway)
+      assert_receive {:trace, ^gateway, :receive, :recover_wakes}, 1_000
+      :sys.get_state(gateway)
+      refute :ets.lookup_element(Gateway.Slots, token, 9)
+      assert :ets.lookup_element(Gateway.Slots, token, 8) == nil
+      stop_supervised!(Gateway)
+    end)
+  end
+
   test "registration churn bounds actual slots, latest frames, wake queue and retired worker rows" do
     start_supervised!({Gateway, {%{}, %{feed_workers: 1, signal_workers: 1}}})
     [worker] = Map.keys(:sys.get_state(Gateway).workers)

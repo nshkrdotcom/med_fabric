@@ -76,6 +76,8 @@ defmodule MedFabric.Exam.PreviewGateway do
         {pid, %{ref: ref, token: nil, timer: nil, retired: false}}
       end
 
+    Process.send_after(self(), :recover_wakes, 100)
+
     {:ok,
      %{
        context: context,
@@ -214,6 +216,14 @@ defmodule MedFabric.Exam.PreviewGateway do
     end
   end
 
+  def handle_info(:recover_wakes, s) do
+    # A publisher may exit after setting ready but before sending its wake.
+    # Select only the tokens, including any left pending after a contended take.
+    pending = :ets.select(@slots, [{{:"$1", :_, :_, :_, :_, :_, :_, :_, true}, [], [:"$1"]}])
+    Process.send_after(self(), :recover_wakes, 100)
+    {:noreply, dispatch(%{s | queue: Enum.uniq(s.queue ++ pending)})}
+  end
+
   def handle_info({:ready, token}, s) do
     queue =
       if token in s.queue or not :ets.member(@slots, token), do: s.queue, else: s.queue ++ [token]
@@ -272,7 +282,7 @@ defmodule MedFabric.Exam.PreviewGateway do
     case :ets.lookup(@slots, token) do
       [{^token, _, _, _, _, _, expires, _, _}] ->
         if expires > now() do
-          Process.send_after(self(), {:expire, token}, expires - now())
+          Process.send_after(self(), {:expire, token}, max(0, expires - now()))
           {:noreply, s}
         else
           {:noreply, remove(s, token)}
