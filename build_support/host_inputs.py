@@ -290,6 +290,7 @@ def extract_source(archive, destination, name):
                 with source.extractfile(member) as src, target.open("xb") as dst:
                     shutil.copyfileobj(src, dst)
                 target.chmod(0o755 if member.mode & 0o111 else 0o644)
+                os.utime(target, (member.mtime, member.mtime))
     return destination / pin["root"]
 
 

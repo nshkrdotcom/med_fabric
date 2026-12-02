@@ -166,6 +166,7 @@ class HostInputsTest(unittest.TestCase):
         with mock.patch.dict(H.PINS, opus=pin):
             output = H.extract_source(archive, destination, "opus")
             self.assertEqual((output / "configure").read_bytes(), b"checked")
+            self.assertEqual((output / "configure").stat().st_mtime, 0)
             archive.write_bytes(b"changed")
             with self.assertRaisesRegex(H.InputError, "changed"):
                 H.extract_source(archive, self.root, "opus")
