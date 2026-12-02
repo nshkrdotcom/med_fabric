@@ -272,6 +272,7 @@ time.sleep(60)
         marker = {"schema": "medex.enospc_fixture.v2", "mount": str(mount), "source": "/dev/loop777",
                   "max_fill_bytes": 134217728}
         (mount / ".med-ex-enospc-fixture.json").write_text(json.dumps(marker))
+        (mount / ".med-ex-enospc-fixture.json").chmod(0o600)
         def command(argv, **_):
             if "--json" in argv: return json.dumps({"filesystems": [{"fstype": "ext4", "source": "/dev/loop777", "target": str(mount)}]})
             if "--format=%S" in argv: return "4096"
