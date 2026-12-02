@@ -20,7 +20,7 @@ defmodule MedFabric.Preview.Feed do
 
     :ets.new(@sources, [:named_table, :bag, :protected, read_concurrency: true])
     Process.send_after(self(), :sweep, 1_000)
-    {:ok, %{entries: %{}, refs: %{}, config: config}}
+    {:ok, %{entries: %{}, refs: %{}, actions: %{}, config: config}}
   end
 
   def reserve(grant, create?), do: GenServer.call(__MODULE__, {:reserve, grant, create?}, 1_000)
@@ -197,7 +197,12 @@ defmodule MedFabric.Preview.Feed do
   def enter(key, token) do
     GenServer.call(__MODULE__, {:enter_action, key, token, self()}, 1_000)
   catch
-    :exit, _ -> false
+    :exit, {:timeout, _} ->
+      GenServer.cast(__MODULE__, {:cancel_action, key, token, self()})
+      false
+
+    :exit, _ ->
+      false
   end
 
   def leave(key, token) do
@@ -254,36 +259,16 @@ defmodule MedFabric.Preview.Feed do
   end
 
   def handle_call({:enter_action, key, token, owner}, _, state) do
-    cond do
-      match?(%{retiring: true}, state.entries[key]) ->
-        {:reply, false, state}
-
-      :ets.lookup(@table, {:action, key}) != [] ->
-        {:reply, false, state}
-
-      true ->
-        admitted =
-          Enum.any?(1..4, fn index ->
-            :ets.insert_new(@table, [
-              {{:slot, :signal, index}, token, owner},
-              {{:action, key}, index, token, owner}
-            ])
-          end)
-
-        {:reply, admitted, state}
+    if map_size(state.actions) < 4 and not Map.has_key?(state.actions, key) and
+         not match?(%{retiring: true}, state.entries[key]) do
+      {:reply, true, put_in(state.actions[key], {token, owner})}
+    else
+      {:reply, false, state}
     end
   end
 
-  def handle_call({:leave_action, key, token, caller}, _, state) do
-    case :ets.lookup(@table, {:action, key}) do
-      [{{:action, ^key}, index, ^token, ^caller}] ->
-        delete_action_pair(key, index, token)
-        {:reply, :ok, state}
-
-      _ ->
-        {:reply, :ok, state}
-    end
-  end
+  def handle_call({:leave_action, key, token, caller}, _, state),
+    do: {:reply, :ok, release_action(state, key, token, caller)}
 
   def handle_call({:reserve, grant, create?}, _, state) do
     key = Capability.key(grant)
@@ -326,22 +311,16 @@ defmodule MedFabric.Preview.Feed do
 
   def handle_call({:bind_request, key, token, pid}, _, state) do
     with %{pid: ^pid, retiring: false} <- state.entries[key],
-         [{{:action, ^key}, index, ^token, _owner}] <- :ets.lookup(@table, {:action, key}),
-         [{{:slot, :signal, ^index}, ^token, _}] <- :ets.lookup(@table, {:slot, :signal, index}) do
-      :ets.insert(@table, [
-        {{:slot, :signal, index}, token, pid},
-        {{:action, key}, index, token, pid}
-      ])
-
-      {:reply, :ok, state}
+         {^token, _owner} <- state.actions[key] do
+      {:reply, :ok, put_in(state.actions[key], {token, pid})}
     else
       _ -> {:reply, {:error, :reservation_lost}, state}
     end
   end
 
   def handle_call({:retire_request, key, token, pid}, _, state) do
-    case {state.entries[key], :ets.lookup(@table, {:action, key})} do
-      {%{pid: ^pid} = entry, [{{:action, ^key}, _index, ^token, ^pid}]} ->
+    case {state.entries[key], state.actions[key]} do
+      {%{pid: ^pid} = entry, {^token, ^pid}} ->
         :ets.delete_object(@sources, {entry.source, key, entry.ticket})
         :ets.delete(@table, {:peer, key})
         {:reply, :ok, %{state | entries: Map.put(state.entries, key, %{entry | retiring: true})}}
@@ -361,6 +340,9 @@ defmodule MedFabric.Preview.Feed do
         {:reply, {:error, :reservation_lost}, state}
     end
   end
+
+  def handle_cast({:cancel_action, key, token, caller}, state),
+    do: {:noreply, release_action(state, key, token, caller)}
 
   def handle_cast({:release, key, ticket}, state),
     do: {:noreply, remove(state, key, ticket, false)}
@@ -401,42 +383,22 @@ defmodule MedFabric.Preview.Feed do
   end
 
   defp sweep_keyed_actions(state) do
-    feed_pid = self()
-
-    next =
-      Enum.reduce(:ets.match_object(@table, {{:action, :_}, :_, :_, :_}), state, fn
-        {{:action, key}, index, token, owner}, acc when owner != feed_pid ->
-          if Process.alive?(owner) do
+    Enum.reduce(state.actions, state, fn
+      {key, {_token, owner}}, acc ->
+        cond do
+          Process.alive?(owner) ->
             acc
-          else
-            case acc.entries[key] do
-              %{media: :active} = entry ->
-                remove(acc, key, entry.ticket, true)
 
-              _ ->
-                delete_action_pair(key, index, token)
-                acc
-            end
-          end
+          match?(%{media: :active}, acc.entries[key]) ->
+            remove(acc, key, acc.entries[key].ticket, false)
 
-        _, acc ->
-          acc
-      end)
+          true ->
+            %{acc | actions: Map.delete(acc.actions, key)}
+        end
 
-    # Clean up any partial orphaned :signal slots whose action row is absent.
-    live_indices =
-      for {{:action, _}, idx, _, _} <- :ets.match_object(@table, {{:action, :_}, :_, :_, :_}),
-          into: MapSet.new(),
-          do: idx
-
-    for {{:slot, :signal, index}, token, owner} <-
-          :ets.match_object(@table, {{:slot, :signal, :_}, :_, :_}),
-        owner != feed_pid and not MapSet.member?(live_indices, index) and
-          not Process.alive?(owner) do
-      :ets.select_delete(@table, [{{{:slot, :signal, index}, token, owner}, [], [true]}])
-    end
-
-    next
+      {_key, :quarantined}, acc ->
+        acc
+    end)
   end
 
   defp sweep_pending_wakes(now, wall) do
@@ -451,22 +413,10 @@ defmodule MedFabric.Preview.Feed do
     end
   end
 
-  defp delete_action_pair(key, index, token) do
-    :ets.select_delete(@table, [{{{:action, key}, index, token, :_}, [], [true]}])
-    :ets.select_delete(@table, [{{{:slot, :signal, index}, token, :_}, [], [true]}])
-  end
-
-  defp quarantine_action_pair(key) do
-    case :ets.lookup(@table, {:action, key}) do
-      [{{:action, ^key}, index, token, _owner}] ->
-        :ets.insert(@table, [
-          {{:slot, :signal, index}, token, self()},
-          {{:action, key}, index, token, self()}
-        ])
-
-      _ ->
-        :ok
-    end
+  defp release_action(state, key, token, caller) do
+    if state.actions[key] == {token, caller},
+      do: %{state | actions: Map.delete(state.actions, key)},
+      else: state
   end
 
   defp reserve_entry(state, key, nil, source, count, create?) do
@@ -578,8 +528,16 @@ defmodule MedFabric.Preview.Feed do
         :ets.delete(@table, {:peer, key})
 
         if from_down? or is_nil(entry.pid) or not Process.alive?(entry.pid) do
-          quarantine_action_pair(key)
-          %{state | entries: Map.put(state.entries, key, %{entry | pid: nil, retiring: true})}
+          actions =
+            if Map.has_key?(state.actions, key),
+              do: Map.put(state.actions, key, :quarantined),
+              else: state.actions
+
+          %{
+            state
+            | actions: actions,
+              entries: Map.put(state.entries, key, %{entry | pid: nil, retiring: true})
+          }
         else
           # The peer process is still alive and owns cleanup; keep entry.pid so it can
           # report media_quiescent/3 and cleanly release capacity after native teardown.
@@ -591,13 +549,14 @@ defmodule MedFabric.Preview.Feed do
         :ets.delete(@table, {:peer, key})
         :ets.delete(@table, {:rate, key, ticket})
 
-        case :ets.lookup(@table, {:action, key}) do
-          [{{:action, ^key}, index, token, _}] -> delete_action_pair(key, index, token)
-          _ -> :ok
-        end
-
         refs = Map.reject(state.refs, &release_ref(&1, {key, ticket}))
-        %{state | entries: Map.delete(state.entries, key), refs: refs}
+
+        %{
+          state
+          | actions: Map.delete(state.actions, key),
+            entries: Map.delete(state.entries, key),
+            refs: refs
+        }
 
       _ ->
         state

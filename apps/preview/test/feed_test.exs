@@ -140,16 +140,12 @@ defmodule MedFabric.Preview.FeedTest do
     assert Feed.enter(key, token)
     refute Feed.enter(key, make_ref())
 
-    count_slots = fn ->
-      length(:ets.match_object(:mf_preview_feed, {{:slot, :signal, :_}, :_, :_}))
-    end
-
-    before = count_slots.()
     assert :ok = Feed.leave(key, make_ref())
-    assert count_slots.() == before
+    refute Feed.enter(key, make_ref())
     assert :ok = Feed.leave(key, token)
     assert :ok = Feed.leave(key, token)
-    assert count_slots.() == before - 1
+    assert Feed.enter(key, token)
+    assert :ok = Feed.leave(key, token)
 
     slots =
       for n <- 1..4, do: {{"global", "viewer-#{n}", "session"}, make_ref()}
@@ -160,6 +156,21 @@ defmodule MedFabric.Preview.FeedTest do
     after
       for {id, ref} <- slots, do: Feed.leave(id, ref)
     end
+  end
+
+  test "a timed-out signaling request cannot reserve capacity after its caller continues" do
+    key = {"late", "viewer", "session"}
+    :ok = :sys.suspend(Feed)
+
+    try do
+      refute Feed.enter(key, make_ref())
+    after
+      :ok = :sys.resume(Feed)
+    end
+
+    token = make_ref()
+    assert Feed.enter(key, token)
+    assert :ok = Feed.leave(key, token)
   end
 
   test "latest slots retain full source identity across peer replacement", %{config: config} do
