@@ -166,10 +166,18 @@ class Reader:
     def send(self):
         self.socket.sendall(self.request)
 
-    def headers(self):
+    def receive(self, size, deadline):
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MeasurementError("reader exceeded its original measurement deadline")
+            self.socket.settimeout(remaining)
+        return self.socket.recv(size)
+
+    def headers(self, deadline=None):
         data = bytearray()
         while not data.endswith(b"\r\n\r\n"):
-            part = self.socket.recv(1)
+            part = self.receive(1, deadline)
             if not part:
                 raise MeasurementError("connection ended before response headers")
             data += part
@@ -202,9 +210,7 @@ class Reader:
         remaining = size
         digest = hashlib.sha256()
         while remaining:
-            if time.monotonic() >= deadline:
-                raise MeasurementError("reader exceeded its original measurement deadline")
-            part = self.socket.recv(min(chunk, remaining))
+            part = self.receive(min(chunk, remaining), deadline)
             if not part:
                 raise MeasurementError("response truncated")
             digest.update(part)
@@ -324,7 +330,7 @@ def run(args):
         third = Reader(request)
         try:
             third.send()
-            status, headers, size = third.headers()
+            status, headers, size = third.headers(deadline)
             if status != 503 or headers.get("cache-control") != "no-store":
                 raise MeasurementError("third request was not 503 no-store while both admissions were held")
             if size > 65536:
@@ -351,7 +357,7 @@ def run(args):
             raise MeasurementError("actual urgent stop was not confirmed inside its control budget")
 
         def finish(reader):
-            status, headers, size = reader.headers()
+            status, headers, size = reader.headers(deadline)
             if (status != 200 or headers.get("cache-control") != "no-store" or size <= 44
                     or not headers.get("content-type", "").lower().startswith("audio/wav")):
                 raise MeasurementError("admitted reader did not produce a real complete WAV response")
@@ -367,7 +373,7 @@ def run(args):
             raise MeasurementError("HTTP response differs from the actual independently verified WAV projection")
         # Keep the first HTTP owner alive and use its existing connection again.
         readers[0].send()
-        status, headers, size = readers[0].headers()
+        status, headers, size = readers[0].headers(deadline)
         if (status != 200 or headers.get("cache-control") != "no-store"
                 or not headers.get("content-type", "").lower().startswith("audio/wav")):
             raise MeasurementError("keep-alive owner did not return its prior reservation")

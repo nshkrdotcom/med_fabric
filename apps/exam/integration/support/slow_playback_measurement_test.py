@@ -71,6 +71,14 @@ class DriverTests(unittest.TestCase):
         finally:
             reader.close()
 
+    def test_expired_header_deadline_fails_before_waiting_for_bytes(self):
+        reader = DRIVER.Reader(self.request())
+        try:
+            with self.assertRaisesRegex(DRIVER.MeasurementError, "deadline"):
+                reader.headers(time.monotonic() - 1)
+        finally:
+            reader.close()
+
     def test_ambiguous_response_framing_fails(self):
         reader = DRIVER.Reader(self.request("/duplicate-length"))
         try:
