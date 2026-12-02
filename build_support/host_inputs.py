@@ -410,7 +410,8 @@ def prepare(name):
                     flags = ["--enable-openssl"] if name == "libsrtp" else ["--enable-shared", "--disable-static", "--disable-doc", "--disable-extra-programs"]
                     env["CFLAGS"] = (env.get("CFLAGS", "") + " -fPIC").strip()
                     run(["./configure", f"--prefix={final}", *flags], cwd=src, env=env, timeout=180)
-                    run([make], cwd=src, env=env, timeout=900)
+                    targets = ["shared_library"] if name == "libsrtp" else []
+                    run([make, *targets], cwd=src, env=env, timeout=900)
                     run([make, f"DESTDIR={destdir}", "install"], cwd=src, env=env, timeout=180)
                 files = native_output_files(output)
                 if name == "coturn":
