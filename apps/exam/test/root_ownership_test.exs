@@ -80,10 +80,13 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     end
   end
 
-  test "worker death after physical writer admission retains the job and fail-stops shutdown", %{root: root} do
+  test "worker death after physical writer admission retains the job and fail-stops shutdown", %{
+    root: root
+  } do
     executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
     paths = Enum.map(:code.get_path(), &List.to_string/1)
     fixture = Path.expand("../integration/support/fixtures.exs", __DIR__)
+
     script = """
     Code.require_file(#{inspect(fixture)})
     root = #{inspect(root)}
@@ -118,7 +121,10 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     GenServer.stop(owner, :shutdown, 35_000)
     System.halt(20)
     """
-    {_output, status} = System.cmd(executable, ["-pa"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
+
+    {_output, status} =
+      System.cmd(executable, ["-pa"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
+
     assert status == 1
   end
 
@@ -159,7 +165,15 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     }
 
     state = %{
-      context: %{db: %Postgres{pool: nil, lane: :control, admission: {&DeviceRootLock.acquire_control(owner, &1, &2), &DeviceRootLock.return_control(owner, &1)}}},
+      context: %{
+        db: %Postgres{
+          pool: nil,
+          lane: :control,
+          admission:
+            {&DeviceRootLock.acquire_control(owner, &1, &2),
+             &DeviceRootLock.return_control(owner, &1)}
+        }
+      },
       principal: %{kind: :device},
       bind: %{id: "a"},
       binding: binding,

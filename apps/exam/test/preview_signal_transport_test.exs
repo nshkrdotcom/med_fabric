@@ -66,26 +66,41 @@ defmodule MedFabric.Exam.PreviewSignalTransportTest do
   defp stalled_request(operation) do
     {:ok, listener} =
       :gen_tcp.listen(0, [:binary, active: false, packet: :raw, ip: {127, 0, 0, 1}])
+
     {:ok, {_, port}} = :inet.sockname(listener)
-    config = %{url: "http://127.0.0.1:#{port}", secret: String.duplicate("x", 32), signal_workers: 1}
+
+    config = %{
+      url: "http://127.0.0.1:#{port}",
+      secret: String.duplicate("x", 32),
+      signal_workers: 1
+    }
+
     [spec] = PreviewGateway.children(%{}, config)
     start_supervised!(spec)
     test = self()
-    server = spawn(fn ->
-      {:ok, socket} = :gen_tcp.accept(listener, 2_000)
-      {:ok, header} = request(socket, <<>>)
-      true = String.starts_with?(header, "POST /#{operation} HTTP/1.1\r\n")
-      send(test, {:request_waiting, self()})
-      receive do
-        :respond -> respond(socket, true, false)
-      after
-        15_000 -> :gen_tcp.close(socket)
-      end
-    end)
-    {caller, monitor} = spawn_monitor(fn ->
-      result = PreviewGateway.request(config, operation, "signal-fixture", "{}", "application/json")
-      send(test, {:proxy_result, self(), result})
-    end)
+
+    server =
+      spawn(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener, 2_000)
+        {:ok, header} = request(socket, <<>>)
+        true = String.starts_with?(header, "POST /#{operation} HTTP/1.1\r\n")
+        send(test, {:request_waiting, self()})
+
+        receive do
+          :respond -> respond(socket, true, false)
+        after
+          15_000 -> :gen_tcp.close(socket)
+        end
+      end)
+
+    {caller, monitor} =
+      spawn_monitor(fn ->
+        result =
+          PreviewGateway.request(config, operation, "signal-fixture", "{}", "application/json")
+
+        send(test, {:proxy_result, self(), result})
+      end)
+
     {caller, monitor, server, listener}
   end
 

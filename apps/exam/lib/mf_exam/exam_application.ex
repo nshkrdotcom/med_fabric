@@ -12,7 +12,7 @@ defmodule MedFabric.Exam.Application do
     PreviewGateway
   }
 
-  alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres}
+  alias MedFabric.Store.{Encounters, Postgres}
   @asset_revision "0.5.0"
   @asset_hashes %{
     "exam.js" => "5e6f2a773166041b2347dc7b77fce8ae415e7872bf9f1860d7f7287670ba9f4d",
@@ -122,7 +122,7 @@ defmodule MedFabric.Exam.Application do
                true <- size in 1..262_144,
                {:ok, bytes} <- File.read(path),
                true <- byte_size(bytes) == size do
-            AcquisitionSessions.hash(bytes) == expected
+            MedEx.Serialization.sha256(bytes) == expected
           else
             _ -> false
           end

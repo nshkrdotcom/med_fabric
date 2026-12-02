@@ -244,7 +244,7 @@ read back on a later scan. Once physical admission starts, that special case
 no longer applies.
 
 The source tests include real SQL barriers and separately identified in-memory
-source instrumentation. `integration/support/source_barrier.exs` reports the
+source instrumentation. `ops/test_support/source_barrier.exs` reports the
 actual source and instrumented BEAM hashes at execution. These are test builds,
 not unchanged installed-artifact evidence. Run the same cases through ordinary
 installed consumers and the existing external-fault lanes before release.
@@ -265,12 +265,8 @@ The UI, channel, review and proxy membership reads retain their original
 clinical access checks and use that read lane.
 
 Conditional readiness changes are not shipped without the required baseline
-fault evidence. `integration/background_isolation_test.exs` now pauses the
-actual application recovery boundary during a `rest_for_one` database restart
-and verifies schema/recovery precede Endpoint/background readiness. Run it on
-the pinned baseline and target. The standalone
-`apps/exam/test/characterization/readiness_restart.exs` runs from either tree's
-`apps/exam` directory with `mix run --no-start /candidate/path/to/readiness_restart.exs`;
-it uses that selected tree's fixtures and dependency closure. Preserve the
-printed source/BEAM identity and actual barrier result. `integration/explicit_root_expiry_test.exs`
-exercises the mandatory explicit-root cleanup and stale monitor/token fencing.
+fault evidence. `integration/background_isolation_test.exs` pauses the actual
+application recovery boundary during a `rest_for_one` database restart and
+verifies schema/recovery precede Endpoint/background readiness.
+`integration/explicit_root_expiry_test.exs` exercises the mandatory explicit-root
+cleanup and stale monitor/token fencing.

@@ -118,7 +118,8 @@ defmodule MedFabric.ExamWeb.DeviceLive do
                s.assigns.enc,
                id,
                s.assigns.actor,
-               row.digest
+               row.digest,
+               MedFabric.Store.AcquisitionSessions.manifest_body_limit()
              ) do
         AcquisitionWorkflow.band(manifest, index)
       else

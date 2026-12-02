@@ -74,7 +74,16 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
                terminal.fence
              ])
 
-    {:ok, manifest} = AcquisitionManifest.promoted(c, "encounter", bind.id, "clinician", digest)
+    {:ok, manifest} =
+      AcquisitionManifest.promoted(
+        c,
+        "encounter",
+        bind.id,
+        "clinician",
+        digest,
+        S.manifest_body_limit()
+      )
+
     assert manifest["schema"] == "medfabric.acquisition-manifest.v3"
     [segment] = manifest["streams"]["audio"]["index"]["segments"]
 
@@ -190,7 +199,17 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     {:ok, :ok} = Encounters.close(c.db, "encounter", "clinician")
     assert :ok = AcquisitionExpiry.sweep_one(c, bind.id)
     assert {:ok, digest} = IntegrationFixtures.run_finalization(c, bind.id)
-    {:ok, manifest} = AcquisitionManifest.promoted(c, "encounter", bind.id, "clinician", digest)
+
+    {:ok, manifest} =
+      AcquisitionManifest.promoted(
+        c,
+        "encounter",
+        bind.id,
+        "clinician",
+        digest,
+        S.manifest_body_limit()
+      )
+
     assert manifest["streams"]["audio"] == %{"state" => "no_evidence"}
 
     assert [[0]] =
@@ -294,7 +313,9 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     assert {:ok, :ok} =
              S.verification_resource_refused(c.db, bind.id, :verification_resource_capacity)
 
-    assert {:ok, %{attempt: 2}} = S.begin_verification(c.db, bind.id, System.monotonic_time(:millisecond) + 300_000)
+    assert {:ok, %{attempt: 2}} =
+             S.begin_verification(c.db, bind.id, System.monotonic_time(:millisecond) + 300_000)
+
     assert {:ok, :ok} = S.verification_failed(c.db, bind.id, :verification_failed, true)
     assert {:ok, "verification_blocked"} = S.phase(c.db, bind.id)
 

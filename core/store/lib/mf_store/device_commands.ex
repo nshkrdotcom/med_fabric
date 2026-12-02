@@ -43,7 +43,7 @@ defmodule MedFabric.Store.DeviceCommands do
           "watermarks" => Map.new(watermarks, fn {k, v} -> {k, to_string(v)} end)
         }
 
-        fingerprint = S.hash(MedEx.CanonicalJSON.encode(request))
+        fingerprint = MedEx.Serialization.sha256(MedEx.CanonicalJSON.encode(request))
 
         state = %ControlInterlock{
           target: "handheld_monitor",

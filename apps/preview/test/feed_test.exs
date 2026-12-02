@@ -39,7 +39,11 @@ defmodule MedFabric.Preview.FeedTest do
       |> Plug.Conn.put_req_header("x-descriptor-ref", String.duplicate("a", 64))
 
     assert Endpoint.call(signed, config).status == 200
-    assert :ets.match_object(:mf_preview_feed, {{:frame, :_, :_}, :_, :_, :_, :_}) == []
+
+    assert Enum.all?(
+             :ets.match_object(:mf_preview_feed, {{:peer, :_}, :_, :_, :_, :_, :_, :_}),
+             &(elem(&1, 5) == nil)
+           )
 
     assert Endpoint.call(Plug.Conn.put_req_header(signed, "x-generation", "01"), config).status ==
              403
@@ -135,12 +139,17 @@ defmodule MedFabric.Preview.FeedTest do
     key = {"budget", "viewer", "session"}
     assert Feed.enter(key, token)
     refute Feed.enter(key, make_ref())
-    before = :ets.lookup_element(:mf_preview_feed, :signal_requests, 2)
+
+    count_slots = fn ->
+      length(:ets.match_object(:mf_preview_feed, {{:slot, :signal, :_}, :_, :_}))
+    end
+
+    before = count_slots.()
     assert :ok = Feed.leave(key, make_ref())
-    assert :ets.lookup_element(:mf_preview_feed, :signal_requests, 2) == before
+    assert count_slots.() == before
     assert :ok = Feed.leave(key, token)
     assert :ok = Feed.leave(key, token)
-    assert :ets.lookup_element(:mf_preview_feed, :signal_requests, 2) == before - 1
+    assert count_slots.() == before - 1
 
     slots =
       for n <- 1..4, do: {{"global", "viewer-#{n}", "session"}, make_ref()}

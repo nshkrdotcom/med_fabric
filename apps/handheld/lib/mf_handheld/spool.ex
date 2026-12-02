@@ -1321,13 +1321,7 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp sync_dir!(dir) do
-    {:ok, fd} = :file.open(String.to_charlist(dir), [:read, :raw, :directory])
-
-    try do
-      :ok = :file.sync(fd)
-    after
-      :file.close(fd)
-    end
+    :ok = MedEx.Storage.File.sync_directory(dir)
   end
 
   defp lock(root) do

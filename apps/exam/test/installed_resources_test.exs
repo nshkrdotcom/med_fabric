@@ -27,6 +27,7 @@ defmodule MedFabric.Exam.InstalledResourcesTest do
     executable = System.find_executable("elixir") || flunk("Elixir executable required")
     paths = Enum.map(:code.get_path(), &to_string/1)
     source = Application.app_dir(:mf_exam, "priv/static")
+
     script = """
     :ok = Application.load(:mf_exam)
     :ok = MedFabric.Exam.Application.resources(#{inspect(source)})
@@ -37,7 +38,12 @@ defmodule MedFabric.Exam.InstalledResourcesTest do
     {:error, :installed_assets_mismatch} = MedFabric.Exam.Application.resources(#{inspect(source)})
     nil = Process.whereis(MedFabric.ExamWeb.Endpoint)
     """
-    {output, status} = System.cmd(executable, ["-pa"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
+
+    {output, status} =
+      System.cmd(executable, Enum.flat_map(paths, &["-pa", &1]) ++ ["-e", script],
+        stderr_to_stdout: true
+      )
+
     assert status == 0, output
   end
 end

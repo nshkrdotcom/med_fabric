@@ -7,7 +7,7 @@ defmodule MedFabric.Store.DeviceSessions do
     S.rows(
       db,
       "INSERT INTO device_credentials(device_id,token_hash) VALUES($1,$2) ON CONFLICT(device_id) DO UPDATE SET token_hash=EXCLUDED.token_hash WHERE device_credentials.token_hash=EXCLUDED.token_hash RETURNING device_id",
-      [id, S.hash(token)]
+      [id, MedEx.Serialization.sha256(token)]
     ) == [[id]]
   end
 
@@ -17,7 +17,7 @@ defmodule MedFabric.Store.DeviceSessions do
     case S.rows(
            db,
            "SELECT device_id FROM device_credentials WHERE token_hash=$1 AND NOT revoked",
-           [S.hash(token)]
+           [MedEx.Serialization.sha256(token)]
          ) do
       [[id]] -> {:ok, id}
       _ -> {:error, :denied}

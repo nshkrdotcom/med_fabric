@@ -14,7 +14,10 @@ defmodule MedFabric.InstalledContracts do
       {MedEx.Storage.EffectiveUID, :resolve, 0},
       {MedEx.Storage.RootAuthority, :request, 2},
       {MedEx.Storage.RootAuthority, :check, 3},
-      {MedEx.Storage.File, :read_verified_index, 4}
+      {MedEx.Storage.RootAuthority, :trusted_directory_stat?, 3},
+      {MedEx.Storage.File, :read_verified_index, 4},
+      {MedEx.Storage.File, :sync_directory, 1},
+      {MedEx.Storage.File, :read_bounded_regular_file, 2}
     ]
 
     for {module, name, arity} <- sdk ++ required(role), do: exported!(module, name, arity)
@@ -78,6 +81,8 @@ defmodule MedFabric.InstalledContracts do
       {MedFabric.Exam.AcquisitionWorkflow, :with_segment, 9},
       {MedFabric.Exam.AcquisitionManifest, :run, 3},
       {MedFabric.Exam.AcquisitionManifest, :verify_inputs, 4},
+      {MedFabric.Exam.AcquisitionManifest, :promoted, 6},
+      {MedFabric.Store.AcquisitionSessions, :manifest, 6},
       {MedFabric.Store.AcquisitionSessions, :begin_verification, 3},
       {MedFabric.Store.AcquisitionSessions, :reserve_settlement_attempt, 3},
       {MedFabric.Store.AcquisitionSessions, :promote, 4}
@@ -89,11 +94,15 @@ defmodule MedFabric.InstalledContracts do
   defp retired("exam"),
     do: [
       {MedFabric.Exam.DeviceRootLock, :control, 4},
+      {MedFabric.Exam.DeviceRootLock, :sync_directory, 1},
       {MedFabric.Exam.AcquisitionWorkflow, :segment, 8},
       {MedFabric.Exam.AcquisitionWorkflow, :unregister, 1},
       {MedFabric.Exam.AcquisitionManifest, :run, 2},
       {MedFabric.Exam.AcquisitionManifest, :verify_inputs, 2},
       {MedFabric.Exam.AcquisitionManifest, :verify_inputs, 3},
+      {MedFabric.Exam.AcquisitionManifest, :promoted, 5},
+      {MedFabric.Store.AcquisitionSessions, :hash, 1},
+      {MedFabric.Store.AcquisitionSessions, :manifest, 5},
       {MedFabric.Store.AcquisitionSessions, :begin_verification, 2},
       {MedFabric.Store.AcquisitionSessions, :reserve_settlement_attempt, 4},
       {MedFabric.Store.AcquisitionSessions, :promote, 3}

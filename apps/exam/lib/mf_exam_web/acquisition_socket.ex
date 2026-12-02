@@ -78,7 +78,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
          true <- PersistedFrame.valid?(frame) do
       operation = %{
         id: "frame-#{frame.sequence}-#{frame.first_sample}",
-        fingerprint: S.hash(raw),
+        fingerprint: MedEx.Serialization.sha256(raw),
         bytes: byte_size(raw),
         kind: :frame,
         first_sequence: frame.sequence,
@@ -291,7 +291,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
       operation = %{
         id: "gap-" <> msg["id"],
-        fingerprint: S.hash(MedEx.CanonicalJSON.encode(fields)),
+        fingerprint: MedEx.Serialization.sha256(MedEx.CanonicalJSON.encode(fields)),
         bytes: byte_size(raw),
         kind: :gap,
         first_sequence: first_sequence,

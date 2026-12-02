@@ -100,9 +100,20 @@ launcher="$fabric/ops/qualify_release.sh"
 if $all || [[ -n $sdk ]]; then
   sdk=$(realpath -e -- "${sdk:-$fabric/../med_ex}")
   [[ -z $(git -C "$sdk" status --porcelain) ]] || fail 'Commit reviewed SDK source and genuine locks first'
+  # Editing owner for all 13 mirrored standalone tooling pairs is med_ex;
+  # med_fabric carries exact local copies for standalone operation.
   cmp -- "$fabric/build_support/release_matrix.json" "$sdk/build_support/release_matrix.json"
   cmp -- "$fabric/build_support/host_inputs.py" "$sdk/build_support/host_inputs.py"
+  cmp -- "$fabric/build_support/host_inputs_test.py" "$sdk/build_support/host_inputs_test.py"
   cmp -- "$fabric/build_support/archive_registry.exs" "$sdk/build_support/archive_registry.exs"
+  cmp -- "$fabric/build_support/check_srtp_source.sh" "$sdk/build_support/check_srtp_source.sh"
+  cmp -- "$fabric/build_support/prepare_srtp_input.sh" "$sdk/build_support/prepare_srtp_input.sh"
+  cmp -- "$fabric/build_support/receipt_fixture.sh" "$sdk/build_support/receipt_fixture.sh"
+  cmp -- "$fabric/build_support/seed_srtp.exs" "$sdk/build_support/seed_srtp.exs"
+  cmp -- "$fabric/build_support/stage_srtp_payload.py" "$sdk/build_support/stage_srtp_payload.py"
+  cmp -- "$fabric/build_support/stage_srtp_payload_test.py" "$sdk/build_support/stage_srtp_payload_test.py"
+  cmp -- "$fabric/build_support/docs_hook.html" "$sdk/build_support/docs_hook.html"
+  cmp -- "$fabric/ops/detached_artifacts.exs" "$sdk/build_support/detached_artifacts.exs"
   cmp -- "$fabric/build_support/opus-SHA256SUMS" "$sdk/extensions/med_ex_opus/c_src/vendor/SHA256SUMS"
   cmp -- "$fabric/ops/with_enospc_fixture.sh" "$sdk/qualification/with_enospc_fixture.sh"
   cmp -- "$fabric/apps/exam/test/fixtures/receipt_vectors_v3.json" "$sdk/core/med_core/test/fixtures/receipt_vectors_v3.json"

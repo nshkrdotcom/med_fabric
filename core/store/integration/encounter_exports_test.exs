@@ -223,7 +223,7 @@ defmodule MedFabric.Store.EncounterExportsTest do
                version: "store-pin-fixture-v2",
                resource: resource,
                bytes: bytes,
-               fingerprint: AcquisitionSessions.hash(bytes),
+               fingerprint: MedEx.Serialization.sha256(bytes),
                qualified: false,
                qualification_ref: nil
              })

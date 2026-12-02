@@ -10,8 +10,10 @@ defmodule MedFabric.Exam.Context do
                 verification_workers: 2
               ]
 
-  def effects(%{db: %Postgres{lane: :control, pool: control},
-                effect_db: %Postgres{lane: :effect, admission: nil, pool: effect} = db})
+  def effects(%{
+        db: %Postgres{lane: :control, pool: control},
+        effect_db: %Postgres{lane: :effect, admission: nil, pool: effect} = db
+      })
       when effect != control, do: db
 
   def effects(%{db: %Postgres{}}),

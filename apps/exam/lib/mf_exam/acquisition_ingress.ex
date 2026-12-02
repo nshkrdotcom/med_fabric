@@ -187,15 +187,16 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
   defp operation(s, {:frame, raw}) do
     with {:ok, wire} <- FrameV1.decode(raw),
-         true <-
-           PersistedFrame.valid?(wire) and wire.stream_number == s.attempt.number and
-             wire.source_epoch == s.spec.source_epoch,
+         true <- PersistedFrame.valid?(wire),
          {:ok, frame} <- FrameV1.bind(wire, s.attempt.number, s.spec),
          {:ok, %Staged{} = staged} <- StreamWriter.push(s.writer, s.attempt.fence, frame, @wait) do
       latest = if staged.classification == :fresh, do: raw, else: s.latest
       staged_result(%{s | latest: latest}, staged, false)
     else
       false ->
+        {:refused, :invalid_frame, s}
+
+      {:error, reason} when reason in [:unbound_handle, :descriptor_mismatch] ->
         {:refused, :invalid_frame, s}
 
       {:error, :duplicate_conflict} ->
@@ -600,7 +601,14 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       {:error, :prior_effect_not_quiescent}
   end
 
-  def recover_previous(context, id, name, spec, attempts, deadline \\ System.monotonic_time(:millisecond) + 300_000)
+  def recover_previous(
+        context,
+        id,
+        name,
+        spec,
+        attempts,
+        deadline \\ System.monotonic_time(:millisecond) + 300_000
+      )
 
   def recover_previous(_, _, _, _, [], _), do: {:ok, nil}
 
@@ -608,11 +616,15 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     dir = AcquisitionManifest.attempt_dir(context, id, name, attempt.fence)
 
     cond do
-      System.monotonic_time(:millisecond) >= deadline -> {:error, :verification_deadline}
+      System.monotonic_time(:millisecond) >= deadline ->
+        {:error, :verification_deadline}
+
       is_nil(attempt.receipt) and
-         File.lstat(Path.join(dir, "stream.mejournal")) == {:error, :enoent} ->
+          File.lstat(Path.join(dir, "stream.mejournal")) == {:error, :enoent} ->
         recover_unpublished(context, id, name, spec, dir, attempt, rest, deadline)
-      true -> recover_published(context, id, dir, spec, attempt, deadline)
+
+      true ->
+        recover_published(context, id, dir, spec, attempt, deadline)
     end
   end
 
@@ -702,9 +714,11 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   def acquire_gate(context, id, name, deadline \\ System.monotonic_time(:millisecond) + 300_000) do
     key = {id, name}
 
-    result = if System.monotonic_time(:millisecond) < deadline,
-      do: DeviceRootLock.gate(context.root_owner, key),
-      else: {:error, :verification_deadline}
+    result =
+      if System.monotonic_time(:millisecond) < deadline,
+        do: DeviceRootLock.gate(context.root_owner, key),
+        else: {:error, :verification_deadline}
+
     case result do
       :ok ->
         :ok
@@ -730,9 +744,11 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
   def quiesce(context, id, streams, deadline \\ System.monotonic_time(:millisecond) + 300_000) do
     Enum.reduce_while(Enum.sort(streams), :ok, fn name, :ok ->
-      result = if System.monotonic_time(:millisecond) < deadline,
-        do: quiesce_stream(context, id, name, deadline),
-        else: {:error, :verification_deadline}
+      result =
+        if System.monotonic_time(:millisecond) < deadline,
+          do: quiesce_stream(context, id, name, deadline),
+          else: {:error, :verification_deadline}
+
       if result == :ok, do: {:cont, :ok}, else: {:halt, result}
     end)
   end

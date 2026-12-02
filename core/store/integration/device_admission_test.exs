@@ -185,7 +185,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
                    hello["boot"],
                    "Synthetic anterior site",
                    hello["descriptors"],
-                   AcquisitionSessions.hash("initial_fixture_lease")
+                   MedEx.Serialization.sha256("initial_fixture_lease")
                  ]
                )
 

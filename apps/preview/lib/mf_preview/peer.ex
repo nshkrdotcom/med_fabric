@@ -21,9 +21,14 @@ defmodule MedFabric.Preview.Peer do
     deadline = min(grant.deadline, now() + action_budget(operation))
 
     cond do
-      now() >= deadline or not current?(grant) -> {:error, :expired}
-      Feed.enter(key, token) -> start_request(key, token, operation, grant, body, config, deadline)
-      true -> {:error, :busy}
+      now() >= deadline or not current?(grant) ->
+        {:error, :expired}
+
+      Feed.enter(key, token) ->
+        start_request(key, token, operation, grant, body, config, deadline)
+
+      true ->
+        {:error, :busy}
     end
   catch
     :exit, reason ->
@@ -495,6 +500,7 @@ defmodule MedFabric.Preview.Peer do
 
       {:error, reason, cleanup} ->
         LogPrivacy.failure("peer_negotiate", reason)
+
         {:stop, :normal, {:error, reason},
          %{stopped | media_unknown: cleanup == :unknown, cleanup: cleanup}}
     end

@@ -257,7 +257,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call(
-        {:reserve_resources, id, fence, bytes, entries, token, epoch, disk_bytes, disk_entries, purpose},
+        {:reserve_resources, id, fence, bytes, entries, token, epoch, disk_bytes, disk_entries,
+         purpose},
         {owner, _},
         s
       ) do
@@ -267,22 +268,31 @@ defmodule MedFabric.Exam.DeviceRootLock do
     retained =
       Enum.reduce(s.resources, {0, 0}, fn {_, r}, {b, e} -> {b + r.bytes, e + r.entries} end)
 
-    eligible = token == s.token and epoch == s.allocation_epoch and
-      AcquisitionSessions.identifier?(id) and AcquisitionSessions.identifier?(fence) and
-      is_integer(bytes) and bytes > 0 and is_integer(entries) and entries > 0 and
-      length(active) < 2 and Enum.all?(active, fn {_, r} -> r.id == id end) and
-      not Map.has_key?(s.resources, fence) and settlement_owner?(s, owner, id, purpose)
+    eligible =
+      token == s.token and epoch == s.allocation_epoch and
+        AcquisitionSessions.identifier?(id) and AcquisitionSessions.identifier?(fence) and
+        is_integer(bytes) and bytes > 0 and is_integer(entries) and entries > 0 and
+        length(active) < 2 and Enum.all?(active, fn {_, r} -> r.id == id end) and
+        not Map.has_key?(s.resources, fence) and settlement_owner?(s, owner, id, purpose)
 
-    disk_fits = disk_bytes + elem(retained, 0) + bytes + map_size(s.jobs) * 201_326_592 <=
-      s.quotas.bytes and
-      disk_entries + elem(retained, 1) + entries + map_size(s.jobs) * 8 <= s.quotas.entries
+    disk_fits =
+      disk_bytes + elem(retained, 0) + bytes + map_size(s.jobs) * 201_326_592 <=
+        s.quotas.bytes and
+        disk_entries + elem(retained, 1) + entries + map_size(s.jobs) * 8 <= s.quotas.entries
 
     memory_fits = memory_fits?(s, :capture, map_size(s.playbacks))
 
     cond do
       eligible and disk_fits and memory_fits ->
-        value = %{id: id, owner: owner, ref: Process.monitor(owner), bytes: bytes,
-                  entries: entries, active: true}
+        value = %{
+          id: id,
+          owner: owner,
+          ref: Process.monitor(owner),
+          bytes: bytes,
+          entries: entries,
+          active: true
+        }
+
         {:reply, :ok, put_in(s.resources[fence], value)}
 
       eligible and disk_fits and purpose != :capture and memory_fits?(s, :capture, 0) ->
@@ -315,8 +325,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call({:verification_slot, id, token, epoch, disk_bytes, disk_entries}, {owner, _}, s) do
     assert_root_trusted!(s)
-    eligible = token == s.token and epoch == s.allocation_epoch and
-      map_size(s.jobs) < verification_limit(s) and not Map.has_key?(s.jobs, id)
+
+    eligible =
+      token == s.token and epoch == s.allocation_epoch and
+        map_size(s.jobs) < verification_limit(s) and not Map.has_key?(s.jobs, id)
+
     fits = verification_fits?(s, disk_bytes, disk_entries, map_size(s.playbacks))
 
     cond do
@@ -333,22 +346,24 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call({:verification_retired, id, owner}, _, s) do
-    tracked = Map.has_key?(s.consumers, owner) or
-      Enum.any?(s.gates, fn {_, v} -> v.owner == owner end) or
-      Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
-      Enum.any?(s.permits, fn {_, v} -> v.owner == owner end)
+    tracked =
+      Map.has_key?(s.consumers, owner) or
+        Enum.any?(s.gates, fn {_, v} -> v.owner == owner end) or
+        Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
+        Enum.any?(s.permits, fn {_, v} -> v.owner == owner end)
+
     {:reply, is_nil(s.jobs[id]) and not tracked and not Process.alive?(owner), s}
   end
 
   def handle_call({:acquire_playback, token, deadline}, {owner, _}, s) do
     assert_root_trusted!(s)
+
     if is_reference(token) and is_integer(deadline) and
          System.monotonic_time(:millisecond) < deadline and
          map_size(s.playbacks) < 2 and
          Enum.all?(s.playbacks, fn {_, v} -> v.owner != owner end) and
          memory_fits?(s, :playback, map_size(s.playbacks)) do
-      {:reply, :ok,
-       put_in(s.playbacks[token], %{owner: owner, ref: Process.monitor(owner)})}
+      {:reply, :ok, put_in(s.playbacks[token], %{owner: owner, ref: Process.monitor(owner)})}
     else
       {:reply, {:error, :playback_busy}, s}
     end
@@ -390,8 +405,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call({operation, path}, {consumer, _}, s)
       when operation in [:med_ex_root_ownership, :med_ex_read_root_ownership] do
-    inside = is_binary(path) and Path.expand(path) == path and
-      (path == s.root or String.starts_with?(path, s.root <> "/"))
+    inside =
+      is_binary(path) and Path.expand(path) == path and
+        (path == s.root or String.starts_with?(path, s.root <> "/"))
 
     cond do
       not trusted_root?(s) ->
@@ -494,7 +510,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
         s
       ) do
     expected =
-      Path.join([s.root, "acquisitions-v3", AcquisitionSessions.hash(id), name]) <>
+      Path.join([s.root, "acquisitions-v3", MedEx.Serialization.sha256(id), name]) <>
         "/"
 
     proof = prefix.provenance
@@ -573,10 +589,12 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   defp settlement_owner?(_, _, _, :capture), do: true
+
   defp settlement_owner?(s, owner, id, {:settlement, name}) do
     match?(%{owner: ^owner}, s.jobs[id]) and
       match?(%{owner: ^owner, poisoned: false}, s.gates[{id, name}])
   end
+
   defp settlement_owner?(_, _, _, _), do: false
 
   defp valid_control_request?(ids, class) do
@@ -615,6 +633,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
     charged = if kind == :capture, do: active, else: map_size(s.resources)
     capturing = map_size(s.sessions) > 0 or active > 0
     headroom = if kind == :playback and capturing and map_size(s.jobs) == 0, do: 1, else: 0
+
     (charged + map_size(s.jobs) + playbacks + 1 + headroom) * 536_870_912 <=
       s.quotas.memory_bytes
   end
@@ -885,7 +904,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
       %{owner: ^owner, ref: ref} ->
         Process.demonitor(ref, [:flush])
         %{s | playbacks: Map.delete(s.playbacks, token)}
-      _ -> s
+
+      _ ->
+        s
     end
   end
 
@@ -1066,14 +1087,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   defp trusted_component?(p, path, uid) do
-    case File.lstat(p) do
-      {:ok, %{type: :directory, uid: owner, mode: mode}} ->
-        if p == path,
-          do: owner == uid and (mode &&& 0o022) == 0,
-          else: owner in [0, uid] and ((mode &&& 0o022) == 0 or (mode &&& 0o1000) != 0)
+    role = if p == path, do: :private, else: :ancestor
 
-      _ ->
-        false
+    case File.lstat(p) do
+      {:ok, stat} -> MedEx.Storage.RootAuthority.trusted_directory_stat?(stat, uid, role)
+      _ -> false
     end
   end
 
@@ -1096,18 +1114,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
-  defp synced({:ok, :ok}, root), do: sync_directory(root)
+  defp synced({:ok, :ok}, root), do: MedEx.Storage.File.sync_directory(root)
   defp synced(error, _), do: error
-
-  def sync_directory(dir) do
-    with {:ok, fd} <- :file.open(String.to_charlist(dir), [:raw, :read, :directory]) do
-      try do
-        :file.sync(fd)
-      after
-        :file.close(fd)
-      end
-    end
-  end
 
   defp verified_quiescence?(proof, s, prefix, expected) do
     proof[:scope] == :full_journal and proof[:root_owner] == self() and

@@ -1,6 +1,6 @@
 defmodule MedFabric.Store.Recovery do
   @moduledoc "Checksummed current-revision recovery inventory. Missing later native facts never become an operator-approved absence."
-  alias MedEx.{CanonicalJSON, Receipt}
+  alias MedEx.{CanonicalJSON, Receipt, Serialization}
   alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedFabric.Store.Postgres
   @maximum_inventory 268_435_456
@@ -50,13 +50,13 @@ defmodule MedFabric.Store.Recovery do
 
       bytes = CanonicalJSON.encode(value)
       if byte_size(bytes) > @maximum_inventory, do: S.abort(tx, :inventory_capacity)
-      %{bytes: bytes, digest: S.hash(bytes), cut_point: lsn}
+      %{bytes: bytes, digest: Serialization.sha256(bytes), cut_point: lsn}
     end)
   end
 
   def inspect_inventory(bytes, digest)
       when is_binary(bytes) and byte_size(bytes) <= @maximum_inventory do
-    with true <- S.hash(bytes) == digest,
+    with true <- Serialization.sha256(bytes) == digest,
          {:ok,
           %{
             "schema" => "medfabric.recovery-inventory.v3",
@@ -281,7 +281,8 @@ defmodule MedFabric.Store.Recovery do
        when is_pid(owner) and is_binary(root) and is_reference(token) and is_list(prefixes) and
               is_map(manifests) do
     if MedEx.Storage.RootAuthority.check(owner, root, %{root: root, token: token}) == :ok,
-      do: :ok, else: {:error, :root_ownership_unverified}
+      do: :ok,
+      else: {:error, :root_ownership_unverified}
   catch
     :exit, _ -> {:error, :root_ownership_unverified}
   end
@@ -315,8 +316,9 @@ defmodule MedFabric.Store.Recovery do
     Enum.each(manifests, fn [id, digest, body] ->
       bytes = proof.manifests[id]
 
-      unless is_binary(bytes) and S.hash(bytes) == digest and CanonicalJSON.encode(body) == bytes,
-        do: S.abort(tx, :manifest_inventory_conflict)
+      unless is_binary(bytes) and Serialization.sha256(bytes) == digest and
+               CanonicalJSON.encode(body) == bytes,
+             do: S.abort(tx, :manifest_inventory_conflict)
     end)
   end
 

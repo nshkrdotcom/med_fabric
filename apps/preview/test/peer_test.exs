@@ -176,17 +176,16 @@ defmodule MedFabric.Preview.PeerTest do
     {_, peer, grant, config} = connect()
     %{peer: rtc, encoder: encoder} = :sys.get_state(peer)
     pc = :sys.get_state(rtc.pid).pc
-    :sys.replace_state(pc, fn state ->
-      Process.flag(:trap_exit, true)
-      state
-    end)
-    :ok = :sys.suspend(pc)
+    wedge_pc(pc)
     :ok = :sys.suspend(rtc.pid)
-    resumer = spawn(fn ->
-      receive do
-        :resume -> :sys.resume(rtc.pid)
-      end
-    end)
+
+    resumer =
+      spawn(fn ->
+        receive do
+          :resume -> :sys.resume(rtc.pid)
+        end
+      end)
+
     Process.send_after(resumer, :resume, 1_200)
     refs = for pid <- [peer, rtc.pid, pc, encoder], do: {Process.monitor(pid), pid}
     started = System.monotonic_time(:millisecond)
@@ -216,11 +215,7 @@ defmodule MedFabric.Preview.PeerTest do
     {_, peer, grant, config} = connect()
     %{peer: rtc} = :sys.get_state(peer)
     pc = :sys.get_state(rtc.pid).pc
-    :sys.replace_state(pc, fn state ->
-      Process.flag(:trap_exit, true)
-      state
-    end)
-    :ok = :sys.suspend(pc)
+    wedge_pc(pc)
     short = %{grant | deadline: System.monotonic_time(:millisecond) + 100}
     assert {:error, :media_outcome_unknown} = Peer.action(short, "close", %{}, config)
     # The request timeout marks retirement; it does not release media capacity.
@@ -232,6 +227,32 @@ defmodule MedFabric.Preview.PeerTest do
 
   test "temporary peer shutdown reserves the full close observation allowance" do
     assert Peer.child_spec(%{})[:shutdown] == 9_000
+  end
+
+  defp wedge_pc(pc) do
+    blocker =
+      spawn(fn ->
+        :sys.replace_state(
+          pc,
+          fn state ->
+            Process.flag(:trap_exit, true)
+
+            receive do
+              :unblock -> state
+            end
+          end,
+          :infinity
+        )
+      end)
+
+    on_exit(fn -> Process.exit(blocker, :kill) end)
+
+    eventually(fn ->
+      match?(
+        [{:trap_exit, true}, {:current_function, {__MODULE__, _, _}}],
+        Process.info(pc, [:trap_exit, :current_function])
+      )
+    end)
   end
 
   defp reset_feed_on_exit do

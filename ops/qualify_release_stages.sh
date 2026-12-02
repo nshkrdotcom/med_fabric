@@ -198,8 +198,8 @@ PYCOMMANDS
       enospc_at 900 "$run/consumers/handheld" env MIX_ENV=prod mix run --no-start "$fabric/ops/installed_contracts.exs" handheld enospc "$fabric"
       ;;
     mf_preview)
-      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/feed_faults.exs
-      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/peer_faults.exs
+      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/feed_concurrency_test.exs
+      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/peer_faults_test.exs
       run_at 600 "$fabric" node ops/browser/preview.mjs --project "$run/consumers/preview" --evidence "$run/preview-direct.json"
       relay=(python3 "$fabric/build_support/host_inputs.py" relay)
       [[ -z "$turnserver" ]] || relay+=(--turnserver "$turnserver")
@@ -258,12 +258,12 @@ if [[ $internal == __* ]]; then
       # phase rather than running its slow cases again in ordinary source tests.
       run_at 5400 "$sdk" build_support/check_consumers.sh --optimized --evidence "$run/sdk-consumer-matrix"
       run_at 5400 "$fabric" "$sdk/build_support/qualify_sources.sh" "$sdk" "$run/fabric-source-lanes" local
-      # Evidence-gated characterizations are explicit files, outside default discovery.
+      # Evidence-gated SDK characterizations and promoted Fabric concurrency suites.
       run_at 600 "$sdk/extensions/med_ex_opus" env MIX_ENV=test elixir "$sdk/build_support/run_project_qc.exs" native_test test/characterization/port_submit.exs
       run_at 600 "$sdk/extensions/med_ex_rtc" env MIX_ENV=test elixir "$sdk/build_support/run_project_qc.exs" native_test test/characterization/lifecycle_faults.exs
-      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/feed_faults.exs
-      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/peer_faults.exs
-      run_at 900 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/preview_gateway_faults.exs
+      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/feed_concurrency_test.exs
+      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/peer_faults_test.exs
+      run_at 900 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/preview_gateway_concurrency_test.exs
       # All remaining fault/integration/native work is deliberately sequential.
       run_at 600 "$sdk" python3 qualification/check_ordering_model.py
       enospc_at 600 "$sdk" env MIX_ENV=test elixir build_support/run_project_qc.exs native_test core/med_capture/test/storage_enospc_test.exs --include enospc
@@ -303,7 +303,7 @@ if [[ $internal == __* ]]; then
     __selected_exam)
       [[ ${MF_SERVICE_STATE:-} == */fabric-qc-services.*/postgres && -d "$MF_SERVICE_STATE/pgdata" ]] || exit 2
       run_at 1800 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test integration --include integration --exclude enospc
-      run_at 900 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/preview_gateway_faults.exs
+      run_at 900 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/preview_gateway_concurrency_test.exs
       enospc_at 900 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test integration/manifest_enospc_test.exs --include integration --include enospc
       run_at 1800 "$fabric" ops/verify_browser.sh --release --installed-consumers "$run/consumers"
       ;;

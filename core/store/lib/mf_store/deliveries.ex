@@ -66,7 +66,7 @@ defmodule MedFabric.Store.Deliveries do
              do: S.abort(tx, :mapping_pinned)
 
       unless is_binary(mapping.bytes) and byte_size(mapping.bytes) <= 1_048_576 and
-               S.hash(mapping.bytes) == mapping.fingerprint and
+               MedEx.Serialization.sha256(mapping.bytes) == mapping.fingerprint and
                mapping.resource["identifier"] == [
                  %{"system" => d.identifier_system, "value" => d.identifier_value}
                ],
@@ -136,8 +136,9 @@ defmodule MedFabric.Store.Deliveries do
       require_claim!(tx, d, claim)
       unless claim_history(tx, d) == :claim_only, do: S.abort(tx, :invalid_claim_history)
 
-      unless is_binary(d.resource_bytes) and S.hash(d.resource_bytes) == d.fingerprint,
-        do: S.abort(tx, :pinned_resource_corrupt)
+      unless is_binary(d.resource_bytes) and
+               MedEx.Serialization.sha256(d.resource_bytes) == d.fingerprint,
+             do: S.abort(tx, :pinned_resource_corrupt)
 
       prior = Enum.reject(attempts(tx, d.id), &(&1.id == claim.attempt_id))
       unless dispatch_allowed?(prior, d.conditional_qualified), do: S.abort(tx, :unsafe_dispatch)

@@ -9,7 +9,9 @@ defmodule MedFabric.Store.AcquisitionSessions do
   @closure_bytes 65_536
   @fact_rows 16_384
   @closure_rows 16
-  def hash(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+  @manifest_db_bytes 134_217_728
+  @list_manifest_budget 16_777_216
+  def manifest_body_limit, do: @manifest_db_bytes
   def nonce, do: :crypto.strong_rand_bytes(24) |> Base.url_encode64(padding: false)
   @doc false
   def rows(tx, sql, args),
@@ -80,7 +82,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
         rows(
           tx,
           "INSERT INTO browser_creations(encounter_id,actor,request_id,page,session_id,acquisition_id,binding_hash,binding_secret) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
-          [enc, actor, request_id, page, session, id, hash(secret), secret]
+          [enc, actor, request_id, page, session, id, Serialization.sha256(secret), secret]
         )
 
         %{acquisition: id, creation: secret, page: page}
@@ -136,7 +138,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
       rows(
         tx,
         "UPDATE acquisition_sessions SET generation=generation+1,lease_hash=$2,connection_state='active',expires_at=LEAST(maximum_at,clock_timestamp()+interval '30 seconds') WHERE id=$1",
-        [id, hash(lease)]
+        [id, Serialization.sha256(lease)]
       )
 
       rows(tx, "UPDATE acquisitions SET state='capturing' WHERE id=$1 AND state='reserved'", [id])
@@ -157,7 +159,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
       rows(
         tx,
         "UPDATE acquisition_sessions SET generation=generation+1,lease_hash=$2,connection_state='active' WHERE id=$1",
-        [id, hash(lease)]
+        [id, Serialization.sha256(lease)]
       )
     end
 
@@ -244,7 +246,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
             hello["boot"],
             site,
             hello["descriptors"],
-            hash(lease)
+            Serialization.sha256(lease)
           ]
         )
 
@@ -289,7 +291,13 @@ defmodule MedFabric.Store.AcquisitionSessions do
     unless rows(
              tx,
              "SELECT acquisition_id FROM browser_creations WHERE acquisition_id=$1 AND actor=$2 AND session_id=$3 AND page=$4 AND binding_hash=$5",
-             [hello["acquisition"], actor, session, hello["boot"], hash(hello["creation"])]
+             [
+               hello["acquisition"],
+               actor,
+               session,
+               hello["boot"],
+               Serialization.sha256(hello["creation"])
+             ]
            ) == [[hello["acquisition"]]], do: abort(tx, :invalid_creation)
 
     "browser microphone"
@@ -351,7 +359,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
         writable!(tx)
         s = snapshot!(tx, bind.id, mode)
 
-        unless s.generation == bind.generation and s.lease_hash == hash(bind.lease) and
+        unless s.generation == bind.generation and
+                 s.lease_hash == Serialization.sha256(bind.lease) and
                  s.principal == bind.principal and s.profile == bind.profile and
                  s.source_kind == to_string(bind.source_kind) and
                  (s.source_kind != "browser" or s.browser_session == bind.browser_session),
@@ -491,7 +500,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   end
 
   defp authorize_binding!(tx, bind, s, mode) do
-    unless same_binding?(s, bind) and hash(bind.lease) == s.lease_hash,
+    unless same_binding?(s, bind) and Serialization.sha256(bind.lease) == s.lease_hash,
       do: abort(tx, :stale_binding)
 
     authorize_source!(tx, s, mode)
@@ -574,7 +583,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
   def disconnected(db, bind) do
     settlement(db, bind.id, fn tx, s ->
-      if s.generation == bind.generation and s.lease_hash == hash(bind.lease),
+      if s.generation == bind.generation and s.lease_hash == Serialization.sha256(bind.lease),
         do:
           rows(
             tx,
@@ -659,13 +668,24 @@ defmodule MedFabric.Store.AcquisitionSessions do
            do: abort(tx, :settlement_not_authorized)
 
     previous = attempts(tx, s.id, stream)
+
     if Enum.any?(previous, &(&1.state in ["open", "unknown"])),
       do: abort(tx, :prior_effect_not_quiescent)
 
     case previous do
-      [%{generation: generation, state: "reserved", receipt: nil, index: nil,
-         digest: nil, terminal_status: nil, terminal_reason: nil} = row | _]
-          when generation == s.generation ->
+      [
+        %{
+          generation: generation,
+          state: "reserved",
+          receipt: nil,
+          index: nil,
+          digest: nil,
+          terminal_status: nil,
+          terminal_reason: nil
+        } = row
+        | _
+      ]
+      when generation == s.generation ->
         {:reused, row}
 
       _ ->
@@ -701,8 +721,17 @@ defmodule MedFabric.Store.AcquisitionSessions do
     )
 
     {:new,
-     %{fence: fence, number: number, generation: generation, receipt: nil, index: nil,
-       digest: nil, state: "reserved", terminal_status: nil, terminal_reason: nil}}
+     %{
+       fence: fence,
+       number: number,
+       generation: generation,
+       receipt: nil,
+       index: nil,
+       digest: nil,
+       state: "reserved",
+       terminal_status: nil,
+       terminal_reason: nil
+     }}
   end
 
   def attempts(tx, id, stream) do
@@ -1132,7 +1161,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
            do: abort(tx, :snapshot_capacity)
 
     freeze_id = nonce()
-    digest = hash(bytes)
+    digest = Serialization.sha256(bytes)
 
     rows(
       tx,
@@ -1234,7 +1263,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
       )
 
     with {:ok, value} <- CanonicalJSON.decode(bytes),
-         true <- hash(bytes) == digest and CanonicalJSON.encode(value) == bytes do
+         true <- Serialization.sha256(bytes) == digest and CanonicalJSON.encode(value) == bytes do
       %{freeze_id: freeze_id, digest: digest, value: value, attempt: attempt}
     else
       _ -> abort(tx, :frozen_input_corrupt)
@@ -1351,8 +1380,10 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defp promote_locked(tx, session, id, proof, deadline) do
     writable!(tx)
 
-    unless MedEx.Storage.RootAuthority.check(proof.root_owner, proof.root,
-             %{root: proof.root, token: proof.root_token}) == :ok,
+    unless MedEx.Storage.RootAuthority.check(proof.root_owner, proof.root, %{
+             root: proof.root,
+             token: proof.root_token
+           }) == :ok,
            do: abort(tx, :root_ownership_lost)
 
     unless rows(
@@ -1491,7 +1522,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defp bounded_reason(reason),
     do: reason |> inspect(limit: 8, printable_limit: 180) |> String.slice(0, 256)
 
-  def manifest(db, enc, id, actor, digest) do
+  def manifest(db, enc, id, actor, digest, max_bytes)
+      when is_integer(max_bytes) and max_bytes > 0 do
     Postgres.transaction(
       db,
       fn tx ->
@@ -1499,8 +1531,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
         case rows(
                tx,
-               "SELECT body FROM acquisition_manifests WHERE encounter_id=$1 AND acquisition_id=$2 AND digest=$3",
-               [enc, id, digest]
+               "SELECT body FROM acquisition_manifests WHERE encounter_id=$1 AND acquisition_id=$2 AND digest=$3 AND octet_length(body::text)<=$4",
+               [enc, id, digest, max_bytes]
              ) do
           [[body]] -> body
           _ -> abort(tx, :unverified_manifest)
@@ -1510,18 +1542,84 @@ defmodule MedFabric.Store.AcquisitionSessions do
     )
   end
 
-  def list(db, enc, actor) do
+  def manifest(_, _, _, _, _, _), do: {:error, :unverified_manifest}
+
+  def list(db, enc, actor, max_manifest_bytes \\ @list_manifest_budget)
+      when is_integer(max_manifest_bytes) and max_manifest_bytes >= 0 do
     # The device page refresh is a read model. It only needs the encounter's
-    # shared authorization lock, never the capture control permits.
+    # shared authorization lock, never the capture control permits, and projects
+    # only displayed manifest fields under an aggregate transfer budget.
+    sql = """
+    WITH base AS (
+      SELECT
+        a.id, a.created_at, a.profile, a.principal, s.site, a.state,
+        m.digest, r.choice, s.descriptors, s.generation,
+        CASE
+          WHEN m.body IS NULL THEN NULL
+          ELSE jsonb_build_object(
+            'defects', COALESCE(m.body -> 'defects', '[]'::jsonb),
+            'inventory', CASE WHEN a.profile = 'plx_spot_check' THEN COALESCE(m.body -> 'inventory', '[]'::jsonb) ELSE '[]'::jsonb END,
+            'streams', COALESCE((
+              SELECT jsonb_object_agg(
+                st.key,
+                CASE
+                  WHEN st.value ? 'index' THEN jsonb_build_object(
+                    'clock', jsonb_build_object('state', st.value -> 'clock' -> 'state'),
+                    'index', jsonb_build_object(
+                      'segments', COALESCE((
+                        SELECT jsonb_agg(jsonb_build_object(
+                          'first_sample', seg -> 'first_sample',
+                          'end_sample', seg -> 'end_sample',
+                          'sha256', seg -> 'sha256'
+                        ))
+                        FROM jsonb_array_elements(COALESCE(st.value -> 'index' -> 'segments', '[]'::jsonb)) AS seg
+                      ), '[]'::jsonb),
+                      'spans', COALESCE((
+                        SELECT jsonb_agg(jsonb_build_object(
+                          'code', sp -> 'code',
+                          'first_sample', sp -> 'first_sample',
+                          'end_sample', sp -> 'end_sample'
+                        ))
+                        FROM jsonb_array_elements(COALESCE(st.value -> 'index' -> 'spans', '[]'::jsonb)) AS sp
+                      ), '[]'::jsonb)
+                    )
+                  )
+                  ELSE st.value
+                END
+              )
+              FROM jsonb_each(COALESCE(m.body -> 'streams', '{}'::jsonb)) AS st(key, value)
+            ), '{}'::jsonb)
+          )
+        END AS projected_manifest
+      FROM acquisitions a
+      JOIN acquisition_sessions s USING(id)
+      LEFT JOIN acquisition_manifests m ON m.acquisition_id = a.id
+      LEFT JOIN reviews r ON r.acquisition_id = a.id
+      WHERE a.encounter_id = $1
+      ORDER BY a.created_at DESC, a.id DESC
+      LIMIT 32
+    ),
+    budgeted AS (
+      SELECT
+        *,
+        SUM(COALESCE(octet_length(projected_manifest::text), 0))
+          OVER (ORDER BY created_at DESC, id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+          AS cumulative_bytes
+      FROM base
+    )
+    SELECT
+      id, profile, principal, site, state,
+      CASE WHEN cumulative_bytes <= $2 THEN projected_manifest ELSE NULL END AS manifest,
+      digest, choice, descriptors, generation
+    FROM budgeted
+    ORDER BY created_at DESC, id DESC
+    """
+
     Postgres.transaction(db, fn tx ->
       authorize_encounter!(tx, enc, actor, :clinician, :read, :share)
 
       for [id, profile, principal, site, state, body, digest, choice, descriptors, generation] <-
-            rows(
-              tx,
-              "SELECT a.id,a.profile,a.principal,s.site,a.state,m.body,m.digest,r.choice,s.descriptors,s.generation FROM acquisitions a JOIN acquisition_sessions s USING(id) LEFT JOIN acquisition_manifests m ON m.acquisition_id=a.id LEFT JOIN reviews r ON r.acquisition_id=a.id WHERE a.encounter_id=$1 ORDER BY a.created_at DESC LIMIT 32",
-              [enc]
-            ),
+            rows(tx, sql, [enc, max_manifest_bytes]),
           do: %{
             id: id,
             profile: profile,
@@ -1538,8 +1636,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
                 tx,
                 "SELECT o.id,o.body->>'kind',d.status FROM observations o JOIN reviews r ON r.id=o.decision_id LEFT JOIN outbox_deliveries d ON d.observation_id=o.id WHERE r.acquisition_id=$1",
                 [id]
-              ),
-            facts: facts(tx, id)
+              )
           }
     end)
   end

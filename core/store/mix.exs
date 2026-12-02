@@ -37,6 +37,10 @@ defmodule MedFabric.Store.MixProject do
       source_url: @source_url,
       homepage_url: @source_url,
       dialyzer: [plt_add_apps: [:mix]],
+      test_ignore_filters: [
+        "test/test_helper.exs",
+        "integration/support/fixture.exs"
+      ],
       aliases: [
         quality: [
           "format --check-formatted",

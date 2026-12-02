@@ -12,8 +12,9 @@ defmodule MedFabric.Exam do
     %Context{
       db: %MedFabric.Store.Postgres{
         pool: MedFabric.Exam.Database,
-        admission: {&DeviceRootLock.acquire_control(owner, &1, &2),
-                    &DeviceRootLock.return_control(owner, &1)},
+        admission:
+          {&DeviceRootLock.acquire_control(owner, &1, &2),
+           &DeviceRootLock.return_control(owner, &1)},
         lane: :control
       },
       verification_workers: Map.get(lab, :verification_workers, 2),

@@ -50,8 +50,10 @@ defmodule MedFabric.Store.Postgres do
     do: {:error, :control_admission_required}
 
   defp permit(_, _, _), do: {:ok, nil}
+
   defp release_permit(%__MODULE__{lane: :control, admission: {_, release}}, token),
     do: release.(token)
+
   defp release_permit(_, nil), do: :ok
 
   def child_spec(opts),
@@ -110,7 +112,7 @@ defmodule MedFabric.Store.Postgres do
                deployment_uuid
              ),
          {:ok, bytes} <- File.read(path) do
-      checksum = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+      checksum = MedEx.Serialization.sha256(bytes)
 
       transaction(
         db,

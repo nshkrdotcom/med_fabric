@@ -6,24 +6,25 @@ defmodule MedFabric.Handheld.Spool.Plan do
   def record(<<"MEX1", _::binary>> = raw, %StreamSpec{} = spec) do
     number = if spec.stream_id == "audio", do: 1, else: 2
 
-    case FrameV1.decode(raw) do
-      {:ok, %FrameV1{stream_number: ^number} = frame} ->
-        with {:ok, value} <- FrameV1.bind(frame, number, spec) do
-          {:ok,
-           %{
-             key: {frame.sequence, frame.first_sample},
-             event: {:frame, value},
-             kind: :frame,
-             config_epoch: frame.config_epoch,
-             ending: {frame.sequence + 1, frame.first_sample + frame.sample_count},
-             id: "frame-#{frame.sequence}-#{frame.first_sample}",
-             fingerprint: Serialization.sha256(raw),
-             bytes: byte_size(raw)
-           }}
-        end
-
-      _ ->
+    with {:ok, frame} <- FrameV1.decode(raw),
+         {:ok, value} <- FrameV1.bind(frame, number, spec) do
+      {:ok,
+       %{
+         key: {frame.sequence, frame.first_sample},
+         event: {:frame, value},
+         kind: :frame,
+         config_epoch: frame.config_epoch,
+         ending: {frame.sequence + 1, frame.first_sample + frame.sample_count},
+         id: "frame-#{frame.sequence}-#{frame.first_sample}",
+         fingerprint: Serialization.sha256(raw),
+         bytes: byte_size(raw)
+       }}
+    else
+      {:error, reason} when reason in [:invalid_wire_frame, :unbound_handle] ->
         {:error, :invalid_source_frame}
+
+      {:error, _} = error ->
+        error
     end
   end
 

@@ -128,12 +128,12 @@ selector policy before Mix; installed consumers do not need a sibling checkout.
 It writes a result only after the behavioral assertions run. The existing remote
 browser mode remains a separate deployment gate.
 
-Run the deterministic A18 scenarios explicitly in isolated VMs:
+Run the deterministic A18 concurrency regression suites in isolated VMs:
 
 ```sh
-(cd apps/preview && mix test test/characterization/feed_faults.exs)
-(cd apps/preview && mix test test/characterization/peer_faults.exs)
-(cd apps/exam && mix test test/characterization/preview_gateway_faults.exs)
+(cd apps/preview && mix test test/feed_concurrency_test.exs)
+(cd apps/preview && mix test test/peer_faults_test.exs)
+(cd apps/exam && mix test test/preview_gateway_concurrency_test.exs)
 ```
 
 `MF_FAULT_SOURCE_ROOT=/absolute/pinned/fabric` selects the pinned production

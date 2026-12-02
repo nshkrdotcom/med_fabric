@@ -7,10 +7,17 @@ defmodule MedFabric.Exam.ContextTest do
     control = %Postgres{pool: :control_pool, lane: :control}
     effect = %Postgres{pool: :effect_pool, lane: :effect}
     assert Context.effects(%{db: control, effect_db: effect}) == effect
+
     assert Context.reads(%{db: control, effect_db: effect}) ==
-      %Postgres{pool: :effect_pool, lane: :read, admission: nil}
-    for wrong <- [nil, control, %{effect | pool: :control_pool}, %{effect | lane: :read},
-                  %{effect | admission: {fn _, _ -> :ok end, fn _ -> :ok end}}] do
+             %Postgres{pool: :effect_pool, lane: :read, admission: nil}
+
+    for wrong <- [
+          nil,
+          control,
+          %{effect | pool: :control_pool},
+          %{effect | lane: :read},
+          %{effect | admission: {fn _, _ -> :ok end, fn _ -> :ok end}}
+        ] do
       assert_raise ArgumentError, fn -> Context.reads(%{db: control, effect_db: wrong}) end
     end
   end

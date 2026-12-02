@@ -1,5 +1,5 @@
 Code.require_file("support/fixtures.exs", __DIR__)
-Code.require_file("support/source_barrier.exs", __DIR__)
+Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Exam.BackgroundIsolationTest do
   use ExUnit.Case, async: false
@@ -118,9 +118,12 @@ defmodule MedFabric.Exam.BackgroundIsolationTest do
     module = MedFabric.Exam.Application
     supervisor = Process.whereis(MedFabric.Exam.Supervisor)
     needle = ":ok = AcquisitionManifest.recover(Exam.context())"
-    replacement = ":ok = MedFabric.Exam.SourceBarrier.pause(:recovery_ready, AcquisitionManifest.recover(Exam.context()))"
-    MedFabric.Exam.SourceBarrier.with_source(module, [{needle, replacement}], fn ->
-      MedFabric.Exam.SourceBarrier.arm(:recovery_ready, supervisor)
+
+    replacement =
+      ":ok = MedFabric.SourceBarrier.pause(:recovery_ready, AcquisitionManifest.recover(Exam.context()))"
+
+    MedFabric.SourceBarrier.with_source(module, [{needle, replacement}], fn ->
+      MedFabric.SourceBarrier.arm(:recovery_ready, supervisor)
       :erlang.trace_pattern({module, :schema, 0}, true, [:local])
       :erlang.trace(supervisor, true, [:call, {:tracer, self()}])
       endpoint = Process.whereis(Endpoint)
@@ -132,7 +135,11 @@ defmodule MedFabric.Exam.BackgroundIsolationTest do
       assert Process.whereis(Endpoint) == nil
       assert Process.whereis(MedFabric.Exam.AcquisitionFinalizer) == nil
       send(supervisor, {:fabric_continue, token})
-      eventually(fn -> is_pid(Process.whereis(Endpoint)) and Process.whereis(Endpoint) != endpoint end)
+
+      eventually(fn ->
+        is_pid(Process.whereis(Endpoint)) and Process.whereis(Endpoint) != endpoint
+      end)
+
       assert Process.alive?(c.context.root_owner)
       :erlang.trace_pattern({module, :schema, 0}, false, [:local])
       :erlang.trace(supervisor, false, [:call])

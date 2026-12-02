@@ -132,7 +132,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   defp manifests(context, entries) do
     Enum.reduce_while(entries, {:ok, %{}}, fn entry, {:ok, found} ->
-      with {:ok, bytes} <- AcquisitionManifest.read_manifest(context, entry.acquisition, entry.digest),
+      with {:ok, bytes} <-
+             AcquisitionManifest.read_manifest(context, entry.acquisition, entry.digest),
            true <- CanonicalJSON.encode(entry.body) == bytes do
         {:cont, {:ok, Map.put(found, entry.acquisition, bytes)}}
       else
@@ -145,7 +146,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   # SQL cut point. A coherent older DB cannot make those effects disappear.
   defp namespace(context, catalog) do
     base = Path.join(context.artifact_dir, "acquisitions-v3")
-    known = Map.new(catalog.acquisitions, &{AcquisitionSessions.hash(&1.id), &1})
+    known = Map.new(catalog.acquisitions, &{MedEx.Serialization.sha256(&1.id), &1})
 
     with {:ok, root_entries} <- File.ls(context.artifact_dir),
          true <-
@@ -218,7 +219,10 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   # Normal finalization independently verifies streams and compares deterministic bytes before reuse.
   defp validate_candidate(context, path, file, acquisition, frozen) do
     digest = binary_part(file, 0, 64)
-    with true <- Path.join(path, file) == AcquisitionManifest.manifest_path(context, acquisition.id, digest),
+
+    with true <-
+           Path.join(path, file) ==
+             AcquisitionManifest.manifest_path(context, acquisition.id, digest),
          {:ok, bytes} <- AcquisitionManifest.read_manifest(context, acquisition.id, digest),
          {:ok, manifest} <- CanonicalJSON.decode(bytes),
          true <- CanonicalJSON.encode(manifest) == bytes,
@@ -227,7 +231,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
              manifest["acquisition"] == acquisition.id and
              manifest["freeze_id"] == frozen.freeze_id and
              manifest["frozen_digest"] == frozen.digest,
-         true <- AcquisitionSessions.hash(frozen.bytes) == frozen.digest,
+         true <- MedEx.Serialization.sha256(frozen.bytes) == frozen.digest,
          :ok <- AcquisitionManifest.verify_candidate(context, frozen, bytes) do
       {:cont, :ok}
     else

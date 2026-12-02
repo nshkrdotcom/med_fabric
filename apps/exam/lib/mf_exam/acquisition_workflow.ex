@@ -104,11 +104,13 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
     deadline = System.monotonic_time(:millisecond) + 1_000
 
     try do
-      admitted = try do
-        DeviceRootLock.acquire_playback(owner, token, deadline)
-      catch
-        :exit, _ -> {:error, :playback_busy}
-      end
+      admitted =
+        try do
+          DeviceRootLock.acquire_playback(owner, token, deadline)
+        catch
+          :exit, _ -> {:error, :playback_busy}
+        end
+
       case admitted do
         :ok -> read_segment(context, enc, id, actor, digest, name, first, sha, respond_fun)
         _ -> {:error, :playback_busy}
@@ -130,7 +132,15 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
   end
 
   defp verified_segment(context, enc, id, actor, digest, name, first, sha) do
-    with {:ok, manifest} <- AcquisitionManifest.promoted(context, enc, id, actor, digest),
+    with {:ok, manifest} <-
+           AcquisitionManifest.promoted(
+             context,
+             enc,
+             id,
+             actor,
+             digest,
+             S.manifest_body_limit()
+           ),
          %{"index" => index, "digest" => index_digest} <- manifest["streams"][name],
          [row] <-
            Enum.filter(index["segments"], &(&1["first_sample"] == first and &1["sha256"] == sha)),

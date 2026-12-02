@@ -51,7 +51,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
         version: FhirClient.mapping_version(),
         resource: resource,
         bytes: bytes,
-        fingerprint: AcquisitionSessions.hash(bytes),
+        fingerprint: MedEx.Serialization.sha256(bytes),
         qualified: qualified,
         qualification_ref: if(qualified, do: "qualified-fixture-contract")
       })
