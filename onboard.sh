@@ -17,7 +17,8 @@ if [[ "${1:-}" == "--integration" ]]; then
     command -v "$tool" >/dev/null || { echo "Missing integration prerequisite: $tool" >&2; exit 1; }
   done
   if [[ -z "${DATABASE_URL:-}" ]]; then
-    if command -v pg_ctl >/dev/null; then pg_dir=$(dirname "$(command -v pg_ctl)")
+    if [[ -n ${MED_FABRIC_PG_BINDIR:-} ]]; then pg_dir=$MED_FABRIC_PG_BINDIR
+    elif command -v pg_ctl >/dev/null; then pg_dir=$(dirname "$(command -v pg_ctl)")
     else pg_dir=$(pg_config --bindir) || { echo "Install PostgreSQL 18 server binaries" >&2; exit 1; }; fi
     for bin in pg_ctl initdb createdb; do
       [[ -x "$pg_dir/$bin" ]] || { echo "Missing $pg_dir/$bin" >&2; exit 1; }

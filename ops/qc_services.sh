@@ -73,8 +73,8 @@ if [[ ${1:-} == --keep-failure ]]; then keep_failure=true; shift; fi
 shift
 
 image=hapiproject/hapi@sha256:4771a178e764896c83881c1b3a52bd487e53d06e1acc3653ea0db0c6f6b2b8a1
-for tool in docker elixir pg_config jq curl flock openssl setsid; do command -v "$tool" >/dev/null; done
-export PATH="$(pg_config --bindir):$PATH"
+for tool in docker elixir jq curl flock openssl setsid; do command -v "$tool" >/dev/null; done
+export PATH="${MED_FABRIC_PG_BINDIR:-$(pg_config --bindir)}:$PATH"
 unset DATABASE_URL FHIR_BASE_URL PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGPASSWORD PGPASSFILE PGSERVICE PGSERVICEFILE PGOPTIONS
 unset MF_SERVICE_STATE MF_POSTGRES_PORT MF_HAPI_PORT
 state=$(mktemp -d "${TMPDIR:-/tmp}/fabric-qc-services.XXXXXXXX")

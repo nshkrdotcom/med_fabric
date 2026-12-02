@@ -9,10 +9,10 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/preview/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-`mf_preview` 0.4.0 provides optional, lossy live monitoring of an examination.
+`mf_preview` 0.5.0 provides optional, lossy live monitoring of an examination.
 Run it in a separate OS BEAM without access to clinical databases, evidence
 roots or source queues. It uses `med_ex_opus ~> 0.4.0` for encoding,
-`med_ex_rtc ~> 0.3.1` for WebRTC and `med_ex ~> 0.5.0` for technical contracts.
+`med_ex_rtc ~> 0.3.2` for WebRTC and `med_ex ~> 0.6.0` for technical contracts.
 It has no recording authority.
 
 ## Runtime and authority

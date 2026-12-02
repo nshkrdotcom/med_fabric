@@ -132,7 +132,7 @@ defmodule MedFabric.Qualification.FaultBuild do
     {{:defp, meta, [signature, clauses]}, add(counts, :stall)}
   end
 
-  defp rewrite({:<-, meta, [left, {:install, _, [_, id, _, _]} = call]}, counts) do
+  defp rewrite({:<-, meta, [left, {:install, _, [_, id, _, _, _]} = call]}, counts) do
     wrapped =
       quote do
         unquote(__MODULE__).after_result(
@@ -146,7 +146,7 @@ defmodule MedFabric.Qualification.FaultBuild do
     {{:<-, meta, [left, wrapped]}, add(counts, :install)}
   end
 
-  defp rewrite({{:., _, [{:__aliases__, _, [:S]}, :promote]}, _, [_, id, _]} = call, counts) do
+  defp rewrite({{:., _, [{:__aliases__, _, [:S]}, :promote]}, _, [_, id, _, _]} = call, counts) do
     wrapped =
       quote do
         unquote(__MODULE__).after_result(

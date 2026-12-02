@@ -30,6 +30,15 @@ class NativeSourceSelectionTest(unittest.TestCase):
         (ops / "node_modules").mkdir()
         (ops / "node_modules/.fabric-lock-sha256").write_text(hashlib.sha256(lock.read_bytes()).hexdigest())
         (ops / "qc_preflight.sh").write_text('#!/bin/sh\ntest "$1" = browser\n')
+        support = self.root / "build_support"
+        support.mkdir()
+        (support / "prepare_srtp_input.sh").write_text('''#!/bin/sh
+set -eu
+test "$1" = "$PWD"
+test "${QC_TEST_SRTP_FAIL:-0}" != 1 || exit 97
+printf 'native-input:%s\n' "$MIX_ENV" >> "$QC_TEST_LOG"
+printf '{"fixture_dispatch_only":true}\n' > "$2"
+''')
 
         state = self.root / "sdk/.weld/v2"
         identity = "a" * 64
@@ -67,6 +76,9 @@ case "$*" in
     printf 'proof:%s\n' "$MF_SOURCE_QC_PROFILE" >> "$QC_TEST_LOG"
     ;;
   'compile --warnings-as-errors')
+    if [ "$MF_SOURCE_QC_PROFILE" = preview ]; then
+      grep -Fxq "native-input:${MIX_ENV:-dev}" "$QC_TEST_LOG" || exit 96
+    fi
     if [ -z "${MIX_ENV:-}" ]; then
       printf 'runtime-build:%s\n' "$MF_SOURCE_QC_PROFILE" >> "$QC_TEST_LOG"
     fi
@@ -117,6 +129,20 @@ printf '%s\n' "$MF_SOURCE_QC_PROFILE" >> "$QC_TEST_LOG"
         for app in ("exam", "handheld", "preview"):
             self.assertIn(f"runtime-build:{app}", calls)
             self.assertIn(f"proof:{app}", calls)
+        self.assertLess(calls.index("native-input:dev"), calls.index("runtime-build:preview"))
+        self.assertLess(calls.index("native-input:test"), calls.index("proof:preview"))
+
+    def test_missing_native_proof_blocks_preview_before_compilation(self):
+        result = subprocess.run([
+            "bash", "ops/qc_native.sh", "--suite", "soak", "--seconds", "3",
+            "--preview", "isolated", "--volume", str(self.volume),
+            "--evidence", str(self.root / "evidence")], cwd=self.root,
+            env=dict(self.env, QC_TEST_MODE="default", QC_TEST_SRTP_FAIL="1"),
+            text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 97, result.stdout + result.stderr)
+        calls = self.log.read_text().splitlines()
+        self.assertNotIn("runtime-build:preview", calls)
+        self.assertNotIn("acceptance", calls)
 
     def test_explicit_candidate_is_still_selected(self):
         self.run_soak("candidate", "--med-ex-project", str(self.candidate))
@@ -163,6 +189,71 @@ printf '%s\n' "$MF_SOURCE_QC_PROFILE" >> "$QC_TEST_LOG"
         self.assertFalse(self.log.exists())
 
 
+class FreshSourceCopyNativeInputTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="fabric-source-native-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        source = SCRIPT.parent.parent
+        for relative in ("ops/qc_fabric_sources.sh", "ops/source_lane_cache.sh",
+                         "config/sources.exs", "VERSION", "mix.lock"):
+            target = self.root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / relative, target)
+        for project in ("core/domain", "core/store", "core/interop",
+                        "apps/exam", "apps/handheld", "apps/preview"):
+            (self.root / project).mkdir(parents=True)
+            for name in ("VERSION", "mix.exs", "mix.lock"):
+                shutil.copy2(source / project / name, self.root / project / name)
+        support = self.root / "build_support"
+        support.mkdir()
+        (support / "prepare_srtp_input.sh").write_text('''#!/bin/sh
+set -eu
+test "$1" = "$PWD"
+test "${QC_TEST_SRTP_FAIL:-0}" != 1 || exit 97
+printf 'native-input:%s\n' "$MF_SOURCE_QC_PROFILE" >> "$QC_TEST_LOG"
+printf '{"fixture_dispatch_only":true}\n' > "$2"
+touch .fixture-native-input
+''')
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name, script in {
+            "elixir": '#!/bin/sh\nprintf "source-probe-fixture\\n"\n',
+            "mix": '''#!/bin/sh
+set -eu
+if [ "$*" = 'compile --warnings-as-errors' ] && [ "$MF_SOURCE_QC_PROFILE" = preview ]; then
+  test -f .fixture-native-input || exit 96
+fi
+printf '%s:%s\n' "$MF_SOURCE_QC_PROFILE" "$*" >> "$QC_TEST_LOG"
+''',
+        }.items():
+            path = tools / name
+            path.write_text(script)
+            path.chmod(0o700)
+        self.log = self.root / "commands.log"
+        self.env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
+            QC_TEST_LOG=str(self.log), MED_EX_SOURCE='{"fixture":"dispatch-only"}')
+        self.env.pop("MF_SOURCE_QC_CACHE", None)
+
+    def run_copy(self, fail=False):
+        return subprocess.run(["bash", "ops/qc_fabric_sources.sh"], cwd=self.root,
+            env=dict(self.env, QC_TEST_SRTP_FAIL="1" if fail else "0"),
+            text=True, capture_output=True, timeout=15)
+
+    def test_fresh_preview_copy_seeds_its_own_cache_before_compile(self):
+        result = self.run_copy()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.log.read_text().splitlines()
+        self.assertLess(calls.index("native-input:preview"),
+                        calls.index("preview:compile --warnings-as-errors"))
+        self.assertFalse(any("native-input:exam" in call or "native-input:handheld" in call for call in calls))
+
+    def test_refused_native_input_blocks_fresh_preview_compile(self):
+        result = self.run_copy(fail=True)
+        self.assertEqual(result.returncode, 97, result.stdout + result.stderr)
+        self.assertNotIn("preview:compile --warnings-as-errors", self.log.read_text().splitlines())
+
+
 class DetachedReuseTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="fabric-detached-reuse-")
@@ -174,7 +265,7 @@ class DetachedReuseTest(unittest.TestCase):
         self.manifest = self.root / "manifest.json"
         for directory in (self.consumers, self.previous, self.output):
             directory.mkdir()
-        self.artifacts = {"manifest_sha256": "a" * 64, "registry": "candidate"}
+        self.artifacts = {"selection": {"all": True, "package": None},"manifest_sha256": "a" * 64, "registry": "candidate"}
         self.registry = {"kind": "candidate", "url": "http://127.0.0.1:12345"}
         for directory in (self.previous, self.consumers):
             (directory / "artifacts.json").write_text(json.dumps(self.artifacts))
@@ -195,9 +286,10 @@ class DetachedReuseTest(unittest.TestCase):
         # logic. The actual shell comparison and evidence paths are exercised.
         script = r'''
 source "$1"
+export MF_RELEASE_EXPECTATIONS="$3"
 elixir() {
     case "$2" in
-        inputs) cp -- "$4" "$5" ;;
+        inputs) cp -- "$4" "$6" ;;
         registry) jq -n --arg url "$4" '{kind:"candidate",url:$url}' > "$5" ;;
         installed) cp -- "$4/actual-installed.json" "$6" ;;
         *) exit 99 ;;

@@ -1,17 +1,22 @@
 # Report-level identity proof complements detached_artifacts.exs byte verification.
 def hex($length): type == "string" and test("^[0-9a-f]{" + ($length|tostring) + "}$");
+# Expectations come from the verified input closure, before opening this report.
 def package_identity:
-  .key as $name | .value as $p |
-  ($p | keys | sort) == ["build", "prepared", "sha256", "source_revision", "version"] and
+  .key as $name | .value as $p | $expected[0].packages[$name] as $e |
+  ($p | keys | sort) == ["build", "origin", "prepared", "requirement", "sha256", "source_revision", "version"] and
   ($p.sha256 | hex(64)) and ($p.source_revision | hex(40)) and
-  $p.version == (if $name == "med_ex" then "0.5.0" elif $name == "med_ex_rtc" then "0.3.1" else "0.4.0" end) and
-  (if $name == "med_ex" or $name == "mf_exam" then
-    $p.build == "weld" and ($p.prepared | keys | sort) == ["identity", "release_sha256"] and
+  $p == ($e | {build,origin,prepared,requirement,sha256,source_revision,version}) and
+  ($p.origin == "candidate" or $p.origin == "released") and
+  (if $p.build == "weld" then
+    ($p.prepared | keys | sort) == ["identity", "release_sha256"] and
     ($p.prepared.identity | hex(64)) and ($p.prepared.release_sha256 | hex(64))
    else $p.build == "mix" and $p.prepared == null end);
 def installed_evidence:
   . as $report | (.installed_artifacts | sort_by(.role)) as $installed |
-  (.artifact_manifest_sha256 | hex(64)) and
+  ($expected | length) == 1 and
+  $expected[0].schema == "medfabric.detached_verified.v3" and
+  $expected[0].expected_keys == ["med_ex","med_ex_opus","med_ex_rtc","mf_exam","mf_handheld","mf_preview"] and
+  (.artifact_manifest_sha256 | hex(64)) and .artifact_manifest_sha256 == $expected[0].manifest_sha256 and
   (.registry == "candidate" or .registry == "official") and
   .registry_origin.kind == .registry and
   (if .registry == "official" then .registry_origin.url == "https://repo.hex.pm"
@@ -28,10 +33,7 @@ def installed_evidence:
        else ["med_ex", "med_ex_opus", "med_ex_rtc", "mf_preview"] end) and
     (all(.packages | to_entries[]; package_identity)))) and
   ([$installed[].packages | to_entries[]] | group_by(.key) |
-    length == 6 and all(.[]; ([.[].value] | unique | length) == 1)) and
-  ([$installed[].packages | to_entries[]] | unique_by(.key) |
-    group_by(if .key | startswith("med_ex") then "sdk" else "fabric" end) |
-    all(.[]; ([.[].value.source_revision] | unique | length) == 1));
+    length == 6 and all(.[]; ([.[].value] | unique | length) == 1));
 
 installed_evidence and
 .schema == "medfabric.acceptance.v2" and .runner == "elixir-native" and

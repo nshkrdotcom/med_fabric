@@ -3,7 +3,8 @@ defmodule MedFabric.Handheld.Spool do
   use GenServer, restart: :temporary
   import Bitwise, only: [band: 2]
   alias MedEx.{Receipt, Serialization, StreamCursor, StreamSpec}
-  alias MedFabric.Handheld.{Diagnostics, EffectiveUID}
+  alias MedFabric.Handheld.Diagnostics
+  alias MedEx.Storage.EffectiveUID
   alias MedFabric.Handheld.Spool.{Batch, Plan}
   @namespace %{"schema" => "mf_handheld.spool", "revision" => 3}
   @max_records 100_000

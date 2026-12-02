@@ -9,21 +9,21 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/exam/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-> **Release status.** Med Fabric Exam is under active development. The planned
-> 0.5.0 release will include breaking changes to the acquisition protocol and
-> storage schema and will require a fresh database and evidence directory.
+> **Release status.** The 0.5.0 source release is awaiting local qualification.
+> It changes internal SDK/host APIs while retaining acquisition, SQL, manifest,
+> receipt and spool revision 3. No migration or compatibility layer is added.
 
-`mf_exam` 0.4.0 is the Phoenix/LiveView application for authenticated examination
+`mf_exam` 0.5.0 is the Phoenix/LiveView application for authenticated examination
 acquisition, evidence verification, clinical review and delivery of accepted
 observations to FHIR R4. It uses Fabric acquisition v3 and combines the private
 Domain, Store and Interop components in one Weld application.
 
 ```elixir
-def deps, do: [{:mf_exam, "~> 0.4.0"}]
+def deps, do: [{:mf_exam, "~> 0.5.0"}]
 ```
 
 Exam requires Elixir `~> 1.20`, the qualified OTP toolchain, PostgreSQL,
-`med_ex ~> 0.5.0`, an immutable deployment UUID and a dedicated service-owned
+`med_ex ~> 0.6.0`, an immutable deployment UUID and a dedicated service-owned
 artifact root. Only the fresh revision-3 SQL/artifact namespace is supported.
 Startup refuses an incompatible schema, deployment identity or unexplained
 artifact inventory. It performs no destructive reset or migration.
@@ -67,7 +67,7 @@ own per-acquisition permit. An uncertain owner death does not return capacity.
 Loss of the root lock, effective UID, trusted path or root identity stops the
 writable service VM.
 
-Run optional `mf_preview ~> 0.4.0` in a separate OS BEAM without capture
+Run optional `mf_preview ~> 0.5.0` in a separate OS BEAM without capture
 credentials. Exam uses independent bounded feed and signaling grants, exact
 source slots and absolute request deadlines. Unknown HTTP cleanup quarantines
 the slot until the optional subtree and pools restart. Diagnostic evidence does

@@ -2,7 +2,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   @moduledoc "Exclusive service-owned root, immutable deployment identity and local effect gates. Lock loss is fail-stop."
   use GenServer, shutdown: 35_000
   import Bitwise
-  alias MedFabric.Exam.EffectiveUID
+  alias MedEx.Storage.EffectiveUID
   alias MedFabric.Store.AcquisitionSessions
 
   def start_link(opts) do
@@ -113,6 +113,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
                allocation_epoch: 0,
                resources: %{},
                jobs: %{},
+               playbacks: %{},
                preview: nil,
                quotas: quotas(opts)
              }}
@@ -256,7 +257,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call(
-        {:reserve_resources, id, fence, bytes, entries, token, epoch, disk_bytes, disk_entries},
+        {:reserve_resources, id, fence, bytes, entries, token, epoch, disk_bytes, disk_entries, purpose},
         {owner, _},
         s
       ) do
@@ -266,28 +267,29 @@ defmodule MedFabric.Exam.DeviceRootLock do
     retained =
       Enum.reduce(s.resources, {0, 0}, fn {_, r}, {b, e} -> {b + r.bytes, e + r.entries} end)
 
-    with true <- token == s.token and epoch == s.allocation_epoch,
-         true <- AcquisitionSessions.identifier?(id) and AcquisitionSessions.identifier?(fence),
-         true <- is_integer(bytes) and bytes > 0 and is_integer(entries) and entries > 0,
-         true <- length(active) < 2 and Enum.all?(active, fn {_, r} -> r.id == id end),
-         true <-
-           disk_bytes + elem(retained, 0) + bytes + map_size(s.jobs) * 201_326_592 <=
-             s.quotas.bytes and
-             disk_entries + elem(retained, 1) + entries + map_size(s.jobs) * 8 <= s.quotas.entries,
-         true <- (length(active) + 1 + map_size(s.jobs)) * 536_870_912 <= s.quotas.memory_bytes,
-         false <- Map.has_key?(s.resources, fence) do
-      value = %{
-        id: id,
-        owner: owner,
-        ref: Process.monitor(owner),
-        bytes: bytes,
-        entries: entries,
-        active: true
-      }
+    eligible = token == s.token and epoch == s.allocation_epoch and
+      AcquisitionSessions.identifier?(id) and AcquisitionSessions.identifier?(fence) and
+      is_integer(bytes) and bytes > 0 and is_integer(entries) and entries > 0 and
+      length(active) < 2 and Enum.all?(active, fn {_, r} -> r.id == id end) and
+      not Map.has_key?(s.resources, fence) and settlement_owner?(s, owner, id, purpose)
 
-      {:reply, :ok, put_in(s.resources[fence], value)}
-    else
-      _ -> {:reply, {:error, :root_resource_capacity}, s}
+    disk_fits = disk_bytes + elem(retained, 0) + bytes + map_size(s.jobs) * 201_326_592 <=
+      s.quotas.bytes and
+      disk_entries + elem(retained, 1) + entries + map_size(s.jobs) * 8 <= s.quotas.entries
+
+    memory_fits = memory_fits?(s, :capture, map_size(s.playbacks))
+
+    cond do
+      eligible and disk_fits and memory_fits ->
+        value = %{id: id, owner: owner, ref: Process.monitor(owner), bytes: bytes,
+                  entries: entries, active: true}
+        {:reply, :ok, put_in(s.resources[fence], value)}
+
+      eligible and disk_fits and purpose != :capture and memory_fits?(s, :capture, 0) ->
+        {:reply, {:error, :verification_busy}, s}
+
+      true ->
+        {:reply, {:error, :root_resource_capacity}, s}
     end
   end
 
@@ -313,15 +315,42 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call({:verification_slot, id, token, epoch, disk_bytes, disk_entries}, {owner, _}, s) do
     assert_root_trusted!(s)
-    limit = verification_limit(s)
-    fits = verification_fits?(s, disk_bytes, disk_entries)
+    eligible = token == s.token and epoch == s.allocation_epoch and
+      map_size(s.jobs) < verification_limit(s) and not Map.has_key?(s.jobs, id)
+    fits = verification_fits?(s, disk_bytes, disk_entries, map_size(s.playbacks))
 
-    if token == s.token and epoch == s.allocation_epoch and fits and map_size(s.jobs) < limit and
-         not Map.has_key?(s.jobs, id) do
-      next = track_consumer(s, owner)
-      {:reply, :ok, put_in(next.jobs[id], %{owner: owner, ref: Process.monitor(owner)})}
+    cond do
+      eligible and fits ->
+        next = track_consumer(s, owner)
+        {:reply, :ok, put_in(next.jobs[id], %{owner: owner, ref: Process.monitor(owner)})}
+
+      eligible and verification_fits?(s, disk_bytes, disk_entries, 0) ->
+        {:reply, {:error, :verification_busy}, s}
+
+      true ->
+        {:reply, {:error, verification_refusal(s.jobs[id], fits)}, s}
+    end
+  end
+
+  def handle_call({:verification_retired, id, owner}, _, s) do
+    tracked = Map.has_key?(s.consumers, owner) or
+      Enum.any?(s.gates, fn {_, v} -> v.owner == owner end) or
+      Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
+      Enum.any?(s.permits, fn {_, v} -> v.owner == owner end)
+    {:reply, is_nil(s.jobs[id]) and not tracked and not Process.alive?(owner), s}
+  end
+
+  def handle_call({:acquire_playback, token, deadline}, {owner, _}, s) do
+    assert_root_trusted!(s)
+    if is_reference(token) and is_integer(deadline) and
+         System.monotonic_time(:millisecond) < deadline and
+         map_size(s.playbacks) < 2 and
+         Enum.all?(s.playbacks, fn {_, v} -> v.owner != owner end) and
+         memory_fits?(s, :playback, map_size(s.playbacks)) do
+      {:reply, :ok,
+       put_in(s.playbacks[token], %{owner: owner, ref: Process.monitor(owner)})}
     else
-      {:reply, {:error, verification_refusal(s.jobs[id], fits)}, s}
+      {:reply, {:error, :playback_busy}, s}
     end
   end
 
@@ -359,22 +388,21 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call({:preview_done, _}, _, s), do: {:reply, {:error, :preview_owner_required}, s}
 
-  def handle_call({:med_ex_root_ownership, path}, {consumer, _}, s) do
-    inside = Path.expand(path) == s.root or String.starts_with?(Path.expand(path), s.root <> "/")
-
-    trusted = trusted_root?(s)
+  def handle_call({operation, path}, {consumer, _}, s)
+      when operation in [:med_ex_root_ownership, :med_ex_read_root_ownership] do
+    inside = is_binary(path) and Path.expand(path) == path and
+      (path == s.root or String.starts_with?(path, s.root <> "/"))
 
     cond do
-      not trusted ->
-        # Stop every writable owner, including detached SDK filesystem workers.
-        # A supervisor restart must never reacquire a root while they still run.
+      not trusted_root?(s) ->
         System.halt(1)
 
       not inside ->
         {:reply, {:error, :root_ownership_lost}, s}
 
       true ->
-        {:reply, {:ok, %{root: s.root, token: s.token}}, track_consumer(s, consumer)}
+        next = if operation == :med_ex_root_ownership, do: track_consumer(s, consumer), else: s
+        {:reply, {:ok, %{root: s.root, token: s.token}}, next}
     end
   end
 
@@ -544,6 +572,13 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
+  defp settlement_owner?(_, _, _, :capture), do: true
+  defp settlement_owner?(s, owner, id, {:settlement, name}) do
+    match?(%{owner: ^owner}, s.jobs[id]) and
+      match?(%{owner: ^owner, poisoned: false}, s.gates[{id, name}])
+  end
+  defp settlement_owner?(_, _, _, _), do: false
+
   defp valid_control_request?(ids, class) do
     class in [:ordinary, :urgent] and is_list(ids) and length(ids) <= 64 and
       Enum.all?(ids, &AcquisitionSessions.identifier?/1)
@@ -566,13 +601,22 @@ defmodule MedFabric.Exam.DeviceRootLock do
     if capturing, do: 1, else: s.quotas.workers
   end
 
-  defp verification_fits?(s, disk_bytes, disk_entries) do
+  defp verification_fits?(s, disk_bytes, disk_entries, playbacks) do
     reserved_bytes = Enum.reduce(s.resources, 0, fn {_, r}, n -> n + r.bytes end)
     reserved_entries = Enum.reduce(s.resources, 0, fn {_, r}, n -> n + r.entries end)
 
     disk_bytes + reserved_bytes + (map_size(s.jobs) + 1) * 201_326_592 <= s.quotas.bytes and
       disk_entries + reserved_entries + (map_size(s.jobs) + 1) * 8 <= s.quotas.entries and
-      (map_size(s.resources) + map_size(s.jobs) + 1) * 536_870_912 <= s.quotas.memory_bytes
+      memory_fits?(s, :verification, playbacks)
+  end
+
+  defp memory_fits?(s, kind, playbacks) do
+    active = Enum.count(s.resources, fn {_, r} -> r.active end)
+    charged = if kind == :capture, do: active, else: map_size(s.resources)
+    capturing = map_size(s.sessions) > 0 or active > 0
+    headroom = if kind == :playback and capturing and map_size(s.jobs) == 0, do: 1, else: 0
+    (charged + map_size(s.jobs) + playbacks + 1 + headroom) * 536_870_912 <=
+      s.quotas.memory_bytes
   end
 
   defp verification_refusal(job, fits) do
@@ -589,11 +633,14 @@ defmodule MedFabric.Exam.DeviceRootLock do
     Enum.each(gone, fn {key, row} ->
       Process.demonitor(row.ref, [:flush])
       Process.cancel_timer(row.timer)
-      :ets.delete(:mf_live_ecg, key)
+      :ets.select_delete(:mf_live_ecg, [{{key, row.owner, :_, :_}, [], [true]}])
     end)
 
     %{s | latest: Map.new(keep)}
   end
+
+  def handle_info({:release_playback, owner, token}, s),
+    do: {:noreply, release_playback(s, owner, token)}
 
   def handle_info({:latest_expire, key, token}, s) do
     case s.latest[key] do
@@ -611,7 +658,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_info({:DOWN, ref, :process, pid, reason}, s) do
-    s = consumer_down(s, ref, pid, reason)
+    s = s |> consumer_down(ref, pid, reason) |> playback_down(ref, pid)
     ids = for {key, row} <- s.latest, row.ref == ref, do: elem(key, 0)
     s = Enum.reduce(ids, s, &drop_latest(&2, &1))
 
@@ -645,22 +692,29 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def confirm_source(pid, id), do: GenServer.call(pid, {:confirm_source, id}, 1_000)
   def abandon_source(pid, id), do: GenServer.call(pid, {:abandon_source, id}, 1_000)
 
-  def control(pid, ids, class, fun) do
-    with {:ok, token} <-
-           GenServer.call(pid, {:control_permit, Enum.sort(Enum.uniq(ids)), class}, 1_000) do
-      result = fun.()
-      :ok = GenServer.call(pid, {:control_returned, token}, 1_000)
-      result
-    end
+  def acquire_control(pid, ids, class),
+    do: GenServer.call(pid, {:control_permit, ids, class}, 1_000)
+
+  def return_control(pid, token) do
+    result = GenServer.call(pid, {:control_returned, token}, 1_000)
+    if result != :ok, do: MedFabric.Exam.LogPrivacy.failure("control_cleanup", :unknown)
+    result
   end
 
-  def reserve_attempt(pid, id, fence, bytes, entries) do
+  def acquire_playback(pid, token, deadline),
+    do: GenServer.call(pid, {:acquire_playback, token, deadline}, 1_000)
+
+  def verification_retired?(pid, id, owner),
+    do: GenServer.call(pid, {:verification_retired, id, owner}, 1_000)
+
+  def reserve_attempt(pid, id, fence, bytes, entries, purpose \\ :capture) do
     with {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, 1_000),
          {:ok, allocated, count} <- allocation(root),
          do:
            GenServer.call(
              pid,
-             {:reserve_resources, id, fence, bytes, entries, token, epoch, allocated, count},
+             {:reserve_resources, id, fence, bytes, entries, token, epoch, allocated, count,
+              purpose},
              1_000
            )
   end
@@ -826,6 +880,22 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
+  defp release_playback(s, owner, token) do
+    case s.playbacks[token] do
+      %{owner: ^owner, ref: ref} ->
+        Process.demonitor(ref, [:flush])
+        %{s | playbacks: Map.delete(s.playbacks, token)}
+      _ -> s
+    end
+  end
+
+  defp playback_down(s, ref, owner) do
+    Enum.reduce(s.playbacks, s, fn
+      {token, %{owner: ^owner, ref: ^ref}}, acc -> release_playback(acc, owner, token)
+      _, acc -> acc
+    end)
+  end
+
   defp await_physical_shutdown(s, deadline) do
     consumers = Map.delete(s.consumers, s.creator)
 
@@ -844,7 +914,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
       s.unsafe_consumer ->
         false
 
-      map_size(consumers) == 0 and not active ->
+      map_size(consumers) == 0 and not active and map_size(s.playbacks) == 0 ->
         true
 
       remaining <= 0 ->
@@ -854,7 +924,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
         receive do
           {:DOWN, ref, :process, pid, reason} ->
             if ref == s.guardian_ref, do: System.halt(1)
-            await_physical_shutdown(consumer_down(s, ref, pid, reason), deadline)
+            next = s |> consumer_down(ref, pid, reason) |> playback_down(ref, pid)
+            await_physical_shutdown(next, deadline)
+
+          {:release_playback, owner, token} ->
+            await_physical_shutdown(release_playback(s, owner, token), deadline)
         after
           min(remaining, 100) -> await_physical_shutdown(s, deadline)
         end

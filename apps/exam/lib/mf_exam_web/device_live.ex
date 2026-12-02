@@ -38,7 +38,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
          enc: enc,
          actor: actor,
          session: session,
-         devices: DeviceSessions.list(Exam.context().db),
+         devices: DeviceSessions.list(Context.reads(Exam.context())),
          rows: acquisition_rows(enc, actor, []),
          bands: %{},
          message: nil

@@ -1,4 +1,5 @@
 Code.require_file("support/fixtures.exs", __DIR__)
+Code.require_file("support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Exam.BackgroundIsolationTest do
   use ExUnit.Case, async: false
@@ -111,6 +112,31 @@ defmodule MedFabric.Exam.BackgroundIsolationTest do
              {bind.id, "audio"},
              bind.connection
            )
+  end
+
+  test "rest_for_one repeats schema and recovery before exposing an endpoint", c do
+    module = MedFabric.Exam.Application
+    supervisor = Process.whereis(MedFabric.Exam.Supervisor)
+    needle = ":ok = AcquisitionManifest.recover(Exam.context())"
+    replacement = ":ok = MedFabric.Exam.SourceBarrier.pause(:recovery_ready, AcquisitionManifest.recover(Exam.context()))"
+    MedFabric.Exam.SourceBarrier.with_source(module, [{needle, replacement}], fn ->
+      MedFabric.Exam.SourceBarrier.arm(:recovery_ready, supervisor)
+      :erlang.trace_pattern({module, :schema, 0}, true, [:local])
+      :erlang.trace(supervisor, true, [:call, {:tracer, self()}])
+      endpoint = Process.whereis(Endpoint)
+      endpoint_monitor = Process.monitor(endpoint)
+      Process.exit(Process.whereis(MedFabric.Exam.Database), :kill)
+      assert_receive {:DOWN, ^endpoint_monitor, :process, ^endpoint, _}, 10_000
+      assert_receive {:trace, ^supervisor, :call, {^module, :schema, []}}, 2_000
+      assert_receive {:fabric_barrier, ^supervisor, :recovery_ready, token, :ok}, 5_000
+      assert Process.whereis(Endpoint) == nil
+      assert Process.whereis(MedFabric.Exam.AcquisitionFinalizer) == nil
+      send(supervisor, {:fabric_continue, token})
+      eventually(fn -> is_pid(Process.whereis(Endpoint)) and Process.whereis(Endpoint) != endpoint end)
+      assert Process.alive?(c.context.root_owner)
+      :erlang.trace_pattern({module, :schema, 0}, false, [:local])
+      :erlang.trace(supervisor, false, [:call])
+    end)
   end
 
   test "transient polling errors and more than one bad due row cannot starve later work", c do

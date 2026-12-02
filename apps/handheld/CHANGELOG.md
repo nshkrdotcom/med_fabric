@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 - Unreleased
+
+- Require MedEx ~> 0.6.0, use shared strict effective UID, recording planning
+  and bound frame validation; delete the duplicate local UID implementation.
+- Preserve exact v3 spool, cursor, receipt, replay, device and event behavior.
+- Add real physical ENOSPC and installed behavioral qualification entry points.
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),

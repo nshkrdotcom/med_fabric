@@ -1,6 +1,6 @@
 defmodule MedFabric.Handheld.Spool.Plan do
   @moduledoc false
-  alias MedEx.{IntegritySpan, SampleFrame, Serialization, StreamCursor, StreamSpec}
+  alias MedEx.{IntegritySpan, Serialization, StreamCursor, StreamSpec}
   alias MedEx.Wire.FrameV1
 
   def record(<<"MEX1", _::binary>> = raw, %StreamSpec{} = spec) do
@@ -8,17 +8,7 @@ defmodule MedFabric.Handheld.Spool.Plan do
 
     case FrameV1.decode(raw) do
       {:ok, %FrameV1{stream_number: ^number} = frame} ->
-        value =
-          struct!(
-            SampleFrame,
-            Map.take(
-              Map.from_struct(frame),
-              ~w(source_epoch config_epoch sequence first_sample sample_count payload)a
-            )
-            |> Map.merge(%{stream_id: spec.stream_id, descriptor_ref: spec.descriptor_ref})
-          )
-
-        with :ok <- SampleFrame.validate(value, spec) do
+        with {:ok, value} <- FrameV1.bind(frame, number, spec) do
           {:ok,
            %{
              key: {frame.sequence, frame.first_sample},
@@ -102,7 +92,9 @@ defmodule MedFabric.Handheld.Spool.Plan do
   end
 
   def advance(%StreamCursor{} = cursor, metadata) do
-    case StreamCursor.plan(cursor, metadata.event) do
+    # Registration and restore create this cursor from a validated immutable spec.
+    # Each record was independently bound above; no descriptor hash per frame.
+    case StreamCursor.plan_bound(cursor, metadata.event) do
       {:ok, next, _effects} -> {:ok, next}
       {:error, _} = error -> error
       _ -> {:error, :source_discontinuity}

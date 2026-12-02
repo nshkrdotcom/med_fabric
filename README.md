@@ -7,9 +7,9 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-Med Fabric 0.4.0 is an Elixir reference host for examination acquisition, clinical
+Med Fabric 0.5.0 is an Elixir reference host for examination acquisition, clinical
 review and delivery of accepted observations. It uses [MedEx](https://github.com/nshkrdotcom/med_ex)
-0.5.0 for technical
+0.6.0 for technical
 source recording and verification, and owns the acquisition protocol, clinical
 authority and durable application state. Browser microphone and paired audio/ECG
 share one recording path; PLX spot checks retain discrete measurement events,
@@ -17,12 +17,12 @@ and manual pulse entry produces evidence for a separate clinician decision.
 
 | Published package | Version | Construction | Purpose |
 |---|---|---|---|
-| mf_exam | 0.4.0 | Weld composition | Clinical host with private Domain, Store and Interop |
-| mf_handheld | 0.4.0 | Direct Mix | Device source, bounded durable spool and uploader |
-| mf_preview | 0.4.0 | Direct Mix | Optional isolated Opus/WebRTC monitoring |
+| mf_exam | 0.5.0 | Weld composition | Clinical host with private Domain, Store and Interop |
+| mf_handheld | 0.5.0 | Direct Mix | Device source, bounded durable spool and uploader |
+| mf_preview | 0.5.0 | Direct Mix | Optional isolated Opus/WebRTC monitoring |
 
-Exam and Handheld require `med_ex ~> 0.5.0` and no media providers. Preview requires
-the base and concrete `med_ex_opus ~> 0.4.0`/`med_ex_rtc ~> 0.3.1`. Domain, Store
+Exam and Handheld require `med_ex ~> 0.6.0` and no media providers. Preview requires
+the base and concrete `med_ex_opus ~> 0.4.0`/`med_ex_rtc ~> 0.3.2`. Domain, Store
 and Interop are private source components of the Exam artifact, never public
 packages. Exactly two Weld artifacts and four direct Mix packages span both repos.
 
@@ -69,6 +69,7 @@ server signaling cannot forcibly stop established direct P2P media.
   [failure matrix](guides/failure_matrix.md) and
   [security and clinical boundary](guides/security_and_clinical_boundary.md).
 - [Release qualification](guides/releasing_exam.md).
+- [Resource and deadline qualification](guides/resource_qualification.md).
 
 ## Development
 

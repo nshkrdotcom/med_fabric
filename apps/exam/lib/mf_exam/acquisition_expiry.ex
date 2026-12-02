@@ -1,7 +1,7 @@
 defmodule MedFabric.Exam.AcquisitionExpiry do
   @moduledoc "Closes admission before independently quiescing and settling actual source effects."
   use GenServer
-  alias MedFabric.Exam.{AcquisitionIngress, AcquisitionManifest, AcquisitionWorkflow, LogPrivacy}
+  alias MedFabric.Exam.{AcquisitionIngress, AcquisitionManifest, DeviceRootLock, LogPrivacy}
   alias MedFabric.Store.AcquisitionSessions, as: S
   def start_link(context), do: GenServer.start_link(__MODULE__, context)
   def init(context), do: {:ok, context, {:continue, :start}}
@@ -41,7 +41,7 @@ defmodule MedFabric.Exam.AcquisitionExpiry do
     with {:ok, {:expire, streams}} <- S.expire(context.db, id),
          :ok <- AcquisitionIngress.quiesce(context, id, streams),
          {:ok, _} <- AcquisitionManifest.settle_interrupted(context, id) do
-      AcquisitionWorkflow.unregister(id)
+      DeviceRootLock.unregister_latest(context.root_owner, id)
 
       :ok
     else

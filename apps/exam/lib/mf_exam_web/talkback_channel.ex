@@ -2,6 +2,7 @@ defmodule MedFabric.ExamWeb.TalkbackChannel do
   @moduledoc "Call-bound cooperative direct-media authority; signaling cannot forcibly stop established P2P transport."
   use Phoenix.Channel
   alias MedFabric.Exam
+  alias MedFabric.Exam.Context
   alias MedFabric.Store.{AcquisitionSessions, Encounters}
   @registry MedFabric.Exam.AcquisitionRegistry
 
@@ -12,7 +13,7 @@ defmodule MedFabric.ExamWeb.TalkbackChannel do
       ) do
     with true <- AcquisitionSessions.identifier?(call) and AcquisitionSessions.identifier?(nonce),
          {:ok, remaining} <-
-           Encounters.authority_remaining(Exam.context().db, session, id, actor, role),
+           Encounters.authority_remaining(Context.reads(Exam.context()), session, id, actor, role),
          true <- remaining > 0,
          {:ok, _} <-
            Registry.register(@registry, {:talkback, id, role}, %{
@@ -99,7 +100,7 @@ defmodule MedFabric.ExamWeb.TalkbackChannel do
   defp authority(socket),
     do:
       Encounters.authority_remaining(
-        Exam.context().db,
+        Context.reads(Exam.context()),
         socket.assigns.session,
         socket.assigns.encounter_id,
         socket.assigns.actor,
@@ -131,7 +132,7 @@ defmodule MedFabric.ExamWeb.TalkbackChannel do
           match?(
             {:ok, n} when n > 0,
             Encounters.authority_remaining(
-              Exam.context().db,
+              Context.reads(Exam.context()),
               session,
               socket.assigns.encounter_id,
               actor,

@@ -177,6 +177,7 @@ defmodule MedFabric.Store.Recovery do
       do: S.abort(tx, :missing_or_changed_post_cut_point_facts)
 
     verify_artifacts!(tx, proof)
+    unless root_proof(proof) == :ok, do: S.abort(tx, :root_ownership_unverified)
 
     S.rows(
       tx,
@@ -279,8 +280,8 @@ defmodule MedFabric.Store.Recovery do
        })
        when is_pid(owner) and is_binary(root) and is_reference(token) and is_list(prefixes) and
               is_map(manifests) do
-    if GenServer.call(owner, {:med_ex_root_ownership, root}, 1_000) ==
-         {:ok, %{root: root, token: token}}, do: :ok, else: {:error, :root_ownership_unverified}
+    if MedEx.Storage.RootAuthority.check(owner, root, %{root: root, token: token}) == :ok,
+      do: :ok, else: {:error, :root_ownership_unverified}
   catch
     :exit, _ -> {:error, :root_ownership_unverified}
   end

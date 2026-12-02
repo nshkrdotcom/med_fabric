@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0 - Unreleased
+
+- Require MedEx ~> 0.6.0 and use shared frame, planner and root/UID contracts.
+- Inject control admission, use managed read pools, add request-owned playback
+  reservations and bounded FD verification for playback and restore.
+- Propagate finalization deadlines, reconcile unknown outcomes and reuse only
+  physically proved unused settlement reservations. Fix explicit-root expiry.
+- Give Preview close an 11-second HTTP budget and preserve unknown quarantine.
+- Update installed asset revision to 0.5.0 with all three JS hashes unchanged.
+  PostgreSQL serialized-body cap selection remains evidence-gated.
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),

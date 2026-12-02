@@ -659,10 +659,22 @@ defmodule MedFabric.Store.AcquisitionSessions do
            do: abort(tx, :settlement_not_authorized)
 
     previous = attempts(tx, s.id, stream)
-    if length(previous) >= @max_attempts, do: abort(tx, :closure_capacity_exhausted)
-
     if Enum.any?(previous, &(&1.state in ["open", "unknown"])),
       do: abort(tx, :prior_effect_not_quiescent)
+
+    case previous do
+      [%{generation: generation, state: "reserved", receipt: nil, index: nil,
+         digest: nil, terminal_status: nil, terminal_reason: nil} = row | _]
+          when generation == s.generation ->
+        {:reused, row}
+
+      _ ->
+        insert_settlement_attempt!(tx, s, stream, previous)
+    end
+  end
+
+  defp insert_settlement_attempt!(tx, s, stream, previous) do
+    if length(previous) >= @max_attempts, do: abort(tx, :closure_capacity_exhausted)
 
     generation =
       if Enum.any?(previous, &(&1.generation == s.generation)) do
@@ -688,15 +700,9 @@ defmodule MedFabric.Store.AcquisitionSessions do
       [s.id, stream, number, generation, fence]
     )
 
-    %{
-      fence: fence,
-      number: number,
-      generation: generation,
-      receipt: nil,
-      index: nil,
-      digest: nil,
-      state: "reserved"
-    }
+    {:new,
+     %{fence: fence, number: number, generation: generation, receipt: nil, index: nil,
+       digest: nil, state: "reserved", terminal_status: nil, terminal_reason: nil}}
   end
 
   def attempts(tx, id, stream) do
@@ -1150,9 +1156,10 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defp canonical(v) when is_atom(v) and v not in [nil, true, false], do: to_string(v)
   defp canonical(v), do: v
 
-  def begin_verification(db, id) do
+  def begin_verification(db, id, deadline) do
     settlement(db, id, fn tx, s ->
       unless s.state == "finalizing", do: abort(tx, :verification_not_pending)
+      verification_deadline!(tx, deadline)
 
       case rows(
              tx,
@@ -1318,12 +1325,12 @@ defmodule MedFabric.Store.AcquisitionSessions do
   end
 
   @doc "The single compare-and-promote transaction. All bytes have been independently verified before entry."
-  def promote(db, id, proof) do
+  def promote(db, id, proof, deadline) do
     # These immutable terms need no database lock. Keep their potentially
     # large canonical encodings outside the bounded control transaction.
     with :ok <- validate_promotion_digests(proof) do
       settlement(db, id, fn tx, s ->
-        promote_locked(tx, s, id, proof)
+        promote_locked(tx, s, id, proof, deadline)
       end)
     end
   end
@@ -1341,11 +1348,11 @@ defmodule MedFabric.Store.AcquisitionSessions do
     end
   end
 
-  defp promote_locked(tx, session, id, proof) do
+  defp promote_locked(tx, session, id, proof, deadline) do
     writable!(tx)
 
-    unless GenServer.call(proof.root_owner, {:med_ex_root_ownership, proof.root}, 1_000) ==
-             {:ok, %{root: proof.root, token: proof.root_token}},
+    unless MedEx.Storage.RootAuthority.check(proof.root_owner, proof.root,
+             %{root: proof.root, token: proof.root_token}) == :ok,
            do: abort(tx, :root_ownership_lost)
 
     unless rows(
@@ -1361,11 +1368,12 @@ defmodule MedFabric.Store.AcquisitionSessions do
           else: abort(tx, :manifest_conflict)
 
       [] ->
-        promote_manifest!(tx, session, id, proof)
+        verification_deadline!(tx, deadline)
+        promote_manifest!(tx, session, id, proof, deadline)
     end
   end
 
-  defp promote_manifest!(tx, s, id, proof) do
+  defp promote_manifest!(tx, s, id, proof, deadline) do
     unless s.state == "finalizing" and proof.manifest["acquisition"] == id and
              proof.manifest["freeze_id"] == proof.freeze_id and
              proof.manifest["frozen_digest"] == proof.frozen_digest,
@@ -1374,6 +1382,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
     expected = expected_terminal_set(tx, s)
     verify_terminal_set!(tx, proof, expected)
     Enum.each(expected, &verify_absence!(tx, proof.manifest, &1))
+    verification_deadline!(tx, deadline)
     Enum.each(proof.outputs, &promote_output!(tx, proof.manifest, &1))
 
     rows(
@@ -1389,6 +1398,11 @@ defmodule MedFabric.Store.AcquisitionSessions do
     )
 
     proof.digest
+  end
+
+  defp verification_deadline!(tx, deadline) do
+    unless is_integer(deadline) and System.monotonic_time(:millisecond) < deadline,
+      do: abort(tx, :verification_deadline)
   end
 
   defp expected_terminal_set(tx, session) do
@@ -1800,7 +1814,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defp waveform_preflight?(spec) do
     match?(
       {:ok, _},
-      MedEx.StreamWriter.preflight(
+      MedEx.RecordingPlan.preflight(
         stream: spec,
         fence: String.duplicate("a", 32),
         limits: writer_limits(spec)

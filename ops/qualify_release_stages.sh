@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Release stages. Run through ops/qualify_medex_0_5_fabric_0_4.sh in isolated worktrees.
+# Release stages. Run through ops/qualify_release.sh in isolated worktrees.
 # Reuses the repository QC, candidate, service, archive and native runners.
 set -Eeuo pipefail
 umask 077
 export PYTHONDONTWRITEBYTECODE=1
 fabric=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-sdk=$(cd "$fabric/../med_ex" && pwd -P)
+sdk=${MF_QUALIFICATION_SDK:-}
 self="$fabric/ops/qualify_release_stages.sh"
 stages=(prerequisites dependencies static fast candidates slow)
 
@@ -70,14 +70,22 @@ clean() {
   [[ -z $(git -C "$1" status --porcelain) ]] || fail "Review and commit source or lock changes before rerunning: $1"
 }
 check_candidate_revisions() {
-  local manifest="$candidates/candidate-inputs.json"
-  [[ -f "$manifest" && ! -L "$manifest" ]] || fail 'Use --from candidates to build the six release archives before resuming slow.'
-  jq -e --arg sdk "$(git -C "$sdk" rev-parse HEAD)" --arg fabric "$(git -C "$fabric" rev-parse HEAD)" '
-    .schema == "medfabric.detached_inputs.v2" and .registry == "candidate" and
-    (.packages | keys == ["med_ex","med_ex_opus","med_ex_rtc","mf_exam","mf_handheld","mf_preview"] and
-      all(to_entries[]; .value.source_revision == (if .key | startswith("med_ex") then $sdk else $fabric end)))
-  ' "$manifest" >/dev/null || fail 'Candidate manifest must match both current release commits. Rebuild with --from candidates and omit --candidates.'
+  local manifest="$candidates/candidate-inputs.json" checked
+  [[ -f "$manifest" && ! -L "$manifest" ]] || fail 'Build exact selected release archives before resuming'
+  [[ -f "$run/expectations.json" && ! -L "$run/expectations.json" ]] || fail 'Missing independently resolved expectations'
+  checked=$(mktemp -d "$run/input-verification.XXXXXXXX")
+  elixir "$fabric/ops/detached_artifacts.exs" inputs "$fabric/build_support/release_matrix.json" \
+    "$manifest" "$run/expectations.json" "$checked/verified.json"
+  python3 - "$run/expectations.json" "$run/source-repositories.json" "$fabric/build_support/release_matrix.json" <<'PYREF'
+import json,subprocess,sys
+expected,repos,matrix=(json.load(open(p)) for p in sys.argv[1:]); catalog={p['name']:p for p in matrix['packages']}
+for name,item in expected['packages'].items():
+ if item['origin']=='candidate':
+  actual=subprocess.check_output(['git','-C',repos[catalog[name]['repository']],'rev-parse','HEAD'],text=True).strip()
+  assert item['source_revision']==actual, 'Candidate source differs from frozen head'
+PYREF
 }
+
 select_sources() {
   [[ ! -e "$fabric/.mix_sources.json" && ! -L "$fabric/.mix_sources.json" ]] || fail 'Unexpected source selector in the qualification worktree'
   python3 - "$sdk" "$fabric/.mix_sources.json" <<'PY'
@@ -113,6 +121,101 @@ cleanup() {
   exit "$rc"
 }
 
+enospc_at() {
+  local seconds=$1 directory=$2
+  shift 2
+  if [[ -n ${MF_QUALIFICATION_ENOSPC_ROOT:-} ]]; then
+    run_at "$seconds" "$directory" env MED_EX_ENOSPC_ROOT="$MF_QUALIFICATION_ENOSPC_ROOT" "$@"
+  else
+    run_at "$seconds" "$directory" bash "$fabric/ops/with_enospc_fixture.sh" "$run" "$@"
+  fi
+}
+
+selected_checks() {
+  local selected artifacts turnserver
+  selected=$(jq -er '.selection.package' "$run/release-plan.json")
+  artifacts=$(cat "$run/selected-artifacts-path")
+  turnserver=${MF_QUALIFICATION_TURNSERVER:-}
+  if jq -e '.inputs | index("browser")' "$run/release-plan.json" >/dev/null; then
+    run_at 300 "$fabric/ops" npm ci --offline --ignore-scripts --no-audit --no-fund
+  fi
+  mapfile -t projects < <(python3 - "$run/release-plan.json" "$fabric/build_support/release_matrix.json" <<'PYPROJECTS'
+import json,sys
+p,m=(json.load(open(x)) for x in sys.argv[1:])
+for project in dict.fromkeys(x for s in p['stages'] for x in m['qualification_host']['stages'][s]['projects']):print(project)
+PYPROJECTS
+)
+  python3 - "$run/command-plan.json" "$fabric" "." "${projects[@]}" <<'PYCOMMANDS'
+import hashlib,json,sys
+from pathlib import Path
+out,root,*projects=sys.argv[1:]
+commands=[]
+for project in projects:
+ tasks=[('setup',['--locked']),('compile',[])] if project=='.' else [('setup',['--locked']),('quality',['--release'])]
+ for task,flags in tasks:
+  commands.append({'cwd':str(Path(root)/project),'command':['elixir',str(Path(root)/'build_support/run_project_qc.exs'),task,*flags]})
+digest=lambda name:hashlib.sha256((Path(root)/name).read_bytes()).hexdigest()
+Path(out).write_text(json.dumps({
+ 'schema':'medfabric.source_setup_plan.v1',
+ 'scope':'source setup and quality only; qualification.log records all executed commands',
+ 'driver_sha256':digest('ops/qualify_release_stages.sh'),
+ 'matrix_sha256':digest('build_support/release_matrix.json'),
+ 'commands':commands},indent=2)+'\n')
+PYCOMMANDS
+  phase_begin dependencies
+  run_at 900 "$fabric" env MIX_ENV=dev elixir "$fabric/build_support/run_project_qc.exs" setup --locked
+  run_at 900 "$fabric" env MIX_ENV=dev elixir "$fabric/build_support/run_project_qc.exs" compile
+  for project in "${projects[@]}"; do
+    run_at 1800 "$fabric/$project" env MIX_ENV=dev elixir "$fabric/build_support/run_project_qc.exs" setup --locked
+  done
+  phase_end
+  if [[ $selected == mf_preview ]]; then
+    for environment in dev test prod; do
+      run_at 600 "$fabric/apps/preview" env MIX_ENV="$environment" bash "$fabric/build_support/prepare_srtp_input.sh" "$fabric/apps/preview" "$run/preview-source-srtp-$environment.json"
+    done
+  fi
+  phase_begin static
+  for project in "${projects[@]}"; do
+    run_at 3600 "$fabric/$project" env MIX_ENV=dev elixir "$fabric/build_support/run_project_qc.exs" quality --release
+  done
+  phase_end
+  phase_begin candidates
+  source "$fabric/ops/detached_consumers.sh"
+  mkdir -m 0700 -- "$run/installed"
+  prepare_detached_consumers "$fabric" "$artifacts" "$run/consumers" "$run/installed"
+  phase_end
+  phase_begin slow
+  case "$selected" in
+    mf_exam)
+      run_at 120 "$fabric" python3 ops/verify_asset_hashes.py
+      run_at 600 "$fabric" node --test apps/exam/test/browser_acquisition_test.mjs apps/exam/test/browser_acquisition_recovery_test.mjs
+      run_at 1800 "$fabric" ops/qc_services.sh run --keep-failure -- bash "$self" __fast_services "$run"
+      run_at 6000 "$fabric" ops/qc_services.sh run --keep-failure -- bash "$self" __selected_exam "$run"
+      ;;
+    mf_handheld)
+      run_at 1200 "$run/consumers/handheld" env MIX_ENV=prod mix run --no-start "$fabric/ops/installed_contracts.exs" handheld tests "$fabric"
+      enospc_at 900 "$fabric/apps/handheld" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/spool_enospc_test.exs --include enospc
+      enospc_at 900 "$run/consumers/handheld" env MIX_ENV=prod mix run --no-start "$fabric/ops/installed_contracts.exs" handheld enospc "$fabric"
+      ;;
+    mf_preview)
+      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/feed_faults.exs
+      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/peer_faults.exs
+      run_at 600 "$fabric" node ops/browser/preview.mjs --project "$run/consumers/preview" --evidence "$run/preview-direct.json"
+      relay=(python3 "$fabric/build_support/host_inputs.py" relay)
+      [[ -z "$turnserver" ]] || relay+=(--turnserver "$turnserver")
+      run_at 600 "$fabric" "${relay[@]}" -- node ops/browser/preview.mjs --project "$run/consumers/preview" --evidence "$run/preview-relay.json" --relay
+      run_at 1800 "$fabric" bash build_support/check_srtp_source.sh "$run/consumers/preview" "$run/preview-private" "$run/preview-private-srtp.json"
+      run_at 120 "$run/preview-private" env MIX_ENV=test mix run --no-start "$fabric/ops/installed_contracts.exs" preview
+      run_at 600 "$fabric" node ops/browser/preview.mjs --project "$run/preview-private" --evidence "$run/preview-private-direct.json"
+      run_at 600 "$fabric" "${relay[@]}" -- node ops/browser/preview.mjs --project "$run/preview-private" --evidence "$run/preview-private-relay.json" --relay
+      ;;
+  esac
+  phase_end
+  clean "$fabric"
+  if [[ $(cat "$run/diagnostic") == true ]]; then printf 'diagnostic\n' > "$run/outcome"; else printf 'selected-package-qualification\n' > "$run/outcome"; fi
+  banner "Selected package checks completed: $selected. Evidence: $run"
+}
+
 # Internal callbacks run only within this invocation's owned evidence directory.
 # The signed registry/service wrappers supply the real isolated contexts.
 internal=${1:-}
@@ -127,7 +230,13 @@ if [[ $internal == __* ]]; then
   exec 3>>"$terminal"
   trap 'unexpected "$?" "$BASH_COMMAND" "$LINENO"' ERR
   stage=$(cat "$run/current-stage")
+  if [[ -f "$run/expectations.json" ]]; then
+    export MF_RELEASE_EXPECTATIONS="$run/expectations.json"
+  else
+    export MF_RELEASE_EXPECTATIONS="$run/approved-expectations.json"
+  fi
   case "$internal" in
+    __selected_source) selected_checks ;;
     __fast_services)
       # qc_services.sh proved SHOW data_directory belongs to its newly created cluster.
       [[ ${MF_SERVICE_STATE:-} == */fabric-qc-services.*/postgres && -d "$MF_SERVICE_STATE/pgdata" ]] || exit 2
@@ -149,50 +258,61 @@ if [[ $internal == __* ]]; then
       # phase rather than running its slow cases again in ordinary source tests.
       run_at 5400 "$sdk" build_support/check_consumers.sh --optimized --evidence "$run/sdk-consumer-matrix"
       run_at 5400 "$fabric" "$sdk/build_support/qualify_sources.sh" "$sdk" "$run/fabric-source-lanes" local
+      # Evidence-gated characterizations are explicit files, outside default discovery.
+      run_at 600 "$sdk/extensions/med_ex_opus" env MIX_ENV=test elixir "$sdk/build_support/run_project_qc.exs" native_test test/characterization/port_submit.exs
+      run_at 600 "$sdk/extensions/med_ex_rtc" env MIX_ENV=test elixir "$sdk/build_support/run_project_qc.exs" native_test test/characterization/lifecycle_faults.exs
+      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/feed_faults.exs
+      run_at 900 "$fabric/apps/preview" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/peer_faults.exs
+      run_at 900 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/preview_gateway_faults.exs
       # All remaining fault/integration/native work is deliberately sequential.
       run_at 600 "$sdk" python3 qualification/check_ordering_model.py
-      run_at 600 "$sdk" bash "$fabric/ops/with_enospc_fixture.sh" "$run" \
-        env MIX_ENV=test elixir build_support/run_project_qc.exs native_test core/med_capture/test/storage_enospc_test.exs --include enospc
+      enospc_at 600 "$sdk" env MIX_ENV=test elixir build_support/run_project_qc.exs native_test core/med_capture/test/storage_enospc_test.exs --include enospc
       run_at 180 "$sdk" bash "$self" __rtc "$run"
       run_at 1800 "$fabric" ops/qc_services.sh run --keep-failure -- bash "$self" __core_services "$run"
       run_at 5400 "$fabric" ops/qc_native.sh --suite all --preview isolated --artifacts "$manifest" --evidence "$run/native" --keep-failure
       # All already-installed roles and real services were exercised by suite all;
       # its exact report verifier fails on omitted mandatory scenarios.
-      run_at 30 "$fabric" jq -e -f ops/verify_native_report.jq "$run/native/native.json"
+      run_at 30 "$fabric" jq -e --slurpfile expected "$run/native/installed/artifacts.json" -f ops/verify_native_report.jq "$run/native/native.json"
+      run_at 3000 "$fabric" ops/qc_services.sh run --keep-failure -- bash "$self" __physical_exam "$run"
+      enospc_at 900 "$run/native/consumers/handheld" env MIX_ENV=prod mix run --no-start "$fabric/ops/installed_contracts.exs" handheld enospc "$fabric"
+      run_at 600 "$fabric" node ops/browser/preview.mjs --project "$run/native/consumers/preview" --evidence "$run/preview-direct.json"
+      static_relay=(python3 "$fabric/build_support/host_inputs.py" relay --mode static)
+      [[ -z "${MF_QUALIFICATION_TURNSERVER:-}" ]] || static_relay+=(--turnserver "$MF_QUALIFICATION_TURNSERVER")
+      run_at 600 "$fabric" "${static_relay[@]}" -- node ops/browser/preview.mjs --project "$run/native/consumers/preview" --evidence "$run/preview-relay.json" --relay
+      run_at 1800 "$fabric" bash build_support/check_srtp_source.sh "$run/native/consumers/preview" "$run/preview-private" "$run/preview-private-srtp.json"
+      run_at 600 "$fabric" node ops/browser/preview.mjs --project "$run/preview-private" --evidence "$run/preview-private-direct.json"
+      run_at 600 "$fabric" "${static_relay[@]}" -- node ops/browser/preview.mjs --project "$run/preview-private" --evidence "$run/preview-private-relay.json" --relay
+      relay=(python3 "$fabric/build_support/host_inputs.py" relay --mode rest)
+      [[ -z "${MF_QUALIFICATION_TURNSERVER:-}" ]] || relay+=(--turnserver "$MF_QUALIFICATION_TURNSERVER")
+      run_at 1800 "$fabric" "${relay[@]}" -- ops/qc_services.sh run --keep-failure -- bash "$self" __browser_relay "$run"
       run_at 5400 "$fabric" ops/qc_native.sh --suite soak --seconds 1740 --preview off --volume "$volume" --artifacts "$manifest" --evidence "$run/soak-off" --keep-failure
-      run_at 30 "$fabric" jq -e --arg preview off -f ops/verify_soak_report.jq "$run/soak-off/native.json"
+      run_at 30 "$fabric" jq -e --slurpfile expected "$run/soak-off/installed/artifacts.json" --arg preview off -f ops/verify_soak_report.jq "$run/soak-off/native.json"
       run_at 5400 "$fabric" ops/qc_native.sh --suite soak --seconds 1740 --preview isolated --volume "$volume" --artifacts "$manifest" --evidence "$run/soak-isolated" --keep-failure
-      run_at 30 "$fabric" jq -e --arg preview isolated -f ops/verify_soak_report.jq "$run/soak-isolated/native.json"
+      run_at 30 "$fabric" jq -e --slurpfile expected "$run/soak-isolated/installed/artifacts.json" --arg preview isolated -f ops/verify_soak_report.jq "$run/soak-isolated/native.json"
       phase_end
+      ;;
+    __browser_relay)
+      [[ ${MF_SERVICE_STATE:-} == */fabric-qc-services.*/postgres && -d "$MF_SERVICE_STATE/pgdata" ]] || exit 2
+      run_at 1200 "$fabric" ops/verify_browser.sh --release --installed-consumers "$run/native/consumers" --local-relay
+      ;;
+    __physical_exam)
+      [[ ${MF_SERVICE_STATE:-} == */fabric-qc-services.*/postgres && -d "$MF_SERVICE_STATE/pgdata" ]] || exit 2
+      run_at 1800 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test integration --include integration --exclude enospc
+      enospc_at 900 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test integration/manifest_enospc_test.exs --include integration --include enospc
+      ;;
+    __selected_exam)
+      [[ ${MF_SERVICE_STATE:-} == */fabric-qc-services.*/postgres && -d "$MF_SERVICE_STATE/pgdata" ]] || exit 2
+      run_at 1800 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test integration --include integration --exclude enospc
+      run_at 900 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test test/characterization/preview_gateway_faults.exs
+      enospc_at 900 "$fabric/apps/exam" env MIX_ENV=test elixir "$fabric/build_support/run_project_qc.exs" native_test integration/manifest_enospc_test.exs --include integration --include enospc
+      run_at 1800 "$fabric" ops/verify_browser.sh --release --installed-consumers "$run/consumers"
       ;;
     __rtc)
       # Regression qualification of RTC, including the normally excluded
       # TURN case, with a private loopback relay and one exact owned process.
-      port=$(python3 - <<'PY'
-import socket
-with socket.socket() as s:
- s.bind(('127.0.0.1',0));print(s.getsockname()[1])
-PY
-)
-      credential=$(openssl rand -hex 24)
-      turnserver -n --no-cli --no-tls --no-dtls --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 \
-        --listening-port="$port" --min-port=49152 --max-port=49252 --allow-loopback-peers \
-        --fingerprint --lt-cred-mech --realm=release-qualification --user="qualification:$credential" &
-      relay=$!
-      trap 'status=$?; trap - EXIT; kill -TERM "$relay" 2>/dev/null || true; wait "$relay" 2>/dev/null || true; exit "$status"' EXIT
-      export MED_EX_RTC_TURN_URL="turn:127.0.0.1:$port?transport=udp"
-      export MED_EX_RTC_TURN_USERNAME=qualification MED_EX_RTC_TURN_CREDENTIAL="$credential"
-      run_at 15 "$sdk" python3 - "$port" "$relay" <<'PY'
-import os,socket,sys,time
-port,pid=map(int,sys.argv[1:]); deadline=time.monotonic()+10
-while time.monotonic()<deadline:
- os.kill(pid,0)
- try:
-  with socket.create_connection(('127.0.0.1',port),timeout=.25): break
- except OSError: time.sleep(.1)
-else: raise SystemExit('Private TURN listener did not become ready')
-PY
-      run_at 150 "$sdk/extensions/med_ex_rtc" env MIX_ENV=test elixir "$sdk/build_support/run_project_qc.exs" native_test --only turn --include turn
+      relay=(python3 "$fabric/build_support/host_inputs.py" relay)
+      [[ -z "${MF_QUALIFICATION_TURNSERVER:-}" ]] || relay+=(--turnserver "$MF_QUALIFICATION_TURNSERVER")
+      run_at 180 "$sdk/extensions/med_ex_rtc" "${relay[@]}" -- env MIX_ENV=test elixir "$sdk/build_support/run_project_qc.exs" native_test --only turn --include turn
       ;;
     __core_services)
       [[ ${MF_SERVICE_STATE:-} == */fabric-qc-services.*/postgres && -d "$MF_SERVICE_STATE/pgdata" ]] || exit 2
@@ -232,25 +352,29 @@ PY
   exit 0
 fi
 
-[[ ${1:-} == run && $# -ge 2 ]] || { echo 'Use ops/qualify_medex_0_5_fabric_0_4.sh' >&2; exit 2; }
+[[ ${1:-} == run && $# -ge 2 ]] || { echo 'Use ops/qualify_release.sh' >&2; exit 2; }
 run=$(realpath -e -- "$2")
 shift 2
-[[ "$fabric" == "$run/worktrees/med_fabric" && "$sdk" == "$run/worktrees/med_ex" &&
+[[ "$fabric" == "$run/worktrees/med_fabric" &&
+   ( -z "$sdk" || "$sdk" == "$run/worktrees/med_ex" ) &&
    -d "$run" && -O "$run" && ! -L "$run" &&
    -f "$run/owner" && ! -L "$run/owner" && -n ${MF_QUALIFICATION_OWNER_TOKEN:-} &&
-   $(cat "$run/owner") == "$MF_QUALIFICATION_OWNER_TOKEN" ]] || { echo 'Use ops/qualify_medex_0_5_fabric_0_4.sh' >&2; exit 2; }
+   $(cat "$run/owner") == "$MF_QUALIFICATION_OWNER_TOKEN" ]] || { echo 'Use ops/qualify_release.sh' >&2; exit 2; }
 
-from=prerequisites diagnostic=false fix_format=false preflight=false candidates= volume=
+from=prerequisites diagnostic=false fix_format=false preflight=false candidates= volume= artifacts= released= turnserver=
 while (($#)); do
   case "$1" in
     --preflight) preflight=true; diagnostic=true; shift ;;
     --fix-format) fix_format=true; diagnostic=true; shift ;;
-    --from|--candidates|--volume)
+    --from|--candidates|--volume|--artifacts|--released|--turnserver)
       (($# >= 2)) || fail "Missing value for $1"
       case "$1" in
         --from) from=$2; diagnostic=true ;;
         --candidates) candidates=$2 ;;
         --volume) volume=$2 ;;
+        --artifacts) artifacts=$2 ;;
+        --released) released=$2 ;;
+        --turnserver) turnserver=$2 ;;
       esac
       shift 2
       ;;
@@ -272,6 +396,60 @@ cp -- "$self" "$run/qualification-driver.sh"
 sha256sum "$run/qualification-driver.sh" >> "$log"
 printf '%s\n' "$start" > "$run/start-index"
 selector_hash=
+phase_begin inputs
+selection=$(jq -er '.selection.all | if type == "boolean" then tostring else error("Expected boolean selection") end' "$run/release-plan.json")
+if [[ "$selection" != true ]]; then
+  selected=$(jq -er '.selection.package' "$run/release-plan.json")
+  [[ -n "$artifacts" ]] || fail 'Selected release needs --artifacts; build exact archives and genuine locks first'
+  artifacts=$(realpath -e -- "$artifacts")
+  [[ -f "$run/approved-expectations.json" ]] || fail 'Selected release needs independently resolved --expectations'
+  python3 - "$run/release-plan.json" "$run/approved-expectations.json" "$run/source-repositories.json" "$run/sdk-proof.json" "$artifacts" <<'PYSELECT'
+import hashlib,json,subprocess,sys
+from pathlib import Path
+plan,expected,repos=(json.load(open(p)) for p in sys.argv[1:4])
+if any(n.startswith('med_ex') and e['origin']=='candidate' for n,e in expected['packages'].items()):
+ assert Path(sys.argv[4]).is_file(), 'Supply completed exact SDK source proof via --sdk-evidence'
+ proof=json.load(open(sys.argv[4]))
+ assert proof['schema']=='medex.sdk_source_proof.v1'
+ assert proof['expected_keys']==[n for n in plan['expected_keys'] if n.startswith('med_ex')]
+ assert proof['gate_receipts'], 'SDK source proof must identify successful gate receipts'
+ assert proof['sdk_source_revision']==subprocess.check_output(['git','-C',repos['med_ex'],'rev-parse','HEAD'],text=True).strip()
+ assert proof['manifest_sha256']==hashlib.sha256(Path(sys.argv[5]).read_bytes()).hexdigest(), 'Manifest changed after SDK source proof'
+ assert proof['expectations_sha256']==hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest(), 'Expectations changed after SDK source proof'
+assert expected['expected_keys']==plan['expected_keys']
+assert expected['selection']==dict(plan['selection'],repository='med_fabric')
+for name,item in expected['packages'].items():
+ if item['origin']=='candidate':
+  owner=plan['packages'][name]['repository']
+  assert owner in repos, 'A candidate dependency needs its source proof checkout'
+  assert subprocess.check_output(['git','-C',repos[owner],'rev-parse','HEAD'],text=True).strip()==item['source_revision']
+PYSELECT
+  run_at 120 "$fabric" elixir ops/detached_artifacts.exs inputs build_support/release_matrix.json "$artifacts" "$run/approved-expectations.json" "$run/verified-inputs.json"
+  export MF_RELEASE_EXPECTATIONS="$run/approved-expectations.json"
+  printf '%s\n' "$artifacts" > "$run/selected-artifacts-path"
+  printf '%s\n' "$diagnostic" > "$run/diagnostic"
+  python3 - "$run/release-plan.json" "$fabric/build_support/release_matrix.json" "$fabric" "$run/registry-locks.json" <<'PYLOCKS'
+import json,sys
+from pathlib import Path
+p,m=(json.load(open(x)) for x in sys.argv[1:3]);root=Path(sys.argv[3])
+projects=['.','tools/maintainer']+[x for stage in p['stages'] for x in m['qualification_host']['stages'][stage]['projects']]
+locks=[str(root/project/'mix.lock') for project in dict.fromkeys(projects)]
+assert all(Path(x).is_file() and not Path(x).is_symlink() for x in locks)
+Path(sys.argv[4]).write_text(json.dumps(locks,indent=2)+'\n')
+PYLOCKS
+  run_at 14400 "$fabric" elixir ops/detached_artifacts.exs with_registry \
+    build_support/release_matrix.json "$artifacts" "$run/approved-expectations.json" \
+    "$run/selected-registry" "$run/registry-locks.json" -- bash "$self" __selected_source "$run"
+  exit 0
+fi
+[[ -n "$sdk" ]] || fail 'The integrated lane requires the selected SDK source checkout'
+if [[ -f "$run/approved-expectations.json" ]]; then
+  cp -- "$run/approved-expectations.json" "$run/expectations.json"
+else
+  run_at 60 "$fabric" elixir ops/detached_artifacts.exs expectations build_support/release_matrix.json \
+    "$run/release-plan.json" "$run/source-repositories.json" "${released:--}" "$run/expectations.json"
+fi
+export MF_RELEASE_EXPECTATIONS="$run/expectations.json"
 phase_begin host-preflight
 
 # Keep development targets out of the run. The service tools supply new
@@ -297,86 +475,12 @@ if ! $preflight && { ((start > 4)) || [[ -e "$candidates/candidate-inputs.json" 
   check_candidate_revisions
 fi
 
-for command in git sha256sum timeout openssl npm node erl elixir python3; do
-  command -v "$command" >> "$log" ||
-    fail "Missing $command. Provide it on PATH. See the launcher's --help for host and toolchain requirements."
-done
 export MEDEX_RECEIPT_VECTORS="$sdk/core/med_core/test/fixtures/receipt_vectors_v3.json"
 export ERL_FLAGS="${ERL_FLAGS:-+S 4:4 +SDcpu 2 +SDio 2}"
 export MF_QC_REQUIRE_READY_BROWSER=1
-
-run_at 60 "$fabric" python3 - "$sdk" "$fabric" <<'PYHOST'
-from pathlib import Path
-import ctypes
-import ctypes.util
-import json
-import subprocess
-import sys
-
-sdk, fabric = map(Path, sys.argv[1:])
-
-def check(condition, message):
-    if not condition:
-        raise SystemExit(message)
-
-def call(*args):
-    return subprocess.check_output(args, text=True).strip()
-
-packages = {
-    "med_ex": ("med_ex", ".", "0.5.0"),
-    "med_ex_opus": ("med_ex", "extensions/med_ex_opus", "0.4.0"),
-    "med_ex_rtc": ("med_ex", "extensions/med_ex_rtc", "0.3.1"),
-    "mf_exam": ("med_fabric", "apps/exam", "0.4.0"),
-    "mf_handheld": ("med_fabric", "apps/handheld", "0.4.0"),
-    "mf_preview": ("med_fabric", "apps/preview", "0.4.0"),
-}
-roots = {"med_ex": sdk, "med_fabric": fabric}
-manifests = [
-    json.loads(repo.joinpath("build_support/release_matrix.json").read_text())
-    for repo in roots.values()
-]
-check(manifests[0] == manifests[1], "The committed MedEx and Fabric release matrices differ.")
-entries = manifests[0]["packages"]
-actual = {
-    entry["name"]: (entry["repository"], entry["path"], entry["version"])
-    for entry in entries
-}
-check(len(entries) == len(packages) and actual == packages,
-      "Use the MedEx 0.5.0 and Fabric 0.4.0 release commits with the six packages listed in --help.")
-for name, (repo, path, expected) in packages.items():
-    version_file = roots[repo] / path / "VERSION"
-    version = version_file.read_text().strip()
-    check(version == expected, f"{name} VERSION must be {expected}, found {version}. Select the correct release commit.")
-    print(f"{name} {version}")
-
-tool_versions = sdk.joinpath(".tool-versions").read_text()
-check(tool_versions == fabric.joinpath(".tool-versions").read_text(), "Toolchain pins differ between checkouts")
-versions = dict(line.split() for line in tool_versions.splitlines())
-elixir_version, _, elixir_otp = versions["elixir"].partition("-otp-")
-expected_elixir = f"Elixir {elixir_version} (compiled with Erlang/OTP {elixir_otp})"
-elixir = call("elixir", "--version")
-check(expected_elixir in elixir.splitlines(), f"Use Elixir {versions['elixir']} from .tool-versions. Found {elixir.splitlines()[-1]}.")
-print(expected_elixir)
-otp = call("erl", "-noshell", "-eval", '{ok,V}=file:read_file(filename:join([code:root_dir(),"releases",erlang:system_info(otp_release),"OTP_VERSION"])),io:put_chars(V),halt().')
-check(otp == versions["erlang"], f"Use Erlang/OTP {versions['erlang']} from .tool-versions. Found {otp}.")
-print(f"Erlang/OTP {otp}")
-node = call("node", "--version")
-check(node == "v" + versions["nodejs"], f"Use Node {versions['nodejs']} from .tool-versions. Found {node}.")
-print(f"Node {node}; npm {call('npm', '--version')}")
-decoder = ctypes.util.find_library("opus")
-check(decoder, "Install the system libopus shared decoder for the native protocol oracle (libopus0 on Ubuntu).")
-ctypes.CDLL(decoder)
-print(f"Opus shared decoder: {decoder}")
-PYHOST
-run_at 60 "$fabric" bash ops/qc_preflight.sh host isolated "" "$volume"
-export PATH="$(pg_config --bindir):$PATH"
-printf 'TURN executable: %s\n' "$(command -v turnserver)" >> "$log"
-run_at 10 "$fabric" turnserver --version
-run_at 60 "$fabric" bash ops/with_enospc_fixture.sh "$run" true
-
-# The browser client is restored into the worktree from the committed lock.
-# The browser itself and its system libraries must already be provisioned.
-run_at 300 "$fabric/ops" npm ci --ignore-scripts --no-audit --no-fund
+export MF_QUALIFICATION_TURNSERVER="$turnserver"
+# Locked npm restoration is an explicit build step, never preflight provisioning.
+run_at 300 "$fabric/ops" npm ci --offline --ignore-scripts --no-audit --no-fund
 sha256sum "$fabric/ops/package-lock.json" | cut -d' ' -f1 > "$fabric/ops/node_modules/.fabric-lock-sha256"
 run_at 60 "$fabric" bash ops/qc_preflight.sh browser
 phase_end
@@ -423,6 +527,14 @@ else
   run_at 600 "$fabric" mix setup --project . --locked
 fi
 if ((start >= 2 && start <= 4)); then phase_end; fi
+# Fresh diagnostic worktrees have no native caches either. Static/fast resumes
+# must seed every environment before any compile or implicit test/docs compile.
+if ((start <= 3)); then
+  for environment in dev test prod; do
+    run_at 600 "$sdk/extensions/med_ex_rtc" env MIX_ENV="$environment" bash "$sdk/build_support/prepare_srtp_input.sh" "$sdk/extensions/med_ex_rtc" "$run/sdk-source-srtp-$environment.json"
+    run_at 600 "$fabric/apps/preview" env MIX_ENV="$environment" bash "$fabric/build_support/prepare_srtp_input.sh" "$fabric/apps/preview" "$run/fabric-source-srtp-$environment.json"
+  done
+fi
 if ((start <= 1)); then
   for environment in dev test prod; do
     for project in "${sdk_apps[@]}"; do run_at 900 "$sdk/$project" env MIX_ENV="$environment" elixir "$sdk/build_support/run_project_qc.exs" compile; done
@@ -473,33 +585,26 @@ fi
 clear_sources
 if ((start <= 4)); then phase_begin candidates; fi
 clean "$sdk"; clean "$fabric"
-# Detached worktrees start without Weld outputs, including when archives were retained.
-run_at 1800 "$sdk" build_support/prepare_qualification.sh "$run/sdk-prepared"
+candidate_args=(--selection "$run/release-plan.json" --expectations "$run/expectations.json" --fabric "$fabric")
+[[ -z "$released" ]] || candidate_args+=(--released "$released")
 if ((start <= 4)); then
-  if [[ ! -f "$candidates/upstream.json" ]]; then
-    [[ ! -e "$candidates" && ! -L "$candidates" ]] || fail 'New candidate directory must not exist without a verified upstream record'
-    mkdir -m 0700 -- "$candidates" "$candidates/archives" "$candidates/before-locks"
-    registry_locks=()
-    for lock in "$fabric"/apps/*/mix.lock "$fabric"/core/*/mix.lock "$fabric/mix.lock" "$fabric/tools/maintainer/mix.lock" "$sdk/tools/maintainer/mix.lock"; do registry_locks+=(--registry-lock "$lock"); done
-    # Reuse the builder's exact synchronization implementation, without its
-    # public sync command repeating the complete SDK quality matrix.
-    run_at 1800 "$sdk" build_support/check_consumers.sh --registry --prepared-packages "${registry_locks[@]}" --evidence "$candidates/sync-registry" -- "$sdk/build_support/prepare_candidates.sh" _sync "$candidates"
+  if [[ ! -f "$candidates/upstream-locks.sha256" ]]; then
+    run_at 3600 "$sdk" build_support/prepare_candidates.sh sync "$candidates" "${candidate_args[@]}"
   fi
   if [[ -n $(git -C "$fabric" status --porcelain) ]]; then
-    banner "Candidate locks changed. Review $run/med_fabric.patch and rerun with --candidates $candidates."
-    fail 'Lock synchronization requires human review; no complete qualification claimed'
+    banner "Candidate locks changed. Review $run/med_fabric.patch and commit genuine locks before rerunning."
+    fail 'Lock synchronization needs review; qualification remains incomplete'
   fi
-  run_at 30 "$sdk" build_support/prepare_candidates.sh verify-locks "$candidates"
+  run_at 30 "$sdk" build_support/prepare_candidates.sh verify-locks "$candidates" "${candidate_args[@]}"
   if [[ ! -f "$candidates/candidate-inputs.json" ]]; then
-    # Provisional Fabric Weld is necessary to qualify installed mf_exam bytes.
-    # Final release-train Weld/track/publication remains a later human step.
-    run_at 2400 "$sdk" build_support/prepare_candidates.sh build "$candidates"
+    run_at 3600 "$sdk" build_support/prepare_candidates.sh build "$candidates" "${candidate_args[@]}"
   fi
 fi
+
 check_candidate_revisions
 if ((start > 4)); then phase_end; fi
 # One live signed registry covers installed S9 and every final native/soak gate.
-run_at 36000 "$sdk" build_support/check_consumers.sh --registry --registry-manifest "$candidates/candidate-inputs.json" --evidence "$run/installed-registry" -- bash "$self" __registry "$run"
+run_at 36000 "$sdk" build_support/check_consumers.sh --registry --registry-manifest "$candidates/candidate-inputs.json" --registry-expectations "$run/expectations.json" --evidence "$run/installed-registry" -- bash "$self" __registry "$run"
 clean "$sdk"; clean "$fabric"
 if $diagnostic; then
   printf 'diagnostic\n' > "$run/outcome"

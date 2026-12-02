@@ -434,7 +434,7 @@ defmodule MedFabric.Exam.PreviewGateway do
 
   def request(config, path, id, body, content_type, headers \\ [])
       when path in ["offer", "status", "close", "renew"] do
-    deadline = now() + if(path == "offer", do: 8_000, else: 2_000)
+    deadline = now() + signal_budget(path)
 
     with {:ok, token} <- GenServer.call(__MODULE__, {:signal_acquire, deadline}, 1_000) do
       # Status polling can race the sidecar's HTTP/1 idle timeout. Do not
@@ -459,6 +459,10 @@ defmodule MedFabric.Exam.PreviewGateway do
       LogPrivacy.failure("preview_signal_#{path}", reason, __STACKTRACE__)
       {:error, :preview_unavailable}
   end
+
+  defp signal_budget("offer"), do: 8_000
+  defp signal_budget("close"), do: 11_000
+  defp signal_budget(_), do: 2_000
 
   # Req into:function and HTTP1 keep the actual stream in this process. The
   # absolute watchdog terminates this owner even during connect/header waits;

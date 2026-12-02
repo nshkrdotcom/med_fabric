@@ -22,4 +22,22 @@ defmodule MedFabric.Exam.InstalledResourcesTest do
     File.rm!(Path.join(dir, "acquisition_worklet.js"))
     assert {:error, :installed_assets_mismatch} = MedFabric.Exam.Application.resources(dir)
   end
+
+  test "a wrong loaded package revision fails before listener startup" do
+    executable = System.find_executable("elixir") || flunk("Elixir executable required")
+    paths = Enum.map(:code.get_path(), &to_string/1)
+    source = Application.app_dir(:mf_exam, "priv/static")
+    script = """
+    :ok = Application.load(:mf_exam)
+    :ok = MedFabric.Exam.Application.resources(#{inspect(source)})
+    :ok = Application.unload(:mf_exam)
+    :ok = :application.load({:application, :mf_exam,
+      [description: ~c"wrong revision fixture", vsn: ~c"0.4.0", modules: [],
+       registered: [], applications: [:kernel, :stdlib, :elixir]]})
+    {:error, :installed_assets_mismatch} = MedFabric.Exam.Application.resources(#{inspect(source)})
+    nil = Process.whereis(MedFabric.ExamWeb.Endpoint)
+    """
+    {output, status} = System.cmd(executable, ["-pa"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
+    assert status == 0, output
+  end
 end

@@ -11,7 +11,8 @@ def report():
     limits = dict(frame_bytes=65536, wire_frame_bytes=65584, pending_bytes=262144,
                   pending_frames=16, spool_bytes=67108864, metadata_records=100000)
     timing = dict(count=20, p50_us=100, p95_us=200, p99_us=300, max_us=400)
-    packages = {name: dict(version='0.5.0' if name == 'med_ex' else ('0.3.1' if name == 'med_ex_rtc' else '0.4.0'),
+    versions = {p['name']: p['version'] for p in json.loads((VERIFIER.parent.parent / 'build_support/release_matrix.json').read_text())['packages']}
+    packages = {name: dict(version=versions[name], origin='released' if name == 'med_ex_opus' else 'candidate', requirement='~> '+versions[name],
         sha256='a'*64, source_revision=('b' if name.startswith('med_ex') else 'c')*40,
         build='weld' if name in ('med_ex', 'mf_exam') else 'mix',
         prepared=dict(identity='d'*64, release_sha256='e'*64)
@@ -43,8 +44,11 @@ def report():
 
 
 class SoakReportTest(unittest.TestCase):
-    def check(self, value, accepted, preview='off'):
-        result = subprocess.run(['jq', '-e', '--arg', 'preview', preview,
+    def check(self, value, accepted, preview='off', approved=None):
+        pristine = report() if approved is None else approved
+        packages = {k:v for role in pristine['installed_artifacts'] for k,v in role['packages'].items()}
+        expected = [dict(schema='medfabric.detached_verified.v3', expected_keys=sorted(packages), packages=packages, manifest_sha256=pristine['artifact_manifest_sha256'])]
+        result = subprocess.run(['jq', '-e', '--argjson', 'expected', json.dumps(expected), '--arg', 'preview', preview,
                                  '-f', str(VERIFIER)], input=json.dumps(value),
                                 text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode == 0, accepted, result.stdout+result.stderr)
@@ -98,6 +102,29 @@ class SoakReportTest(unittest.TestCase):
         self.check(changed, True)
         changed['registry_origin']['kind'] = 'candidate'
         self.check(changed, False)
+
+    def test_coherent_substituted_identities_do_not_define_expectations(self):
+        for field, value in [('version', '9.9.9'), ('source_revision', '0'*40),
+                             ('sha256', '0'*64), ('origin', 'released')]:
+            changed = report()
+            for role in changed['installed_artifacts']:
+                if 'med_ex' in role['packages']:
+                    role['packages']['med_ex'][field] = value
+            self.check(changed, False)
+
+    def test_conditional_opus_version_requires_independent_approved_identity(self):
+        # Both permitted release decisions are supported, but a report cannot
+        # change the approved package identity by changing all copies of it.
+        approved = report()
+        expected_opus = approved['installed_artifacts'][2]['packages']['med_ex_opus']
+        expected_opus.update(version='0.4.1', requirement='~> 0.4.1',
+                             origin='candidate', source_revision='7'*40,
+                             sha256='8'*64)
+        actual = json.loads(json.dumps(approved))
+        self.check(actual, False)
+        self.check(actual, True, approved=approved)
+        actual['installed_artifacts'][2]['packages']['med_ex_opus']['sha256'] = '0'*64
+        self.check(actual, False, approved=approved)
 
     def test_new_diagnostics_cannot_replace_a_missing_checkpoint_series(self):
         changed = report()

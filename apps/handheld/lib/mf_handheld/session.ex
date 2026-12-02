@@ -1027,7 +1027,7 @@ defmodule MedFabric.Handheld.Session do
     }
 
     with {:ok, _} <-
-           MedEx.StreamWriter.preflight(
+           MedEx.RecordingPlan.preflight(
              stream: spec,
              fence: binding["fence"],
              limits: %{max_frame_payload_bytes: selected, pending_frames: 16}

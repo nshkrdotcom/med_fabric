@@ -79,6 +79,12 @@ for app in exam handheld preview; do
     export MF_SOURCE_QC_PROFILE=$app
     mix deps.get
     mix deps.tree
+    if [[ $app == preview ]]; then
+      # Every source selector owns another Bundlex build/cache. Verify and seed
+      # that actual cache before compilation; a worktree's cache is unrelated.
+      native_inputs=$(mktemp -d "$scratch/preview-srtp.XXXXXXXX")
+      bash "$repo/build_support/prepare_srtp_input.sh" "$PWD" "$native_inputs/input.json"
+    fi
     mix compile --warnings-as-errors
     mix run --no-start "$repo/ops/prove_fabric_sources.exs"
   )

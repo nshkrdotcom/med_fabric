@@ -7,10 +7,11 @@ defmodule MedFabric.ExamWeb.DeviceSegment do
 
   def call(c, _) do
     p = c.path_params
+    c = put_resp_header(c, "cache-control", "no-store")
 
     with "clinician" <- get_session(c, :exam_role),
-         {:ok, spec, seg, raw} <-
-           AcquisitionWorkflow.segment(
+         {:ok, response} <-
+           AcquisitionWorkflow.with_segment(
              MedFabric.Exam.context(),
              p["encounter_id"],
              p["id"],
@@ -18,10 +19,12 @@ defmodule MedFabric.ExamWeb.DeviceSegment do
              c.query_params["revision"],
              p["stream"],
              p["first_sample"],
-             p["sha"]
+             p["sha"],
+             fn spec, seg, raw -> respond(c, spec, seg, raw) end
            ) do
-      respond(put_resp_header(c, "cache-control", "no-store"), spec, seg, raw)
+      response
     else
+      {:error, :playback_busy} -> send_resp(c, 503, "Segment unavailable")
       _ -> send_resp(c, 404, "Segment unavailable")
     end
   end

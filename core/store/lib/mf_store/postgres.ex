@@ -3,8 +3,8 @@ Postgrex.Types.define(MedFabric.Store.Postgres.Types, [], json: MedFabric.Store.
 defmodule MedFabric.Store.Postgres do
   @moduledoc "Native PostgreSQL connection and schema setup."
 
-  @enforce_keys [:pool, :root_owner, :lane]
-  defstruct @enforce_keys
+  @enforce_keys [:pool, :lane]
+  defstruct @enforce_keys ++ [admission: nil]
 
   def pool(%__MODULE__{pool: pool}), do: pool
   def pool(db), do: db
@@ -43,14 +43,16 @@ defmodule MedFabric.Store.Postgres do
     end
   end
 
-  defp permit(%__MODULE__{root_owner: owner, lane: :control}, ids, class),
-    do: GenServer.call(owner, {:control_permit, ids, class}, 1_000)
+  defp permit(%__MODULE__{lane: :control, admission: {acquire, release}}, ids, class)
+       when is_function(acquire, 2) and is_function(release, 1), do: acquire.(ids, class)
+
+  defp permit(%__MODULE__{lane: :control}, _, _),
+    do: {:error, :control_admission_required}
 
   defp permit(_, _, _), do: {:ok, nil}
+  defp release_permit(%__MODULE__{lane: :control, admission: {_, release}}, token),
+    do: release.(token)
   defp release_permit(_, nil), do: :ok
-
-  defp release_permit(%__MODULE__{root_owner: owner}, token),
-    do: GenServer.call(owner, {:control_returned, token}, 1_000)
 
   def child_spec(opts),
     do: %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [opts]}}

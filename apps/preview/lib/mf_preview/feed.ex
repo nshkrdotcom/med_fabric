@@ -39,8 +39,8 @@ defmodule MedFabric.Preview.Feed do
   def media_active(key, ticket),
     do: GenServer.call(__MODULE__, {:media, key, ticket, :active}, 1_000)
 
-  def media_quiescent(key, ticket),
-    do: GenServer.call(__MODULE__, {:media, key, ticket, :none}, 1_000)
+  def media_quiescent(key, ticket, timeout),
+    do: GenServer.call(__MODULE__, {:media, key, ticket, :none}, timeout)
 
   def offer(source, %FrameV1{stream_number: 3, sample_count: 960, payload: pcm} = frame)
       when byte_size(pcm) == 1920 do

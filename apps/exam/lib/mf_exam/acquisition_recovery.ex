@@ -89,11 +89,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   defp with_catalog(context, fun) do
     with {:ok, catalog} <- Recovery.artifact_catalog(context.db),
          {:ok, %{root: root, token: token}} <-
-           GenServer.call(
-             context.root_owner,
-             {:med_ex_root_ownership, context.artifact_dir},
-             1_000
-           ),
+           MedEx.Storage.RootAuthority.request(context.root_owner, context.artifact_dir),
          {:ok, held} <- gates(context, catalog) do
       result =
         with :ok <- namespace(context, catalog),
@@ -136,14 +132,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   defp manifests(context, entries) do
     Enum.reduce_while(entries, {:ok, %{}}, fn entry, {:ok, found} ->
-      path = AcquisitionManifest.manifest_path(context, entry.acquisition, entry.digest)
-
-      with {:ok, %{type: :regular, size: size}} <- File.lstat(path),
-           true <- size in 1..67_108_864,
-           {:ok, bytes} <- File.read(path),
-           true <-
-             byte_size(bytes) == size and AcquisitionSessions.hash(bytes) == entry.digest and
-               CanonicalJSON.encode(entry.body) == bytes do
+      with {:ok, bytes} <- AcquisitionManifest.read_manifest(context, entry.acquisition, entry.digest),
+           true <- CanonicalJSON.encode(entry.body) == bytes do
         {:cont, {:ok, Map.put(found, entry.acquisition, bytes)}}
       else
         _ -> {:halt, {:error, :unaccounted_manifest}}
@@ -227,12 +217,9 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   # An unpromoted digest file is recognized only by its exact immutable snapshot.
   # Normal finalization independently verifies streams and compares deterministic bytes before reuse.
   defp validate_candidate(context, path, file, acquisition, frozen) do
-    with {:ok, %{type: :regular, size: size}} <- File.lstat(Path.join(path, file)),
-         true <- size in 1..67_108_864,
-         {:ok, bytes} <- File.read(Path.join(path, file)),
-         true <-
-           byte_size(bytes) == size and
-             AcquisitionSessions.hash(bytes) == binary_part(file, 0, 64),
+    digest = binary_part(file, 0, 64)
+    with true <- Path.join(path, file) == AcquisitionManifest.manifest_path(context, acquisition.id, digest),
+         {:ok, bytes} <- AcquisitionManifest.read_manifest(context, acquisition.id, digest),
          {:ok, manifest} <- CanonicalJSON.decode(bytes),
          true <- CanonicalJSON.encode(manifest) == bytes,
          true <-

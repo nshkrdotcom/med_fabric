@@ -25,6 +25,63 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     {:ok, spool: pid, spec: spec, root: dir}
   end
 
+  test "record binding preserves wire errors, native bytes and the raw fingerprint", c do
+    {:ok, wire} = FrameV1.decode(frame(0, 0))
+    for {change, expected} <- [
+      {%{stream_number: 2}, :invalid_source_frame},
+      {%{source_epoch: 1}, :descriptor_mismatch},
+      {%{payload: <<0>>}, :stride_mismatch},
+      {%{sample_count: c.spec.capabilities.max_frame_samples + 1}, :invalid_sample_count}
+    ] do
+      {:ok, raw} = FrameV1.encode(struct!(wire, change))
+      assert {:error, ^expected} = Plan.record(raw, c.spec)
+    end
+    assert {:error, :invalid_source_frame} = Plan.record("MEX1", c.spec)
+    for epoch <- [0, :unknown] do
+      {:ok, raw} = FrameV1.encode(%{wire | config_epoch: epoch})
+      assert {:ok, value} = Plan.record(raw, c.spec)
+      assert value.config_epoch == epoch
+      assert value.fingerprint == MedEx.Serialization.sha256(raw)
+    end
+  end
+
+  test "a bound source batch never recomputes descriptor identity", c do
+    parent = self()
+    raw = frame(0, 0)
+    worker = spawn(fn ->
+      receive do :go -> :ok end
+      for _ <- 1..64, do: assert({:ok, _} = Plan.record(raw, c.spec))
+      send(parent, {:batch_done, self()})
+      receive do :stop -> :ok end
+    end)
+    :erlang.trace_pattern({MedEx.Serialization, :descriptor_ref, 1}, true, [:local])
+    :erlang.trace(worker, true, [:call, {:tracer, self()}])
+    try do
+      send(worker, :go)
+      assert_receive {:batch_done, ^worker}
+      delivered = :erlang.trace_delivered(worker)
+      assert_receive {:trace_delivered, ^worker, ^delivered}
+      refute_received {:trace, ^worker, :call, {MedEx.Serialization, :descriptor_ref, _}}
+    after
+      :erlang.trace_pattern({MedEx.Serialization, :descriptor_ref, 1}, false, [:local])
+      send(worker, :stop)
+    end
+  end
+
+  test "the actual spool batch path hashes no bound descriptor", c do
+    :erlang.trace_pattern({MedEx.Serialization, :descriptor_ref, 1}, true, [:local])
+    :erlang.trace(c.spool, true, [:call, {:tracer, self()}])
+    try do
+      items = for n <- 0..7, do: {n, frame(n, n), n + 1, n + 1}
+      assert :ok = Spool.put_batch_and_advance(c.spool, c.root, "audio", items)
+      delivered = :erlang.trace_delivered(c.spool)
+      assert_receive {:trace_delivered, pid, ^delivered} when pid == c.spool
+      refute_received {:trace, pid, :call, {MedEx.Serialization, :descriptor_ref, _}} when pid == c.spool
+    after
+      :erlang.trace_pattern({MedEx.Serialization, :descriptor_ref, 1}, false, [:local])
+    end
+  end
+
   test "activation validates durable truth and coverage before replacing recovery state", c do
     initial = receipt(c.spec, 0, 0, 1)
     reply = reply(initial, 1, "connection-a")

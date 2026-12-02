@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 - Unreleased
+
+- Adopt MedEx 0.6.0 shared signal, frame, planner and strict root/UID contracts;
+  remove duplicate host UID modules and migrate real ingestion/spool callers.
+- Inject Store control admission and route managed reads through the effect
+  pool while preserving authorization and exact transaction caller ownership.
+- Bound playback lifetime and file reads, reserve root capacity, reuse proved
+  unused settlement fences and carry absolute finalization deadlines through
+  mutation/reconciliation. Defer the candidate SQL body cap until PG18 evidence.
+- Require RTC 0.3.2 and complete Preview/Gateway close proofs with separate
+  cleanup budgets. Retain Opus 0.4.0 and conditional ETS behavior pending evidence.
+- Fix explicit-context expiry; add deterministic fault, readiness and physical
+  ENOSPC harnesses without changing clinical, receipt or revision-3 schema rules.
+- Replace the versioned launcher with selected qualification and exact v3
+  provenance, independent installed consumers, native setup and local relay proof.
+- Keep original SVG, SQL and golden bytes. New dependency locks, Weld outputs,
+  runtime results and release qualification must be produced on the local host.
+
 ## 0.4.0 - 2026-12-01
 
 ### Breaking changes

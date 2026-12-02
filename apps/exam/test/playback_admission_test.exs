@@ -1,0 +1,133 @@
+defmodule MedFabric.Exam.PlaybackAdmissionTest do
+  use ExUnit.Case, async: false
+  alias MedFabric.Exam.{AcquisitionWorkflow, DeviceRootLock}
+  alias MedEx.Storage.RootAuthority
+  @unit 536_870_912
+  @uuid "00000000-0000-4000-8000-000000000002"
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "mf-playback-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false))
+    File.mkdir!(root)
+    File.chmod!(root, 0o700)
+    on_exit(fn -> File.rm_rf!(root) end)
+    %{root: root}
+  end
+
+  test "read proofs never enlist a writable consumer and release is owner/token fenced", %{root: root} do
+    {:ok, owner} = start_owner(root)
+    token = make_ref()
+    assert :ok = DeviceRootLock.acquire_playback(owner, token, now() + 1_000)
+    assert {:ok, _} = RootAuthority.request_read(owner, root)
+    refute Map.has_key?(:sys.get_state(owner).consumers, self())
+    assert {:error, :playback_busy} = DeviceRootLock.acquire_playback(owner, make_ref(), now() + 1_000)
+    send(owner, {:release_playback, owner, token})
+    send(owner, {:release_playback, self(), make_ref()})
+    send(owner, {:DOWN, make_ref(), :process, self(), :killed})
+    assert map_size(:sys.get_state(owner).playbacks) == 1
+    send(owner, {:release_playback, self(), token})
+    assert :sys.get_state(owner).playbacks == %{}
+    # A tracked effect on the same PID remains tracked after a read release.
+    assert {:ok, _} = RootAuthority.request(owner, root)
+    assert Map.has_key?(:sys.get_state(owner).consumers, self())
+    GenServer.stop(owner)
+  end
+
+  test "capture headroom is charged at equality and one byte below", %{root: root} do
+    for {bytes, second} <- [{4 * @unit, :ok}, {4 * @unit - 1, {:error, :playback_busy}}] do
+      dir = Path.join(root, Integer.to_string(bytes))
+      {:ok, owner} = start_owner(dir, memory_bytes: bytes)
+      assert :ok = DeviceRootLock.reserve_attempt(owner, "capture", "fence", 1, 1)
+      first = holder(owner)
+      second_holder = holder(owner, second)
+      if second == :ok, do: release(second_holder)
+      release(first)
+      assert :ok = DeviceRootLock.attempt_quiescent(owner, "fence")
+      GenServer.stop(owner)
+    end
+  end
+
+  test "two active streams refuse a second playback while a charged job supplies headroom", %{root: root} do
+    {:ok, owner} = start_owner(root)
+    assert :ok = DeviceRootLock.reserve_attempt(owner, "capture", "a", 1, 1)
+    first = holder(owner)
+    assert :ok = DeviceRootLock.reserve_attempt(owner, "capture", "b", 1, 1)
+    holder(owner, {:error, :playback_busy})
+    release(first)
+    for fence <- ["a", "b"], do: assert(:ok == DeviceRootLock.attempt_quiescent(owner, fence))
+    assert :ok = DeviceRootLock.verification_slot(owner, "job")
+    one = holder(owner)
+    two = holder(owner)
+    holder(owner, {:error, :playback_busy})
+    release(one)
+    release(two)
+    assert :ok = DeviceRootLock.verification_done(owner, "job")
+    GenServer.stop(owner)
+  end
+
+  test "shutdown consumes a release while the keep-alive reader stays alive", %{root: root} do
+    {:ok, owner} = start_owner(root)
+    {reader, token} = holder(owner)
+    parent = self()
+    :erlang.trace_pattern({DeviceRootLock, :terminate, 2}, true, [:local])
+    :erlang.trace(owner, true, [:call, {:tracer, self()}])
+    stopper = spawn(fn -> GenServer.stop(owner, :shutdown, 35_000); send(parent, :stopped) end)
+    assert_receive {:trace, ^owner, :call, {DeviceRootLock, :terminate, [_reason, _state]}}, 2_000
+    send(owner, {:release_playback, owner, token})
+    send(owner, {:DOWN, make_ref(), :process, reader, :normal})
+    send(owner, {:release_playback, reader, token})
+    assert_receive :stopped, 5_000
+    assert Process.alive?(reader)
+    ref = Process.monitor(stopper)
+    assert_receive {:DOWN, ^ref, :process, ^stopper, _}, 1_000
+    send(reader, :stop)
+    :erlang.trace_pattern({DeviceRootLock, :terminate, 2}, false, [:local])
+  end
+
+  test "admission timeout starts no read and cancellation never targets a replacement root", %{root: root} do
+    {:ok, owner} = start_owner(root)
+    :ok = :sys.suspend(owner)
+    parent = self()
+    caller = spawn(fn ->
+      result = AcquisitionWorkflow.with_segment(%{root_owner: owner}, "enc", "id", "actor",
+        "digest", "audio", "0", "sha", fn _, _, _ -> send(parent, :read_started) end)
+      send(parent, {:result, self(), result})
+    end)
+    assert_receive {:result, ^caller, {:error, :playback_busy}}, 2_000
+    refute_received :read_started
+    :ok = :sys.resume(owner)
+    assert :sys.get_state(owner).playbacks == %{}
+    GenServer.stop(owner)
+  end
+
+  defp start_owner(root, opts \\ []) do
+    DeviceRootLock.start_link([name: __MODULE__.Owner, root: root, deployment_uuid: @uuid] ++ opts)
+  end
+
+  defp holder(owner, expected \\ :ok) do
+    parent = self()
+    pid = spawn(fn ->
+      token = make_ref()
+      result = DeviceRootLock.acquire_playback(owner, token, now() + 1_000)
+      send(parent, {:held, self(), token, result})
+      if result == :ok do
+        receive do
+          :release ->
+            send(owner, {:release_playback, self(), token})
+            # The read owner remains alive after handoff.
+            send(parent, {:released, self()})
+            receive do :stop -> :ok end
+          :stop -> :ok
+        end
+      end
+    end)
+    assert_receive {:held, ^pid, token, ^expected}
+    {pid, token}
+  end
+
+  defp release({pid, _}) do
+    send(pid, :release)
+    assert_receive {:released, ^pid}
+    send(pid, :stop)
+  end
+  defp now, do: System.monotonic_time(:millisecond)
+end

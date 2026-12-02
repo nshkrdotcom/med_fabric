@@ -167,7 +167,7 @@ defmodule MedFabric.Build.ProjectQC do
       helper = Path.join(__DIR__, "receipt_fixture.sh")
 
       default =
-        Path.expand("../../med_ex/core/med_core/test/fixtures/receipt_vectors_v3.json", __DIR__)
+        Path.expand("../apps/exam/test/fixtures/receipt_vectors_v3.json", __DIR__)
 
       command =
         ~S(source "$1"; medex_receipt_fixture "$2" || exit $?; printf '%s' "$MEDEX_RECEIPT_VECTORS")

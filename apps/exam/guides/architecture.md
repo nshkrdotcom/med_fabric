@@ -1,8 +1,8 @@
 # Exam architecture
 
-Exam 0.4.0 coordinates acquisition v3, clinical authority, SQL and application
+Exam 0.5.0 coordinates acquisition v3, clinical authority, SQL and application
 phases. Its Weld package combines private Domain, Store and Interop. MedEx
-0.5.0 supplies the technical stream, receipt, writer, storage, clock and
+0.6.0 supplies the technical stream, receipt, writer, storage, clock and
 verified-read contracts; Handheld and Preview are independent packages.
 
 ## Effect admission

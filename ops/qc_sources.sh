@@ -127,6 +127,9 @@ for selected in "${profiles[@]}"; do
     export MED_EX_PROFILE=$selected
     mix deps.get
     mix deps.tree
+    if [[ $selected == rtc || $selected == both ]]; then
+      bash "$repo_dir/build_support/prepare_srtp_input.sh" "$PWD" "$qc_dir/$selected-srtp-input.json"
+    fi
     mix compile --warnings-as-errors
     mix run prove.exs
   )

@@ -1,5 +1,11 @@
 # Domain changelog
 
+## 0.5.0 - Unreleased
+
+- Align this private source component with Exam 0.5.0; it remains unpublished.
+- Preserve clinical and revision-3 SQL/FHIR semantics. Store admission and
+  deadline changes are qualified through the actual Exam and private-core paths.
+
 ## 0.4.0 - 2026-11-30
 
 Bind native evidence and review plans to the MedEx 0.5.0 typed contracts in

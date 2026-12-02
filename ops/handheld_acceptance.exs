@@ -422,7 +422,7 @@ defmodule MedFabric.HandheldAcceptance do
     registry = read(Path.join(lab.installed_consumers, "registry.json"))
 
     check!(
-      verified["schema"] == "medfabric.detached_verified.v2",
+      verified["schema"] == "medfabric.detached_verified.v3",
       "Missing verified archive inputs"
     )
 

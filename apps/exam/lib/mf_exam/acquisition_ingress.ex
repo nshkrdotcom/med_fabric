@@ -6,7 +6,6 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     CheckpointSchedule,
     Closed,
     Receipt,
-    SampleFrame,
     Serialization,
     Staged,
     StreamWriter
@@ -191,21 +190,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
          true <-
            PersistedFrame.valid?(wire) and wire.stream_number == s.attempt.number and
              wire.source_epoch == s.spec.source_epoch,
-         frame =
-           struct!(
-             SampleFrame,
-             Map.merge(
-               Map.take(Map.from_struct(wire), [
-                 :source_epoch,
-                 :sequence,
-                 :first_sample,
-                 :sample_count,
-                 :config_epoch,
-                 :payload
-               ]),
-               %{stream_id: s.spec.stream_id, descriptor_ref: s.spec.descriptor_ref}
-             )
-           ),
+         {:ok, frame} <- FrameV1.bind(wire, s.attempt.number, s.spec),
          {:ok, %Staged{} = staged} <- StreamWriter.push(s.writer, s.attempt.fence, frame, @wait) do
       latest = if staged.classification == :fresh, do: raw, else: s.latest
       staged_result(%{s | latest: latest}, staged, false)
@@ -519,7 +504,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
            root_owner: context.root_owner
          ],
          opts = if(prior, do: Keyword.put(opts, :predecessor, prior), else: opts),
-         {:ok, _} <- StreamWriter.preflight(opts),
+         {:ok, _} <- MedEx.RecordingPlan.preflight(opts),
          :ok <-
            DeviceRootLock.reserve_attempt(
              context.root_owner,
@@ -615,20 +600,23 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       {:error, :prior_effect_not_quiescent}
   end
 
-  def recover_previous(_, _, _, _, []), do: {:ok, nil}
+  def recover_previous(context, id, name, spec, attempts, deadline \\ System.monotonic_time(:millisecond) + 300_000)
 
-  def recover_previous(context, id, name, spec, [attempt | rest]) do
+  def recover_previous(_, _, _, _, [], _), do: {:ok, nil}
+
+  def recover_previous(context, id, name, spec, [attempt | rest], deadline) do
     dir = AcquisitionManifest.attempt_dir(context, id, name, attempt.fence)
 
-    if is_nil(attempt.receipt) and
-         File.lstat(Path.join(dir, "stream.mejournal")) == {:error, :enoent} do
-      recover_unpublished(context, id, name, spec, dir, attempt, rest)
-    else
-      recover_published(context, id, dir, spec, attempt)
+    cond do
+      System.monotonic_time(:millisecond) >= deadline -> {:error, :verification_deadline}
+      is_nil(attempt.receipt) and
+         File.lstat(Path.join(dir, "stream.mejournal")) == {:error, :enoent} ->
+        recover_unpublished(context, id, name, spec, dir, attempt, rest, deadline)
+      true -> recover_published(context, id, dir, spec, attempt, deadline)
     end
   end
 
-  defp recover_unpublished(context, id, name, spec, dir, attempt, rest) do
+  defp recover_unpublished(context, id, name, spec, dir, attempt, rest, deadline) do
     # A missing identity is not quiescence: an admitted preparation can still
     # own this directory. The SDK read takes its same-VM lock before :enoent.
     with {:error, :enoent} <-
@@ -636,7 +624,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
              stream: spec,
              fence: attempt.fence,
              root_owner: context.root_owner,
-             timeout: 30_000
+             timeout: max(1, min(30_000, deadline - System.monotonic_time(:millisecond)))
            ),
          :ok <- AcquisitionRecovery.unpublished_preparation(dir),
          :ok <-
@@ -645,7 +633,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
            S.settlement(Context.effects(context), id, fn tx, current ->
              mark_unpublished_quiescent(tx, current, attempt.fence)
            end) do
-      recover_previous(context, id, name, spec, rest)
+      recover_previous(context, id, name, spec, rest, deadline)
     end
   end
 
@@ -654,12 +642,12 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
   defp mark_unpublished_quiescent(_, _, _), do: :ok
 
-  defp recover_published(context, id, dir, spec, attempt) do
+  defp recover_published(context, id, dir, spec, attempt, deadline) do
     opts = [
       stream: spec,
       fence: attempt.fence,
       root_owner: context.root_owner,
-      timeout: 300_000
+      timeout: max(1, deadline - System.monotonic_time(:millisecond))
     ]
 
     opts =
@@ -711,46 +699,51 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     end
   end
 
-  def acquire_gate(context, id, name) do
+  def acquire_gate(context, id, name, deadline \\ System.monotonic_time(:millisecond) + 300_000) do
     key = {id, name}
 
-    case DeviceRootLock.gate(context.root_owner, key) do
+    result = if System.monotonic_time(:millisecond) < deadline,
+      do: DeviceRootLock.gate(context.root_owner, key),
+      else: {:error, :verification_deadline}
+    case result do
       :ok ->
         :ok
 
       {:error, :prior_effect_quiescence_required} ->
-        recover_gate(context, id, name, key)
+        recover_gate(context, id, name, key, deadline)
 
       error ->
         error
     end
   end
 
-  defp recover_gate(context, id, name, key) do
+  defp recover_gate(context, id, name, key, deadline) do
     with :ok <- DeviceRootLock.recover_gate(context.root_owner, key),
          {:ok, {spec, history}} <-
            S.settlement(Context.effects(context), id, fn tx, s ->
              {:ok, spec} = Serialization.stream_spec(s.descriptors[name])
              {spec, S.attempts(tx, id, name)}
            end),
-         {:ok, prefix} <- recover_previous(context, id, name, spec, history),
+         {:ok, prefix} <- recover_previous(context, id, name, spec, history, deadline),
          do: DeviceRootLock.settle_gate(context.root_owner, key, prefix)
   end
 
-  def quiesce(context, id, streams) do
+  def quiesce(context, id, streams, deadline \\ System.monotonic_time(:millisecond) + 300_000) do
     Enum.reduce_while(Enum.sort(streams), :ok, fn name, :ok ->
-      result = quiesce_stream(context, id, name)
+      result = if System.monotonic_time(:millisecond) < deadline,
+        do: quiesce_stream(context, id, name, deadline),
+        else: {:error, :verification_deadline}
       if result == :ok, do: {:cont, :ok}, else: {:halt, result}
     end)
   end
 
-  defp quiesce_stream(context, id, name) do
+  defp quiesce_stream(context, id, name, deadline) do
     case Registry.lookup(context.registry, {id, name}) do
       [{pid, _}] ->
         call(pid, :retire)
 
       [] ->
-        with :ok <- acquire_gate(context, id, name),
+        with :ok <- acquire_gate(context, id, name, deadline),
              do: DeviceRootLock.release(context.root_owner, {id, name})
     end
   end

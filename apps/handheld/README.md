@@ -9,9 +9,9 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/handheld/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-`mf_handheld` 0.4.0 is a reference device application that records source data
+`mf_handheld` 0.5.0 is a reference device application that records source data
 in immutable local queues and uploads it to Exam over authenticated TLS. Build
-it directly with Mix; its runtime dependencies are `med_ex ~> 0.5.0` and Gun.
+it directly with Mix; its runtime dependencies are `med_ex ~> 0.6.0` and Gun.
 The paired acoustic/ECG and PLX spot-check fixtures exercise software behavior,
 not physical-device calibration or clinical readiness.
 
@@ -31,7 +31,7 @@ persistence. This package installs no Opus, RTC, database or clinical authority.
 ## Run
 
 ```elixir
-{:mf_handheld, "~> 0.4.0"}
+{:mf_handheld, "~> 0.5.0"}
 ```
 
 ```sh

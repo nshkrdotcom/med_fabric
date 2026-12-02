@@ -4,15 +4,17 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
 
 for tool in mix node openssl curl psql jq ps timeout; do
-  command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool. Run ./onboard.sh --integration." >&2; exit 1; }
+  command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool. See guides/releasing_exam.md for explicit host setup." >&2; exit 1; }
 done
-[[ -d ops/node_modules/playwright ]] || { echo "Run ./onboard.sh --integration." >&2; exit 1; }
+[[ -d ops/node_modules/playwright ]] || { echo "Run npm ci --prefix ops and explicitly install the locked Chromium revision." >&2; exit 1; }
 
 mode=
+relay_args=()
 installed_consumers=
 while (( $# )); do
   case "$1" in
     --release) mode=--release; shift ;;
+    --local-relay) relay_args=(--local-relay); shift ;;
     --installed-consumers)
       [[ $# -ge 2 ]] || exit 2
       installed_consumers=$(realpath -e -- "$2")
@@ -145,6 +147,14 @@ jq -n --arg root "$work" --arg uuid "$deployment_uuid" \
     database_url_file: ($root + "/database.credential"),
     secret_key_base_file: ($root + "/cookie.credential")}' > "$work/exam.json"
 
+if ((${#relay_args[@]})); then
+  [[ -n ${MF_QUALIFICATION_TURN_SECRET:-} && -n ${MED_EX_RTC_TURN_URL:-} ]] || { echo 'Use the owned REST relay fixture' >&2; exit 2; }
+  printf '%s\n' "$MF_QUALIFICATION_TURN_SECRET" > "$work/turn.credential"
+  jq --arg urls "$MED_EX_RTC_TURN_URL" --arg secret "$work/turn.credential" \
+    '. + {turn_urls:$urls,turn_secret_file:$secret,relay_only:true}' "$work/exam.json" > "$work/exam.pending.json"
+  mv -- "$work/exam.pending.json" "$work/exam.json"
+fi
+
 start_exam() {
   local attempt probe=0
   [[ "$MF_HTTP_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$MF_HTTP_PORT >= 1024 && 10#$MF_HTTP_PORT <= 65535 )) ||
@@ -174,11 +184,11 @@ start_exam() {
 }
 
 start_exam
-node ops/browser/check.mjs --capture
+node ops/browser/check.mjs --capture "${relay_args[@]}"
 stop_exam
 start_exam
-node ops/browser/check.mjs
+node ops/browser/check.mjs "${relay_args[@]}"
 stop_exam
 if "$owns_hapi"; then ops/local_services.sh restart-hapi; fi
 start_exam
-node ops/browser/check.mjs --after-restart
+node ops/browser/check.mjs --after-restart "${relay_args[@]}"

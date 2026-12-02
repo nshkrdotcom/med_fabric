@@ -1,7 +1,7 @@
 # Getting Started
 
-Configure Exam 0.4.0 with Fabric acquisition v3, SQL/artifact revision 3 and
-MedEx 0.5.0. Use the qualified Elixir `~> 1.20`/OTP toolchain, PostgreSQL and
+Configure Exam 0.5.0 with Fabric acquisition v3, SQL/artifact revision 3 and
+MedEx 0.6.0. Use the qualified Elixir `~> 1.20`/OTP toolchain, PostgreSQL and
 a local filesystem with verified exclusive OS locking and durable sync. Create a new dedicated database,
 artifact directory and immutable deployment UUID. Preserve that UUID across
 restores of the same deployment; independent deployments need different UUIDs.

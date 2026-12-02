@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 - Unreleased
+
+- Require MedEx ~> 0.6.0 and RTC ~> 0.3.2; retain qualified Opus ~> 0.4.0.
+- Allow 8-second explicit close and 9-second child shutdown; prove RTC, encoder
+  and Feed cleanup once before releasing capacity, retaining unknown quarantine.
+- Refuse late negotiation answers and preserve original operation/grant cutoffs.
+- Add independent installed direct/relay browser media and deterministic race
+  characterization; conditional native busy/ETS repairs require real evidence.
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),

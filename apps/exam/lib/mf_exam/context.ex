@@ -10,10 +10,22 @@ defmodule MedFabric.Exam.Context do
                 verification_workers: 2
               ]
 
+  def effects(%{db: %Postgres{lane: :control, pool: control},
+                effect_db: %Postgres{lane: :effect, admission: nil, pool: effect} = db})
+      when effect != control, do: db
+
+  def effects(%{db: %Postgres{}}),
+    do: raise(ArgumentError, "managed context requires an explicit effect pool")
+
   def effects(%{effect_db: nil, db: db}), do: db
   def effects(%{effect_db: db}), do: db
 
-  @doc "Observational authorization and read models share the existing nonqueueing effect pool, with the short transaction budget rather than a control permit."
-  def reads(%{effect_db: %Postgres{lane: :effect} = db}), do: %{db | lane: :read}
-  def reads(context), do: effects(context)
+  @doc "Read authorization uses the explicit effect pool with a short budget and no control permit."
+  def reads(context) do
+    case effects(context) do
+      %Postgres{lane: :effect, admission: nil} = db -> %{db | lane: :read}
+      %Postgres{} -> raise ArgumentError, "invalid managed effect pool"
+      db -> db
+    end
+  end
 end

@@ -1,7 +1,8 @@
 defmodule MedFabric.Exam.RootOwnershipTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
-  alias MedFabric.Exam.{AcquisitionWire, DeviceRootLock, EffectiveUID}
+  alias MedFabric.Exam.{AcquisitionWire, DeviceRootLock}
+  alias MedEx.Storage.EffectiveUID
   alias MedFabric.ExamWeb.AcquisitionSocket
   alias MedFabric.Store.Postgres
   @uuid "00000000-0000-4000-8000-000000000002"
@@ -79,6 +80,48 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     end
   end
 
+  test "worker death after physical writer admission retains the job and fail-stops shutdown", %{root: root} do
+    executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
+    paths = Enum.map(:code.get_path(), &List.to_string/1)
+    fixture = Path.expand("../integration/support/fixtures.exs", __DIR__)
+    script = """
+    Code.require_file(#{inspect(fixture)})
+    root = #{inspect(root)}
+    {:ok, owner} = MedFabric.Exam.DeviceRootLock.start_link(name: ChildRootOwner,
+      root: root, deployment_uuid: #{inspect(@uuid)})
+    parent = self()
+    worker = spawn(fn ->
+      :ok = MedFabric.Exam.DeviceRootLock.verification_slot(owner, "acquisition")
+      :ok = MedFabric.Exam.DeviceRootLock.gate(owner, {"acquisition", "audio"})
+      :ok = MedFabric.Exam.DeviceRootLock.reserve_attempt(owner, "acquisition", "fence",
+        536_870_912, 120_000, {:settlement, "audio"})
+      spec = MedFabric.Exam.IntegrationFixtures.spec("audio", "acquisition", "device", "boot")
+      now = System.monotonic_time(:millisecond)
+      {:ok, writer} = MedEx.StreamWriter.start_link(owner: self(), stream: spec, fence: "fence",
+        artifact_dir: Path.join(root, "attempt"), root_owner: owner,
+        limits: MedFabric.Store.AcquisitionSessions.writer_limits(spec),
+        admit_by: now + 2_000, wait_until: now + 10_000)
+      send(parent, {:physical_writer, self(), writer})
+      receive do :hold -> :ok end
+    end)
+    ref = Process.monitor(worker)
+    receive do
+      {:physical_writer, ^worker, _writer} -> Process.exit(worker, :kill)
+    after
+      15_000 -> System.halt(20)
+    end
+    receive do {:DOWN, ^ref, :process, ^worker, :killed} -> :ok end
+    state = :sys.get_state(owner)
+    true = Map.has_key?(state.jobs, "acquisition")
+    true = Map.has_key?(state.resources, "fence")
+    false = MedFabric.Exam.DeviceRootLock.verification_retired?(owner, "acquisition", worker)
+    GenServer.stop(owner, :shutdown, 35_000)
+    System.halt(20)
+    """
+    {_output, status} = System.cmd(executable, ["-pa"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
+    assert status == 1
+  end
+
   test "try-only permits reserve ordinary and urgent control independently", %{root: root} do
     owner =
       start_supervised!(
@@ -116,7 +159,7 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     }
 
     state = %{
-      context: %{db: %Postgres{root_owner: owner, pool: nil, lane: :control}},
+      context: %{db: %Postgres{pool: nil, lane: :control, admission: {&DeviceRootLock.acquire_control(owner, &1, &2), &DeviceRootLock.return_control(owner, &1)}}},
       principal: %{kind: :device},
       bind: %{id: "a"},
       binding: binding,

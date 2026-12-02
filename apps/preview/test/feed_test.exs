@@ -228,7 +228,7 @@ defmodule MedFabric.Preview.FeedTest do
     :ok = Feed.retire_request(key, token, self())
     assert {:error, :retiring} = Feed.reserve(authority, true)
     refute Feed.enter(key, make_ref())
-    :ok = Feed.media_quiescent(key, ticket)
+    :ok = Feed.media_quiescent(key, ticket, 1_000)
     Feed.release(key, ticket)
     eventually(fn -> Feed.reserve(authority, false) == :absent end)
     assert Feed.enter(key, token)

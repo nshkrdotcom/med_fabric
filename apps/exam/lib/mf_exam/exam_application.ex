@@ -13,7 +13,7 @@ defmodule MedFabric.Exam.Application do
   }
 
   alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres}
-  @asset_revision "0.4.0"
+  @asset_revision "0.5.0"
   @asset_hashes %{
     "exam.js" => "5e6f2a773166041b2347dc7b77fce8ae415e7872bf9f1860d7f7287670ba9f4d",
     "acquisition.js" => "cf51b5f0e81758eed8e62d7b89df6a7f8d28a7c53df4a7629545a76e01299fd6",

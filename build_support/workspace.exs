@@ -55,8 +55,14 @@ defmodule MedFabric.Build.Workspace do
   end
 
   @doc false
-  def detached_role_commands([phase, consumers, releases]) when phase in ["compile", "release"] do
-    Enum.map(~w(exam handheld preview), fn role ->
+  def detached_role_commands([phase, consumers, releases | selected])
+      when phase in ["compile", "release"] do
+    roles = if selected == [], do: ~w(exam handheld preview), else: selected
+
+    unless roles == Enum.uniq(roles) and Enum.all?(roles, &(&1 in ~w(exam handheld preview))),
+      do: Mix.raise("Invalid selected detached roles")
+
+    Enum.map(roles, fn role ->
       args =
         case phase do
           "compile" -> ["compile", "--warnings-as-errors"]

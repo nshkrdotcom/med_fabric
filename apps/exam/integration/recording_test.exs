@@ -80,7 +80,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
 
     read_segment = fn actor ->
       IntegrationFixtures.run_owned(fn ->
-        AcquisitionWorkflow.segment(
+        AcquisitionWorkflow.with_segment(
           c,
           "encounter",
           bind.id,
@@ -88,12 +88,13 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
           digest,
           "audio",
           segment["first_sample"],
-          segment["sha256"]
+          segment["sha256"],
+          fn spec, segment, raw -> {spec, segment, raw} end
         )
       end)
     end
 
-    assert {:ok, ^spec, _, <<1::little-16, -2::little-signed-16>>} = read_segment.("clinician")
+    assert {:ok, {^spec, _, <<1::little-16, -2::little-signed-16>>}} = read_segment.("clinician")
     assert {:error, _} = read_segment.("patient")
 
     File.write!(
@@ -293,7 +294,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     assert {:ok, :ok} =
              S.verification_resource_refused(c.db, bind.id, :verification_resource_capacity)
 
-    assert {:ok, %{attempt: 2}} = S.begin_verification(c.db, bind.id)
+    assert {:ok, %{attempt: 2}} = S.begin_verification(c.db, bind.id, System.monotonic_time(:millisecond) + 300_000)
     assert {:ok, :ok} = S.verification_failed(c.db, bind.id, :verification_failed, true)
     assert {:ok, "verification_blocked"} = S.phase(c.db, bind.id)
 

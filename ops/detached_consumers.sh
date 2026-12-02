@@ -8,7 +8,7 @@ verify_detached_inputs() {
         return 2
     fi
     elixir "$fabric/ops/detached_artifacts.exs" inputs "$fabric/build_support/release_matrix.json" \
-        "$manifest" "$destination/artifacts.json"
+        "$manifest" "${MF_RELEASE_EXPECTATIONS:?Supply independent release expectations}" "$destination/artifacts.json"
     # Force signature, origin and TLS verification for every dependency resolve.
     # Registry selection is explicit Hex configuration, never a mirror bypass.
     export HEX_UNSAFE_HTTPS=false HEX_UNSAFE_REGISTRY=false HEX_NO_VERIFY_REPO_ORIGIN=false
@@ -25,7 +25,7 @@ run_detached_roles() (
     cd "$fabric"
     MIX_ENV=dev mix run --no-start --no-compile \
         -e 'MedFabric.Build.Workspace.run_detached_roles(System.argv())' -- \
-        "$phase" "$consumers" "$releases"
+        "$phase" "$consumers" "$releases" "${@:5}"
 )
 
 prepare_detached_consumers() {
@@ -35,7 +35,9 @@ prepare_detached_consumers() {
     verify_detached_inputs "$fabric" "$manifest" "$destination"
     cp -- "$destination/artifacts.json" "$destination/registry.json" "$evidence/"
 
-    for app in exam handheld preview; do
+    local -a roles
+    mapfile -t roles < <(jq -r 'if .selection.all then "exam","handheld","preview" else .selection.package | sub("^mf_"; "") end' "$destination/artifacts.json")
+    for app in "${roles[@]}"; do
         started=$SECONDS
         printf 'Preparing detached %s consumer\n' "$app"
         consumer="$destination/$app"
@@ -102,7 +104,16 @@ CONFIG
         )
         printf 'Resolved and verified detached %s consumer (%ss)\n' "$app" "$((SECONDS-started))"
     done
-    run_detached_roles "$fabric" compile "$destination" "$destination"
+    if [[ -d "$destination/preview" ]]; then
+        for environment in prod test; do
+            (cd "$destination/preview" && MIX_ENV="$environment" mix deps.get --check-locked &&
+                MIX_ENV="$environment" bash "$fabric/build_support/prepare_srtp_input.sh" "$PWD" "$evidence/preview-srtp-$environment.json")
+        done
+    fi
+    run_detached_roles "$fabric" compile "$destination" "$destination" "${roles[@]}"
+    for app in "${roles[@]}"; do
+        (cd "$destination/$app" && MIX_ENV=prod mix run --no-start "$fabric/ops/installed_contracts.exs" "$app")
+    done
 }
 
 # Reuse only the role consumers from an explicitly supplied native run. Recheck
@@ -123,7 +134,9 @@ reverify_detached_consumers() {
         jq -e --slurpfile prior "$destination/$record.json" \
             '($prior | length) == 1 and . == $prior[0]' "$evidence/$record.json" >/dev/null
     done
-    for app in exam handheld preview; do
+    local -a roles
+    mapfile -t roles < <(jq -r 'if .selection.all then "exam","handheld","preview" else .selection.package | sub("^mf_"; "") end' "$evidence/artifacts.json")
+    for app in "${roles[@]}"; do
         [[ -d "$destination/$app" && -O "$destination/$app" && ! -L "$destination/$app" ]]
         cmp -- "$destination/$app/mix.lock" "$previous/$app-mix.lock"
         elixir "$fabric/ops/detached_artifacts.exs" installed "$evidence/artifacts.json" \
