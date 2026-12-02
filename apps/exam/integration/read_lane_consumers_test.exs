@@ -75,14 +75,45 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
         do: :ok = :sys.suspend(pid)
 
     c = Exam.context()
-    {_bind, _spec, _, _} = IntegrationFixtures.browser(c)
+    {bind, spec, _, _} = IntegrationFixtures.browser(c)
     {_device, _hello} = IntegrationFixtures.device(c)
 
     {:ok, :ok} =
       Encounters.browser_session(c.db, "clinician_session", "encounter", "clinician", :clinician)
 
     {:ok, _} = Exam.pulse("encounter", "clinician", 76, c)
-    %{context: c}
+    %{context: c, bind: bind, spec: spec}
+  end
+
+  test "a clinician can open and close verified evidence omitted by the list budget", %{
+    context: c,
+    bind: bind,
+    spec: spec
+  } do
+    alias MedFabric.Exam.AcquisitionIngress
+    {:ok, ingress, _} = AcquisitionIngress.open(c, bind, "audio", spec.descriptor_ref)
+    {:ok, _} = AcquisitionIngress.call(ingress, {:frame, IntegrationFixtures.frame()})
+    {:ok, _} = AcquisitionIngress.call(ingress, :checkpoint)
+    {:ok, _} = AcquisitionIngress.call(ingress, {:finish, "1", "2", nil})
+    {:ok, digest} = IntegrationFixtures.finalize(c, bind)
+
+    {:ok, socket} =
+      DeviceLive.mount(%{"encounter_id" => "encounter"}, session(), live_socket(DeviceLive))
+
+    {:ok, rows} = AcquisitionSessions.list(Context.reads(c), "encounter", "clinician", 0)
+    socket = Phoenix.Component.assign(socket, :rows, Enum.map(rows, &Map.put(&1, :live, nil)))
+    assert Enum.any?(rows, &(&1.digest == digest and is_nil(&1.manifest)))
+
+    render = fn s ->
+      DeviceLive.render(s.assigns) |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()
+    end
+
+    assert render.(socket) =~ "Open evidence for review"
+    {:noreply, opened} = DeviceLive.handle_event("open-evidence", %{"id" => bind.id}, socket)
+    assert Map.has_key?(opened.assigns.opened_evidence, {bind.id, digest})
+    assert render.(opened) =~ "Verified segment"
+    {:noreply, closed} = DeviceLive.handle_event("close-evidence", %{}, opened)
+    assert closed.assigns.opened_evidence == %{}
   end
 
   test "real LiveView callbacks, proxy membership and PubSub refresh use the effect pool", %{

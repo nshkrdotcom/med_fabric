@@ -1610,7 +1610,14 @@ defmodule MedFabric.Store.AcquisitionSessions do
     SELECT
       id, profile, principal, site, state,
       CASE WHEN cumulative_bytes <= $2 THEN projected_manifest ELSE NULL END AS manifest,
-      digest, choice, descriptors, generation
+      digest, choice, descriptors, generation,
+      COALESCE((
+        SELECT jsonb_agg(jsonb_build_array(o.id, o.body->>'kind', d.status) ORDER BY o.id)
+        FROM observations o
+        JOIN reviews r ON r.id = o.decision_id
+        LEFT JOIN outbox_deliveries d ON d.observation_id = o.id
+        WHERE r.acquisition_id = budgeted.id
+      ), '[]'::jsonb)
     FROM budgeted
     ORDER BY created_at DESC, id DESC
     """
@@ -1618,7 +1625,19 @@ defmodule MedFabric.Store.AcquisitionSessions do
     Postgres.transaction(db, fn tx ->
       authorize_encounter!(tx, enc, actor, :clinician, :read, :share)
 
-      for [id, profile, principal, site, state, body, digest, choice, descriptors, generation] <-
+      for [
+            id,
+            profile,
+            principal,
+            site,
+            state,
+            body,
+            digest,
+            choice,
+            descriptors,
+            generation,
+            metrics
+          ] <-
             rows(tx, sql, [enc, max_manifest_bytes]),
           do: %{
             id: id,
@@ -1631,12 +1650,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
             choice: choice,
             descriptors: descriptors,
             generation: generation,
-            metrics:
-              rows(
-                tx,
-                "SELECT o.id,o.body->>'kind',d.status FROM observations o JOIN reviews r ON r.id=o.decision_id LEFT JOIN outbox_deliveries d ON d.observation_id=o.id WHERE r.acquisition_id=$1",
-                [id]
-              )
+            metrics: metrics
           }
     end)
   end
