@@ -28,8 +28,11 @@ defmodule MedFabric.ExamWeb.DeviceSegment do
 
   defp respond(c, %{stream_id: "audio", sample_rate: {rate, 1}} = s, _, raw) do
     case Wav.header(s.encoding, length(s.channels), rate, byte_size(raw)) do
-      {:ok, header} -> c |> put_resp_content_type("audio/wav") |> send_resp(200, header <> raw)
-      _ -> send_resp(c, 415, "Unsupported playback projection")
+      {:ok, header, pad} ->
+        c |> put_resp_content_type("audio/wav") |> send_resp(200, header <> raw <> pad)
+
+      _ ->
+        send_resp(c, 415, "Unsupported playback projection")
     end
   end
 

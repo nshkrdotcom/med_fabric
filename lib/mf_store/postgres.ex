@@ -3,7 +3,57 @@ Postgrex.Types.define(MedFabric.Store.Postgres.Types, [], json: MedFabric.Store.
 defmodule MedFabric.Store.Postgres do
   @moduledoc "Native PostgreSQL connection and schema setup."
 
-  def child_spec(opts), do: %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}}
+  @enforce_keys [:pool, :root_owner, :lane]
+  defstruct @enforce_keys
+
+  def pool(%__MODULE__{pool: pool}), do: pool
+  def pool(db), do: db
+
+  @doc "Bounded checkout. Control acquisition permits precede checkout and remain poisoned on uncertain cleanup."
+  def transaction(db, fun, opts \\ []) do
+    {ids, opts} = Keyword.pop(opts, :acquisition_ids, [])
+    {class, opts} = Keyword.pop(opts, :control_class, :ordinary)
+    timeout = if match?(%__MODULE__{lane: :effect}, db), do: 40_000, else: 2_000
+    options = Keyword.merge([timeout: timeout, queue: false], opts)
+
+    case permit(db, Enum.sort(Enum.uniq(ids)), class) do
+      {:ok, permit} ->
+        result =
+          Postgrex.transaction(
+            pool(db),
+            fn tx ->
+              Postgrex.query!(tx, "SET LOCAL lock_timeout = '750ms'", [])
+
+              try do
+                fun.(tx)
+              rescue
+                error in Postgrex.Error ->
+                  Postgrex.rollback(tx, {:database_busy, error.postgres[:code]})
+              end
+            end,
+            options
+          )
+
+        # A normal return proves rollback/commit and pool check-in completed.
+        release_permit(db, permit)
+        result
+
+      error ->
+        error
+    end
+  end
+
+  defp permit(%__MODULE__{root_owner: owner, lane: :control}, ids, class),
+    do: GenServer.call(owner, {:control_permit, ids, class}, 1_000)
+
+  defp permit(_, _, _), do: {:ok, nil}
+  defp release_permit(_, nil), do: :ok
+
+  defp release_permit(%__MODULE__{root_owner: owner}, token),
+    do: GenServer.call(owner, {:control_returned, token}, 1_000)
+
+  def child_spec(opts),
+    do: %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [opts]}}
 
   def start_link(opts) do
     {url, opts} = Keyword.pop!(opts, :url)
@@ -45,11 +95,11 @@ defmodule MedFabric.Store.Postgres do
   defp connection_option({key, _}),
     do: raise(ArgumentError, "Unsupported PostgreSQL URL option #{key}")
 
-  @tables ~w(deployment_identity encounters browser_sessions encounter_exports device_credentials device_grants acquisitions browser_creations acquisition_sessions stream_attempts acquisition_facts transport_observations measurement_events device_commands acquisition_manifest_staging acquisition_manifests manual_evidence reviews observations outbox_deliveries delivery_attempts)
+  @tables ~w(deployment_identity encounters browser_sessions encounter_exports device_credentials device_grants acquisitions browser_creations acquisition_sessions stream_attempts acquisition_facts measurement_events device_commands acquisition_frozen_inputs acquisition_manifests manual_evidence reviews observations outbox_deliveries delivery_attempts)
 
   def migrate(db, deployment_uuid) do
     app = Application.get_application(__MODULE__) || :mf_store
-    path = Application.app_dir(app, "priv/sql/001_schema_v2.sql")
+    path = Application.app_dir(app, "priv/sql/001_schema_v3.sql")
 
     with true <-
            is_binary(deployment_uuid) and
@@ -60,21 +110,25 @@ defmodule MedFabric.Store.Postgres do
          {:ok, bytes} <- File.read(path) do
       checksum = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 
-      Postgrex.transaction(db, fn tx ->
-        query(tx, "SELECT pg_advisory_xact_lock(73160649)", [])
+      transaction(
+        db,
+        fn tx ->
+          query(tx, "SELECT pg_advisory_xact_lock(73160649)", [])
 
-        tables =
-          query(
-            tx,
-            "SELECT tablename FROM pg_tables WHERE schemaname=current_schema() ORDER BY tablename",
-            []
-          )
-          |> List.flatten()
+          tables =
+            query(
+              tx,
+              "SELECT tablename FROM pg_tables WHERE schemaname=current_schema() ORDER BY tablename",
+              []
+            )
+            |> List.flatten()
 
-        migrate_tables!(tx, tables, bytes, deployment_uuid, checksum)
+          migrate_tables!(tx, tables, bytes, deployment_uuid, checksum)
 
-        :ok
-      end)
+          :ok
+        end,
+        queue: true
+      )
     else
       _ -> {:error, :schema_resource_or_identity_missing}
     end
@@ -93,7 +147,7 @@ defmodule MedFabric.Store.Postgres do
 
         query(
           tx,
-          "INSERT INTO deployment_identity(singleton,deployment_uuid,revision,migration_sha256,schema_fingerprint) VALUES(true,$1::text::uuid,2,$2,$3)",
+          "INSERT INTO deployment_identity(singleton,deployment_uuid,revision,migration_sha256,schema_fingerprint) VALUES(true,$1::text::uuid,3,$2,$3)",
           [deployment_uuid, checksum, fingerprint]
         )
 
@@ -111,7 +165,7 @@ defmodule MedFabric.Store.Postgres do
            "SELECT deployment_uuid::text,revision,migration_sha256,schema_fingerprint FROM deployment_identity WHERE singleton",
            []
          ) do
-      [[^deployment_uuid, 2, ^checksum, fingerprint]] ->
+      [[^deployment_uuid, 3, ^checksum, fingerprint]] ->
         unless fingerprint == schema_fingerprint(tx),
           do: Postgrex.rollback(tx, :schema_drift)
 
@@ -126,7 +180,7 @@ defmodule MedFabric.Store.Postgres do
            "SELECT deployment_uuid::text,revision,recovery_state FROM deployment_identity WHERE singleton",
            []
          ) do
-      [[uuid, 2, state]] -> {:ok, %{deployment_uuid: uuid, revision: 2, recovery_state: state}}
+      [[uuid, 3, state]] -> {:ok, %{deployment_uuid: uuid, revision: 3, recovery_state: state}}
       _ -> {:error, :incompatible_deployment}
     end
   end
@@ -178,5 +232,6 @@ defmodule MedFabric.Store.Postgres do
     |> Base.encode16(case: :lower)
   end
 
-  defp query(tx, sql, args), do: Postgrex.query!(tx, sql, args).rows
+  defp query(tx, sql, args),
+    do: Postgrex.query!(pool(tx), sql, args, queue: false, timeout: 2_000).rows
 end

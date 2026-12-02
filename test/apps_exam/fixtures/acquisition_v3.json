@@ -1,0 +1,643 @@
+{
+  "schema": "medfabric.acquisition.v3",
+  "api_revision": 3,
+  "max_control_bytes": 16384,
+  "source_messages": [
+    "hello",
+    "open_stream",
+    "open_monitor",
+    "gap",
+    "checkpoint",
+    "finish_stream",
+    "finish_acquisition",
+    "heartbeat",
+    "measurement",
+    "result",
+    "probe",
+    "probe_reply",
+    "anchor",
+    "status"
+  ],
+  "host_messages": [
+    "admitted",
+    "durable",
+    "stream_closed",
+    "sealed",
+    "settlement_pending",
+    "finalizing",
+    "verification_blocked",
+    "integrity_blocked",
+    "inventory_pending",
+    "heartbeat_reply",
+    "command",
+    "state_query",
+    "result_saved",
+    "probe",
+    "recorded",
+    "monitor_credit",
+    "refused",
+    "error"
+  ],
+  "receipt_fields": [
+    "stream_id",
+    "source_epoch",
+    "descriptor_ref",
+    "fence",
+    "journal_id",
+    "journal_generation",
+    "journal_digest",
+    "durable_sequence",
+    "durable_sample"
+  ],
+  "handoff": {
+    "required": ["asserted_by", "previous", "successor", "imported"],
+    "optional": ["ancestors"],
+    "asserted_by": "authenticated_host",
+    "ancestors": "Verified imported journal tail receipts before previous, ordered from its parent to the oldest, with at most 31 entries."
+  },
+  "binding_fields": [
+    "acquisition",
+    "profile",
+    "generation",
+    "connection"
+  ],
+  "stream_binding_fields": [
+    "stream",
+    "fence",
+    "journal_id"
+  ],
+  "credit": {
+    "frames": 32,
+    "bytes": 262144
+  },
+  "stream_closed": {
+    "required": [
+      "binding",
+      "operation_id",
+      "receipt",
+      "terminal"
+    ],
+    "optional": [
+      "reason",
+      "handoff",
+      "credit_frames",
+      "credit_bytes"
+    ],
+    "credit_frames": 0,
+    "credit_bytes": 0
+  },
+  "durable": {
+    "required": [
+      "binding"
+    ],
+    "optional": [
+      "operation_id",
+      "receipt",
+      "event_id",
+      "fingerprint",
+      "handoff",
+      "credit_frames",
+      "credit_bytes"
+    ]
+  },
+  "phase": [
+    "capturing",
+    "settlement_pending",
+    "finalizing",
+    "sealed",
+    "integrity_blocked",
+    "verification_blocked"
+  ],
+  "reserved_lifecycle": "Pre-session allocation only; never an admitted wire phase.",
+  "roles": {
+    "source": {
+      "hello": {
+        "required": [
+          "operation_id",
+          "api_revision",
+          "acquisition",
+          "encounter",
+          "profile",
+          "boot",
+          "descriptors"
+        ],
+        "allowed": [
+          "operation_id",
+          "api_revision",
+          "acquisition",
+          "encounter",
+          "profile",
+          "boot",
+          "descriptors",
+          "creation",
+          "max_credit_frames",
+          "max_credit_bytes"
+        ]
+      },
+      "open_stream": {
+        "required": [
+          "binding",
+          "operation_id",
+          "stream",
+          "descriptor_ref"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "acquisition",
+          "generation",
+          "lease",
+          "stream",
+          "descriptor_ref",
+          "max_credit_frames",
+          "max_credit_bytes"
+        ]
+      },
+      "open_monitor": {
+        "required": [
+          "binding",
+          "operation_id"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "acquisition",
+          "generation",
+          "lease",
+          "stream",
+          "descriptor_ref"
+        ]
+      },
+      "gap": {
+        "required": [
+          "binding",
+          "operation_id",
+          "id",
+          "first",
+          "end",
+          "first_sequence",
+          "next_sequence",
+          "irreversible",
+          "cause"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "id",
+          "first",
+          "end",
+          "first_sequence",
+          "next_sequence",
+          "irreversible",
+          "cause",
+          "stream"
+        ]
+      },
+      "checkpoint": {
+        "required": [
+          "binding",
+          "operation_id"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id"
+        ]
+      },
+      "finish_stream": {
+        "required": [
+          "binding",
+          "operation_id",
+          "sequence",
+          "sample"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "sequence",
+          "sample",
+          "interruption"
+        ]
+      },
+      "finish_acquisition": {
+        "required": [
+          "binding",
+          "operation_id"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "count",
+          "digest"
+        ]
+      },
+      "heartbeat": {
+        "required": [
+          "binding",
+          "operation_id",
+          "nonce"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "nonce",
+          "boot"
+        ]
+      },
+      "measurement": {
+        "required": [
+          "binding",
+          "operation_id",
+          "event"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "event",
+          "fingerprint"
+        ]
+      },
+      "probe": {
+        "required": [
+          "binding",
+          "operation_id",
+          "stream"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "stream"
+        ]
+      },
+      "probe_reply": {
+        "required": [
+          "binding",
+          "operation_id",
+          "id",
+          "d2",
+          "d3"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "id",
+          "d2",
+          "d3"
+        ]
+      },
+      "anchor": {
+        "required": [
+          "binding",
+          "operation_id",
+          "stream",
+          "method",
+          "sample_index",
+          "tick",
+          "error_us"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "stream",
+          "method",
+          "sample_index",
+          "tick",
+          "error_us"
+        ]
+      },
+      "status": {
+        "required": [
+          "binding",
+          "operation_id"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "state",
+          "repeat_of",
+          "event",
+          "event_id",
+          "reason"
+        ]
+      },
+      "result": {
+        "required": [
+          "binding",
+          "operation_id",
+          "id",
+          "fingerprint",
+          "boot",
+          "target",
+          "generation",
+          "status",
+          "epoch",
+          "expected_epoch",
+          "application",
+          "gain"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "id",
+          "fingerprint",
+          "boot",
+          "target",
+          "generation",
+          "status",
+          "epoch",
+          "expected_epoch",
+          "application",
+          "gain",
+          "reason"
+        ]
+      }
+    },
+    "host": {
+      "admitted": {
+        "required": [
+          "binding",
+          "operation_id",
+          "api_revision",
+          "lease",
+          "phase",
+          "credit_frames",
+          "credit_bytes",
+          "authority_ms"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "api_revision",
+          "lease",
+          "credit_frames",
+          "credit_bytes",
+          "authority_ms",
+          "phase",
+          "stream_numbers",
+          "descriptors",
+          "handoff"
+        ]
+      },
+      "durable": {
+        "required": [
+          "binding"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "receipt",
+          "event_id",
+          "fingerprint",
+          "handoff",
+          "credit_frames",
+          "credit_bytes"
+        ]
+      },
+      "stream_closed": {
+        "required": [
+          "binding",
+          "operation_id",
+          "receipt",
+          "terminal"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "receipt",
+          "terminal",
+          "reason",
+          "handoff",
+          "credit_frames",
+          "credit_bytes"
+        ]
+      },
+      "sealed": {
+        "required": [
+          "binding",
+          "operation_id",
+          "digest",
+          "disposition"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "digest",
+          "disposition"
+        ]
+      },
+      "settlement_pending": {
+        "required": [
+          "binding",
+          "operation_id"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id"
+        ]
+      },
+      "finalizing": {
+        "required": [
+          "binding",
+          "operation_id"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id"
+        ]
+      },
+      "verification_blocked": {
+        "required": [
+          "binding",
+          "operation_id",
+          "reason"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "reason"
+        ]
+      },
+      "integrity_blocked": {
+        "required": [
+          "binding",
+          "operation_id",
+          "reason"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "reason"
+        ]
+      },
+      "inventory_pending": {
+        "required": [
+          "binding",
+          "operation_id"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "count",
+          "digest"
+        ]
+      },
+      "heartbeat_reply": {
+        "required": [
+          "binding",
+          "operation_id",
+          "nonce",
+          "boot",
+          "generation",
+          "remaining_ms"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "nonce",
+          "boot",
+          "generation",
+          "remaining_ms",
+          "command_remaining_ms",
+          "command",
+          "stop_requested",
+          "phase"
+        ]
+      },
+      "command": {
+        "required": [
+          "binding",
+          "operation_id",
+          "nonce",
+          "boot",
+          "generation",
+          "remaining_ms",
+          "command_remaining_ms",
+          "command"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "nonce",
+          "boot",
+          "generation",
+          "remaining_ms",
+          "command_remaining_ms",
+          "command",
+          "stop_requested"
+        ]
+      },
+      "state_query": {
+        "required": [
+          "binding",
+          "operation_id",
+          "nonce",
+          "boot",
+          "generation",
+          "remaining_ms",
+          "command"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "nonce",
+          "boot",
+          "generation",
+          "remaining_ms",
+          "command_remaining_ms",
+          "command",
+          "stop_requested",
+          "id",
+          "fingerprint"
+        ]
+      },
+      "result_saved": {
+        "required": [
+          "binding",
+          "operation_id"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "id",
+          "fingerprint",
+          "status"
+        ]
+      },
+      "probe": {
+        "required": [
+          "binding",
+          "operation_id",
+          "stream"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "stream",
+          "id",
+          "sent_at"
+        ]
+      },
+      "recorded": {
+        "required": [
+          "binding",
+          "operation_id"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "id",
+          "fingerprint",
+          "state"
+        ]
+      },
+      "monitor_credit": {
+        "required": [
+          "binding",
+          "operation_id"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "credit_frames",
+          "credit_bytes"
+        ]
+      },
+      "refused": {
+        "required": [
+          "binding",
+          "operation_id",
+          "reason"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "reason",
+          "retry",
+          "fingerprint",
+          "transport_sha256"
+        ]
+      },
+      "error": {
+        "required": [
+          "reason"
+        ],
+        "allowed": [
+          "binding",
+          "operation_id",
+          "reason",
+          "retry"
+        ]
+      }
+    }
+  },
+  "stream_terminals": [
+    "finished",
+    "interrupted",
+    "failed"
+  ],
+  "dispositions": [
+    "finished",
+    "interrupted",
+    "failed",
+    "no_evidence"
+  ]
+}

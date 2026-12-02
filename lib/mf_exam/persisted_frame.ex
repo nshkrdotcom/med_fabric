@@ -11,4 +11,12 @@ defmodule MedFabric.Exam.PersistedFrame do
           count > 0 and count <= @max - first
 
   def valid?(_), do: false
+
+  def gap?(first_sequence, next_sequence, first, last),
+    do:
+      Enum.all?(
+        [first_sequence, next_sequence, first, last],
+        &(is_integer(&1) and &1 >= 0 and &1 <= @max)
+      ) and
+        first_sequence <= next_sequence and first < last
 end

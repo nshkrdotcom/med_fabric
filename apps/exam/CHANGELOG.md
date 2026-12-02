@@ -5,6 +5,47 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-01
+
+### Breaking changes
+
+- Require Fabric acquisition v3 and MedEx 0.5.0, with fresh SQL, root and
+  manifest namespaces. Remove the obsolete recorder and accepted-progress
+  replies; earlier data layouts are not supported.
+- Remove transport observation history, persistent manifest staging and
+  production fault-barrier selectors.
+- Read installed runtime settings from deployment JSON and referenced
+  credential files, replacing the environment-based lab configuration.
+
+### Acquisition and finalization
+
+- Stage waveform groups without SQL. Authorize each immutable checkpoint with
+  separate absolute admission and outcome-wait deadlines, then acknowledge
+  the exact durable receipt on the current binding. Coalesce superseded
+  receipts without regressing credit and include verified ancestry on handoff.
+- Separate control and effect pools, reserve root permits before checkout and
+  enforce cumulative source, metadata and closure budgets. Use the nonqueueing
+  effect pool for observational authorization and binding checks.
+- Cap stream credits by writer pending limits. Drain explicitly at zero credit,
+  keep browser capture within its 30-buffer pool and report visibility or
+  context loss as an interruption.
+- Persist the pending PLX inventory across reconnects so the source can replay
+  missing events against the same declaration.
+- Freeze one bounded immutable input at finalization. Verify terminal artifacts
+  and promotion digests outside SQL, then promote one content-addressed
+  manifest in a short transaction. Polls read persisted status.
+- Log sanitized causes for ingress, authorization, checkpoint, settlement,
+  verification and optional Preview failures.
+
+### Clinical review and media
+
+- Preserve atomic native review and outbox acceptance independently of export.
+  Load verified ECG review segments on explicit request.
+- Bound optional media by exact source and use a fresh bounded HTTP/1 connection
+  for each Preview signaling operation to avoid idle-socket retirement races.
+  Preserve no-retry semantics and the independent lossy feed pool.
+- Refresh browser asset checksums, tests and integration documentation.
+
 ## [0.3.0] - 2026-11-26
 
 ### Breaking changes
@@ -82,3 +123,5 @@ All notable changes to `mf_exam` will be documented in this file.
 [0.2.0]: https://github.com/nshkrdotcom/med_fabric/compare/mf_exam-v0.1.1...mf_exam-v0.2.0
 [0.1.1]: https://github.com/nshkrdotcom/med_fabric/compare/mf_exam-v0.1.0...mf_exam-v0.1.1
 [0.1.0]: https://github.com/nshkrdotcom/med_fabric/releases/tag/mf_exam-v0.1.0
+
+[0.4.0]: https://github.com/nshkrdotcom/med_fabric/compare/mf_exam-v0.3.0...mf_exam-v0.4.0

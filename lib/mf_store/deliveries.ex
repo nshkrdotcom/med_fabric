@@ -433,23 +433,26 @@ defmodule MedFabric.Store.Deliveries do
         do: %{id: attempt, outcome: outcome, protected: protected}
       )
 
-  defp locked(db, id, fun),
-    do:
-      Postgrex.transaction(db, fn tx ->
-        case S.rows(tx, "SELECT encounter_id FROM outbox_deliveries WHERE id=$1", [id]) do
-          [[enc]] -> S.rows(tx, "SELECT id FROM encounters WHERE id=$1 FOR UPDATE", [enc])
-          _ -> S.abort(tx, :intent_missing)
-        end
+  defp locked(db, id, fun) do
+    case S.rows(db, "SELECT encounter_id FROM outbox_deliveries WHERE id=$1", [id]) do
+      [[enc]] ->
+        S.encounter_scope(db, enc, fn tx -> locked_intent(tx, id, fun) end)
 
-        case S.rows(
-               tx,
-               "SELECT " <> @fields <> " FROM outbox_deliveries WHERE id=$1 FOR UPDATE",
-               [id]
-             ) do
-          [row] -> fun.(tx, Map.new(Enum.zip(@keys, row)))
-          _ -> S.abort(tx, :intent_missing)
-        end
-      end)
+      _ ->
+        {:error, :intent_missing}
+    end
+  end
+
+  defp locked_intent(tx, id, fun) do
+    case S.rows(
+           tx,
+           "SELECT " <> @fields <> " FROM outbox_deliveries WHERE id=$1 FOR UPDATE",
+           [id]
+         ) do
+      [row] -> fun.(tx, Map.new(Enum.zip(@keys, row)))
+      _ -> S.abort(tx, :intent_missing)
+    end
+  end
 
   defp safe_code(value) when is_atom(value), do: Atom.to_string(value)
   defp safe_code(_), do: "delivery_error"

@@ -4,7 +4,8 @@ if config_env() != :test do
   config :logger, level: :info
 end
 
-path = "/etc/med_fabric/exam.json"
+override = System.get_env("MF_EXAM_CONFIG")
+path = override || "/etc/med_fabric/exam.json"
 
 read_file = fn path, message ->
   case is_binary(path) && File.read(path) do
@@ -43,60 +44,54 @@ parse_uri = fn value, message ->
 end
 
 settings =
-  if config_env() != :test and File.regular?(path) do
+  if override || (config_env() != :test and File.regular?(path)) do
     case read_json.(path, "Invalid Exam deployment configuration") do
       %{} = settings -> settings
       _ -> raise "Exam deployment configuration must be a JSON object"
     end
   end
 
-if settings != nil or System.get_env("MF_LAB") == "1" do
-  get = fn key, env, default ->
-    if settings do
-      Map.get(settings, key, default)
-    else
-      System.get_env(env, default)
-    end
-  end
+if settings do
+  budget = fn key, default, minimum, maximum ->
+    value = Map.get(settings, key, default)
 
-  required = fn key, env ->
-    value =
-      if settings do
-        Map.get(settings, key)
+    parsed =
+      if is_binary(value) do
+        Integer.parse(value)
       else
-        System.get_env(env)
+        {value, ""}
       end
 
-    if is_binary(value) and value != "" do
-      value
-    else
-      raise "Missing Exam deployment setting"
+    case parsed do
+      {number, ""} when is_integer(number) and number >= minimum and number <= maximum -> number
+      _ -> raise "Invalid Exam resource budget"
     end
   end
 
-  secret = fn key, env ->
-    if settings do
-      case settings[key <> "_file"] do
-        nil ->
-          nil
-
-        file ->
-          value = file |> read_file.("Unreadable Exam credential") |> String.trim()
-
-          if value == "" do
-            raise "Empty #{key} credential"
-          end
-
-          value
-      end
-    else
-      System.get_env(env)
+  required = fn key ->
+    case settings[key] do
+      value when is_binary(value) and value != "" -> value
+      _ -> raise "Missing Exam deployment setting"
     end
   end
 
-  encounters =
-    required.("encounters_file", "MF_ENCOUNTERS_FILE")
-    |> read_json.("Invalid encounter configuration")
+  secret = fn key ->
+    case settings[key <> "_file"] do
+      nil ->
+        nil
+
+      file ->
+        value = file |> read_file.("Unreadable Exam credential") |> String.trim()
+
+        if value == "" do
+          raise "Empty #{key} credential"
+        end
+
+        value
+    end
+  end
+
+  encounters = required.("encounters_file") |> read_json.("Invalid encounter configuration")
 
   unless is_list(encounters) and encounters != [] do
     raise "Invalid encounter configuration"
@@ -126,8 +121,8 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
     raise "encounters file must contain a nonempty array with unique exam IDs"
   end
 
-  port = parse_port.(get.("http_port", "MF_HTTP_PORT", "4000"), "Invalid Exam HTTP port")
-  origin = get.("public_origin", "MF_PUBLIC_ORIGIN", "http://localhost:#{port}")
+  port = parse_port.(Map.get(settings, "http_port", "4000"), "Invalid Exam HTTP port")
+  origin = Map.get(settings, "public_origin", "http://localhost:#{port}")
   uri = parse_uri.(origin, "Invalid Exam public origin")
   local? = uri.scheme == "http" and uri.host in ["localhost", "127.0.0.1"] and uri.port == port
 
@@ -137,7 +132,7 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
   end
 
   public_uri = uri
-  proxy_secret = secret.("proxy_secret", "MF_PROXY_SECRET")
+  proxy_secret = secret.("proxy_secret")
 
   if local? do
     keys = Enum.flat_map(encounters, &[&1["patient_key"], &1["clinician_key"]])
@@ -152,7 +147,7 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
     end
   end
 
-  turn_urls = get.("turn_urls", "MF_TURN_URLS", "")
+  turn_urls = Map.get(settings, "turn_urls", "")
 
   unless is_binary(turn_urls) do
     raise "Invalid Exam TURN URLs"
@@ -161,19 +156,19 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
   urls = turn_urls |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
 
   unless Enum.all?(urls, &Regex.match?(~r/\Aturns?:[^\s,]+\z/, &1)) do
-    raise "MF_TURN_URLS must contain turn: or turns: URLs"
+    raise "turn_urls must contain turn: or turns: URLs"
   end
 
-  turn_secret = secret.("turn_secret", "MF_TURN_SECRET")
-  relay? = get.("relay_only", "MF_RELAY_ONLY", nil) in [true, "1"]
+  turn_secret = secret.("turn_secret")
+  relay? = settings["relay_only"] in [true, "1"]
 
   if (relay? or urls != []) and
        (urls == [] or !is_binary(turn_secret) or byte_size(turn_secret) < 32) do
     raise "TURN requires URLs and a secret of at least 32 bytes"
   end
 
-  cert = get.("device_tls_certfile", "MF_DEVICE_TLS_CERTFILE", nil)
-  key = get.("device_tls_keyfile", "MF_DEVICE_TLS_KEYFILE", nil)
+  cert = settings["device_tls_certfile"]
+  key = settings["device_tls_keyfile"]
 
   if is_nil(cert) != is_nil(key) do
     raise "Configure both device TLS certificate and key"
@@ -184,7 +179,7 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
       raise "Invalid Exam device TLS paths"
     end
 
-    address = get.("device_bind_ip", "MF_DEVICE_BIND_IP", "127.0.0.1")
+    address = Map.get(settings, "device_bind_ip", "127.0.0.1")
 
     bind_ip =
       case is_binary(address) && :inet.parse_address(String.to_charlist(address)) do
@@ -194,7 +189,7 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
 
     tls_port =
       parse_port.(
-        get.("device_tls_port", "MF_DEVICE_TLS_PORT", "4443"),
+        Map.get(settings, "device_tls_port", "4443"),
         "Invalid Exam device TLS port"
       )
 
@@ -202,7 +197,7 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
       https: [ip: bind_ip, port: tls_port, certfile: cert, keyfile: key]
   end
 
-  if sidecar = get.("preview_url", "MF_PREVIEW_URL", nil) do
+  if sidecar = settings["preview_url"] do
     uri = parse_uri.(sidecar, "Invalid Preview feed URL")
 
     unless uri.scheme == "http" and uri.host in ["127.0.0.1", "localhost"] do
@@ -210,7 +205,7 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
     end
 
     preview_secret =
-      required.("preview_credential_file", "MF_PREVIEW_CREDENTIAL_FILE")
+      required.("preview_credential_file")
       |> read_file.("Unreadable Preview credential")
       |> String.trim()
 
@@ -218,10 +213,15 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
       raise "Preview credential requires at least 32 bytes"
     end
 
-    config :mf_exam, :sidecar, %{url: sidecar, secret: preview_secret}
+    config :mf_exam, :sidecar, %{
+      url: sidecar,
+      secret: preview_secret,
+      feed_workers: budget.("preview_feed_workers", 4, 1, 8),
+      signal_workers: budget.("preview_signal_workers", 2, 1, 4)
+    }
   end
 
-  deployment_uuid = required.("deployment_uuid", "MF_DEPLOYMENT_UUID")
+  deployment_uuid = required.("deployment_uuid")
 
   unless is_binary(deployment_uuid) and
            Regex.match?(
@@ -233,6 +233,12 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
 
   config :mf_exam, :lab, %{
     deployment_uuid: deployment_uuid,
+    verification_workers: budget.("verification_workers", 2, 1, 8),
+    capture_memory_bytes:
+      budget.("capture_memory_bytes", 2_147_483_648, 536_870_912, 68_719_476_736),
+    capture_disk_bytes:
+      budget.("capture_disk_bytes", 17_179_869_184, 536_870_912, 1_099_511_627_776),
+    capture_disk_entries: budget.("capture_disk_entries", 4_000_000, 120_000, 4_000_000),
     public_origin: origin,
     device_enabled: not is_nil(cert),
     encounters: entries,
@@ -244,9 +250,8 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
         proxy_secret
       end,
     turn: %{urls: urls, secret: turn_secret, relay?: relay?},
-    database_url:
-      secret.("database_url", "DATABASE_URL") || raise("Missing database_url credential"),
-    artifact_dir: Path.expand(required.("artifact_dir", "MF_ARTIFACT_DIR"))
+    database_url: secret.("database_url") || raise("Missing database_url credential"),
+    artifact_dir: Path.expand(required.("artifact_dir"))
   }
 
   config :mf_exam, MedFabric.ExamWeb.Endpoint,
@@ -263,7 +268,5 @@ if settings != nil or System.get_env("MF_LAB") == "1" do
        end),
     url: [scheme: public_uri.scheme, host: public_uri.host, port: public_uri.port],
     http: [ip: {127, 0, 0, 1}, port: port],
-    secret_key_base:
-      secret.("secret_key_base", "MF_SECRET_KEY_BASE") ||
-        raise("Missing secret_key_base credential")
+    secret_key_base: secret.("secret_key_base") || raise("Missing secret_key_base credential")
 end

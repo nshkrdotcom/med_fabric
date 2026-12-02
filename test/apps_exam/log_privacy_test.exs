@@ -44,7 +44,29 @@ defmodule MedFabric.Exam.LogPrivacyTest do
       end)
 
     assert log =~ "mf_exam_otp_report"
+    assert log =~ "synthetic_failure"
     refute log =~ secret
+  end
+
+  test "redaction retains exception type and call location, not arguments" do
+    secret = "private-causal-trace-argument"
+
+    report = %{
+      label: {:proc_lib, :crash},
+      report: [
+        [
+          initial_call: {Fault, :init, 1},
+          error_info: {:error, %ArgumentError{message: secret}, [{Fault, :init, [secret], []}]}
+        ],
+        []
+      ]
+    }
+
+    event = %{level: :error, msg: {:report, report}, meta: %{domain: [:otp, :sasl]}}
+    assert %{msg: {:string, message}} = LogPrivacy.filter(event, [])
+    assert message =~ "reason=ArgumentError"
+    assert message =~ "Fault.init/1"
+    refute message =~ secret
   end
 
   test "unrelated OTP reports are left intact and sanitized severity is unchanged" do
@@ -64,7 +86,7 @@ defmodule MedFabric.Exam.LogPrivacyTest do
 
     assert %{
              level: :warning,
-             msg: {:string, "mf_exam_dependency_event"},
+             msg: {:string, "mf_exam_dependency_event origin=Postgrex.Protocol.query/3"},
              meta: %{mfa: {Postgrex.Protocol, :query, 3}}
            } =
              LogPrivacy.filter(sensitive, [])

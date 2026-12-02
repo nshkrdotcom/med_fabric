@@ -1,7 +1,7 @@
 # Security and clinical boundary
 
-Every consequential route/socket/service operation verifies actor, encounter,
-role and current source authority at its actual effect boundary. Browser requires
+Each consequential route, socket or service operation verifies the actor,
+encounter, role and current authority at its actual effect boundary. Browser requires
 current patient session/membership, allowed origin/CSRF and trusted proxy identity;
 devices use enrolled identity/grants with verified TLS/CA. Descriptor labels never
 authenticate principals. Bound all identifiers, bodies, SDP, frames and counters;
@@ -19,12 +19,13 @@ are separate. A sealed waveform does not imply a diagnostic result. Domain alone
 owns native eligibility; Interop representation failure does not roll back valid
 acceptance. Software qualification uses synthetic/reference sources only.
 
-Preview credentials bind purpose, source/generation and viewer session. Viewing
-is bounded to at most 30 seconds from the last Exam check, with conservative
-clock uncertainty and monotonic checks at transport submission. Lost revocation
-cannot extend it. Direct talkback has separately documented cooperating-client
+Preview credentials bind purpose, source/generation and viewer session. Exam's viewer authorization is bounded to at most 30 seconds from the last
+check. A signed Preview capability lasts at most 25 seconds; verified relative
+clock uncertainty of at most two seconds is subtracted from its local
+monotonic deadline. Preview and RTC check authority at submission; activity
+and lost revocation cannot extend the grant. Direct talkback has separately documented cooperating-client
 renewal; server signaling is not a hard P2P media fence.
 
-Use safe low-cardinality diagnostics: codes, counts, durations, lag and recovery
+Use bounded, low-cardinality diagnostics: codes, counts, durations, lag and recovery
 outcomes. Never log tokens, credential material, raw PCM, SDP, clinical payloads
 or unbounded remote bodies. Qualification reports must be sanitized too.

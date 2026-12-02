@@ -1,5 +1,5 @@
 {
-  "api_revision": 2,
+  "api_revision": 3,
   "cases": [
     {
       "expected": "ok",
@@ -7,8 +7,6 @@
       "id": "canonical_roundtrip",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -20,8 +18,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -39,8 +35,6 @@
       "id": "missing_stream_id",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -52,8 +46,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -70,8 +62,6 @@
       "id": "missing_source_epoch",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -83,8 +73,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -101,8 +89,6 @@
       "id": "missing_descriptor_ref",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -114,8 +100,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "durable_sample": "3840",
         "durable_sequence": "4",
         "fence": "attempt_one",
@@ -132,8 +116,6 @@
       "id": "missing_fence",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -145,8 +127,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -163,8 +143,6 @@
       "id": "missing_journal_id",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -176,8 +154,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -194,8 +170,6 @@
       "id": "missing_journal_generation",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -207,8 +181,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -225,8 +197,6 @@
       "id": "missing_journal_digest",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -238,8 +208,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -253,11 +221,9 @@
     {
       "expected": "invalid_receipt",
       "expected_deletion": [],
-      "id": "missing_accepted_sequence",
+      "id": "staging_sequence_is_not_receipt",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -269,7 +235,7 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
+        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -284,11 +250,9 @@
     {
       "expected": "invalid_receipt",
       "expected_deletion": [],
-      "id": "missing_accepted_sample",
+      "id": "staging_sample_is_not_receipt",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -300,7 +264,7 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sequence": "4",
+        "accepted_sample": "3840",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -318,8 +282,6 @@
       "id": "missing_durable_sequence",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -331,8 +293,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "fence": "attempt_one",
@@ -349,8 +309,6 @@
       "id": "missing_durable_sample",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -362,8 +320,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sequence": "4",
         "fence": "attempt_one",
@@ -380,8 +336,6 @@
       "id": "extra_field",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -393,8 +347,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -413,8 +365,6 @@
       "id": "leading_zero",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -426,8 +376,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "03840",
         "durable_sequence": "4",
@@ -445,8 +393,6 @@
       "id": "signed",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -458,8 +404,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "+3840",
         "durable_sequence": "4",
@@ -477,8 +421,6 @@
       "id": "overflow",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -490,10 +432,8 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "18446744073709551616",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "durable_sample": "3840",
+        "durable_sample": "18446744073709551616",
         "durable_sequence": "4",
         "fence": "attempt_one",
         "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -509,8 +449,6 @@
       "id": "negative",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -522,8 +460,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -541,8 +477,6 @@
       "id": "numeric_counter",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -554,8 +488,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -573,8 +505,6 @@
       "id": "zero_generation",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -586,8 +516,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -605,8 +533,6 @@
       "id": "generation_ceiling",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -618,8 +544,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -637,8 +561,6 @@
       "id": "bad_digest",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -650,8 +572,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -666,11 +586,9 @@
     {
       "expected": "invalid_receipt",
       "expected_deletion": [],
-      "id": "accepted_below_durable",
+      "id": "noncanonical_durable_sample",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -682,10 +600,8 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3839",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "durable_sample": "3840",
+        "durable_sample": "03840",
         "durable_sequence": "4",
         "fence": "attempt_one",
         "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -701,8 +617,6 @@
       "id": "wrong_epoch_bound",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -714,8 +628,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -733,8 +645,6 @@
       "id": "null_receipt",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -753,8 +663,6 @@
       "id": "list_receipt",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -773,8 +681,6 @@
       "id": "string_receipt",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -793,8 +699,6 @@
       "id": "scalar_receipt",
       "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -813,8 +717,6 @@
       "id": "same_receipt",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -826,8 +728,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -845,8 +745,6 @@
       "id": "wrong_stream_id",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -858,8 +756,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -877,8 +773,6 @@
       "id": "wrong_source_epoch",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -890,8 +784,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -909,8 +801,6 @@
       "id": "wrong_descriptor_ref",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -922,8 +812,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -941,8 +829,6 @@
       "id": "wrong_fence",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -954,8 +840,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -973,8 +857,6 @@
       "id": "wrong_journal_id",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -986,8 +868,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1000,13 +880,11 @@
       }
     },
     {
-      "expected": "not_durable_receipt",
+      "expected": "invalid_receipt",
       "expected_deletion": [],
-      "id": "volatile",
-      "operation": "observe",
+      "id": "staged_fields_rejected",
+      "operation": "parse",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1019,7 +897,6 @@
       },
       "proposed": {
         "accepted_sample": "4800",
-        "accepted_sequence": "5",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1037,8 +914,6 @@
       "id": "same_generation_digest",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1050,8 +925,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1069,8 +942,6 @@
       "id": "same_generation_cursor",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1082,8 +953,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3841",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3841",
         "durable_sequence": "4",
@@ -1101,8 +970,6 @@
       "id": "later_same_digest",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1114,8 +981,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1133,8 +998,6 @@
       "id": "sample_rollback",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1146,8 +1009,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3839",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3839",
         "durable_sequence": "4",
@@ -1165,8 +1026,6 @@
       "id": "sequence_rollback",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1178,8 +1037,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "3",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "3",
@@ -1197,8 +1054,6 @@
       "id": "generation_rollback",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1210,8 +1065,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1235,8 +1088,6 @@
         "next_sequence": "5"
       },
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1248,8 +1099,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "4800",
-        "accepted_sequence": "5",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "4800",
         "durable_sequence": "5",
@@ -1271,8 +1120,6 @@
         "next_sequence": "6"
       },
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1284,8 +1131,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "4800",
-        "accepted_sequence": "5",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "4800",
         "durable_sequence": "5",
@@ -1305,8 +1150,6 @@
       "id": "observer_jump",
       "operation": "observe",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1318,8 +1161,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "4800",
-        "accepted_sequence": "5",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "4800",
         "durable_sequence": "5",
@@ -1341,8 +1182,6 @@
         "next_sequence": "5"
       },
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1354,8 +1193,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "4800",
-        "accepted_sequence": "5",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "4800",
         "durable_sequence": "5",
@@ -1379,8 +1216,6 @@
         "next_sequence": "4"
       },
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1392,8 +1227,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3900",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3900",
         "durable_sequence": "4",
@@ -1408,11 +1241,9 @@
     {
       "expected": "false",
       "expected_deletion": [],
-      "id": "volatile_not_exact",
+      "id": "different_coordinates_not_exact",
       "operation": "exact",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1424,10 +1255,8 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3900",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "durable_sample": "3840",
+        "durable_sample": "3841",
         "durable_sequence": "4",
         "fence": "attempt_one",
         "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -1442,8 +1271,6 @@
         "authenticated": true,
         "authority": "authenticated_host",
         "imported": {
-          "accepted_sample": "3840",
-          "accepted_sequence": "4",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "3840",
           "durable_sequence": "4",
@@ -1455,8 +1282,6 @@
           "stream_id": "audio"
         },
         "previous": {
-          "accepted_sample": "3840",
-          "accepted_sequence": "4",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "3840",
           "durable_sequence": "4",
@@ -1469,8 +1294,6 @@
         },
         "quiescent": true,
         "successor": {
-          "accepted_sample": "3840",
-          "accepted_sequence": "4",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "3840",
           "durable_sequence": "4",
@@ -1487,8 +1310,6 @@
       "id": "authenticated_handoff",
       "operation": "handoff",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1500,8 +1321,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1520,8 +1339,6 @@
       "id": "forged_handoff_flag",
       "operation": "handoff",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1533,8 +1350,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1551,8 +1366,6 @@
         "authenticated": true,
         "authority": "authenticated_host",
         "imported": {
-          "accepted_sample": "4800",
-          "accepted_sequence": "5",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "4800",
           "durable_sequence": "5",
@@ -1564,8 +1377,6 @@
           "stream_id": "audio"
         },
         "previous": {
-          "accepted_sample": "3840",
-          "accepted_sequence": "4",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "3840",
           "durable_sequence": "4",
@@ -1578,8 +1389,6 @@
         },
         "quiescent": true,
         "successor": {
-          "accepted_sample": "3840",
-          "accepted_sequence": "4",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "3840",
           "durable_sequence": "4",
@@ -1596,8 +1405,6 @@
       "id": "wrong_imported_prefix",
       "operation": "handoff",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1609,8 +1416,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1627,8 +1432,6 @@
         "authenticated": true,
         "authority": "authenticated_host",
         "imported": {
-          "accepted_sample": "3840",
-          "accepted_sequence": "4",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "3840",
           "durable_sequence": "4",
@@ -1640,8 +1443,6 @@
           "stream_id": "audio"
         },
         "previous": {
-          "accepted_sample": "3840",
-          "accepted_sequence": "4",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "3840",
           "durable_sequence": "4",
@@ -1654,8 +1455,6 @@
         },
         "quiescent": false,
         "successor": {
-          "accepted_sample": "3840",
-          "accepted_sequence": "4",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "3840",
           "durable_sequence": "4",
@@ -1672,8 +1471,6 @@
       "id": "unquiesced_handoff",
       "operation": "handoff",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1685,8 +1482,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1703,8 +1498,6 @@
         "authenticated": true,
         "authority": "authenticated_host",
         "imported": {
-          "accepted_sample": "3840",
-          "accepted_sequence": "4",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "3840",
           "durable_sequence": "4",
@@ -1716,8 +1509,6 @@
           "stream_id": "audio"
         },
         "previous": {
-          "accepted_sample": "3840",
-          "accepted_sequence": "4",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "3840",
           "durable_sequence": "4",
@@ -1730,8 +1521,6 @@
         },
         "quiescent": true,
         "successor": {
-          "accepted_sample": "3840",
-          "accepted_sequence": "4",
           "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "durable_sample": "3840",
           "durable_sequence": "4",
@@ -1748,8 +1537,6 @@
       "id": "rollback_handoff",
       "operation": "handoff",
       "previous": {
-        "accepted_sample": "3840",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3840",
         "durable_sequence": "4",
@@ -1761,8 +1548,6 @@
         "stream_id": "audio"
       },
       "proposed": {
-        "accepted_sample": "3839",
-        "accepted_sequence": "4",
         "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "durable_sample": "3839",
         "durable_sequence": "4",
@@ -1775,6 +1560,6 @@
       }
     }
   ],
-  "schema": "medex.receipt_vectors.v2",
+  "schema": "medex.receipt_vectors.v3",
   "seed": 20261126
 }

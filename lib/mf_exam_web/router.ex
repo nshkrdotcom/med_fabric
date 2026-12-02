@@ -3,6 +3,7 @@ defmodule MedFabric.ExamWeb.Router do
   use Phoenix.Router
   import Phoenix.LiveView.Router
   alias MedFabric.Exam
+  alias MedFabric.Exam.Context
   alias MedFabric.Exam.ICE
   alias MedFabric.ExamWeb.ProxyIdentity
   alias MedFabric.Store.{AcquisitionSessions, Encounters, Records}
@@ -135,7 +136,7 @@ defmodule MedFabric.ExamWeb.Router do
     current_session =
       get_session(conn, :lab_encounter) == id and role in ["patient", "clinician"] and
         Encounters.session_authorized?(
-          Exam.context().db,
+          Context.reads(Exam.context()),
           get_session(conn, :exam_session),
           id,
           actor,
@@ -192,23 +193,25 @@ defmodule MedFabric.ExamWeb.Router do
   defp grant(conn, id, actor, role) do
     session = AcquisitionSessions.nonce()
 
-    {:ok, :ok} =
-      Encounters.browser_session(
-        Exam.context().db,
-        session,
-        id,
-        actor,
-        if(role == "patient", do: :patient, else: :clinician)
-      )
+    member_role = if role == "patient", do: :patient, else: :clinician
 
-    conn
-    |> put_session(:exam_session, session)
-    |> configure_session(renew: true)
-    |> put_session(:lab_encounter, id)
-    |> put_session(:exam_actor, actor)
-    |> put_session(:exam_role, role)
-    |> put_resp_header("location", "/encounters/#{id}")
-    |> send_resp(303, "")
-    |> halt()
+    case Encounters.browser_session(Exam.context().db, session, id, actor, member_role) do
+      {:ok, :ok} ->
+        conn
+        |> put_session(:exam_session, session)
+        |> configure_session(renew: true)
+        |> put_session(:lab_encounter, id)
+        |> put_session(:exam_actor, actor)
+        |> put_session(:exam_role, role)
+        |> put_resp_header("location", "/encounters/#{id}")
+        |> send_resp(303, "")
+        |> halt()
+
+      {:error, :unauthorized} ->
+        conn |> send_resp(403, "Exam access required") |> halt()
+
+      {:error, _} ->
+        conn |> send_resp(503, "Exam session unavailable") |> halt()
+    end
   end
 end

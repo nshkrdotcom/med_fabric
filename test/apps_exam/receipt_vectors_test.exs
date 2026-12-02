@@ -1,15 +1,15 @@
 defmodule MedFabric.Exam.ReceiptVectorsTest do
   use ExUnit.Case, async: true
   alias MedEx.Receipt
-  @sha "00e4b87285b26e995f5f0e3bff01c3cce5a8f3c4701e41d9f3981b73a197901b"
+  @sha "36abb605ece072b8ad59e47c119975abb0c8bd17921605e707aac74e7d1adae7"
 
   test "Exam executes the identical canonical Receipt corpus used by the SDK and browser" do
-    path = Path.join(__DIR__, "fixtures/receipt_vectors_v2.json")
+    path = Path.join(__DIR__, "fixtures/receipt_vectors_v3.json")
 
     bytes = File.read!(path)
     assert MedEx.Serialization.sha256(bytes) == @sha
 
-    %{"schema" => "medex.receipt_vectors.v2", "api_revision" => 2, "cases" => cases} =
+    %{"schema" => "medex.receipt_vectors.v3", "api_revision" => 3, "cases" => cases} =
       JSON.decode!(bytes)
 
     assert length(cases) == 51

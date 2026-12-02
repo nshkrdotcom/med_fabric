@@ -2,6 +2,7 @@ defmodule MedFabric.ExamWeb.UserSocket do
   @moduledoc false
   use Phoenix.Socket
   alias MedFabric.Exam
+  alias MedFabric.Exam.Context
   alias MedFabric.ExamWeb.{Endpoint, ProxyIdentity}
   alias MedFabric.Store.Encounters
   channel("talkback:*", MedFabric.ExamWeb.TalkbackChannel)
@@ -14,7 +15,7 @@ defmodule MedFabric.ExamWeb.UserSocket do
          true <- ProxyIdentity.matches?(info[:x_headers] || [], actor, Exam.lab()),
          true <-
            Encounters.session_authorized?(
-             Exam.context().db,
+             Context.reads(Exam.context()),
              session,
              enc,
              actor,

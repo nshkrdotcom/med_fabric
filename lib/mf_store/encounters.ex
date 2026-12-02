@@ -1,12 +1,13 @@
 defmodule MedFabric.Store.Encounters do
   @moduledoc "Membership, browser session and independently optional export configuration."
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.Postgres
 
   def open(
         db,
         %{"exam" => id, "patient_actor" => patient, "clinician_actor" => clinician} = entry
       ) do
-    Postgrex.transaction(db, fn tx ->
+    Postgres.transaction(db, fn tx ->
       case S.rows(
              tx,
              "INSERT INTO encounters(id,patient_actor,clinician_actor) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET id=EXCLUDED.id WHERE encounters.patient_actor=$2 AND encounters.clinician_actor=$3 AND encounters.closed_at IS NULL RETURNING id",
@@ -36,7 +37,7 @@ defmodule MedFabric.Store.Encounters do
   end
 
   def browser_session(db, id, enc, actor, role) when role in [:patient, :clinician] do
-    Postgrex.transaction(db, fn tx ->
+    Postgres.transaction(db, fn tx ->
       S.authorize_encounter!(tx, enc, actor, role, :mutate)
 
       S.rows(
@@ -49,17 +50,30 @@ defmodule MedFabric.Store.Encounters do
     end)
   end
 
-  def session_authorized?(db, id, enc, actor, role, access \\ :mutate),
-    do:
-      match?(
-        {:ok, :ok},
-        Postgrex.transaction(db, fn tx ->
-          S.authorize_browser!(tx, id, enc, actor, role, access, :share)
-        end)
-      )
+  def session_authorized?(db, id, enc, actor, role, access \\ :mutate) do
+    session_authorized_attempt?(db, id, enc, actor, role, access, 1)
+  end
+
+  defp session_authorized_attempt?(db, id, enc, actor, role, access, attempt) do
+    # Session validation only reads the encounter and browser session. Their
+    # shared row locks protect the check without reserving acquisition permits.
+    case Postgres.transaction(db, fn tx ->
+           S.authorize_browser!(tx, id, enc, actor, role, access, :share)
+         end) do
+      {:ok, :ok} ->
+        true
+
+      {:error, :control_busy} when attempt < 4 ->
+        Process.sleep(20 * attempt)
+        session_authorized_attempt?(db, id, enc, actor, role, access, attempt + 1)
+
+      _ ->
+        false
+    end
+  end
 
   def authority_remaining(db, id, enc, actor, role) do
-    Postgrex.transaction(db, fn tx ->
+    S.encounter_scope(db, enc, fn tx ->
       S.authorize_browser!(tx, id, enc, actor, role, :mutate, :share)
 
       [[remaining]] =
@@ -73,20 +87,28 @@ defmodule MedFabric.Store.Encounters do
     end)
   end
 
-  def close(db, enc, actor),
-    do:
-      Postgrex.transaction(db, fn tx ->
-        S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
-        S.rows(tx, "UPDATE encounters SET closed_at=clock_timestamp() WHERE id=$1", [enc])
+  def close(db, enc, actor) do
+    with {:ok, ids} <- S.control_ids(db, enc) do
+      Postgres.transaction(
+        db,
+        fn tx ->
+          S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
+          S.exact_control_ids!(tx, enc, ids)
+          S.rows(tx, "UPDATE encounters SET closed_at=clock_timestamp() WHERE id=$1", [enc])
 
-        S.rows(
-          tx,
-          "UPDATE acquisition_sessions SET authority_state='closed',generation=generation+1 WHERE encounter_id=$1 AND authority_state='authorized'",
-          [enc]
-        )
+          S.rows(
+            tx,
+            "UPDATE acquisition_sessions SET authority_state='closed',generation=generation+1 WHERE encounter_id=$1 AND authority_state='authorized'",
+            [enc]
+          )
 
-        :ok
-      end)
+          :ok
+        end,
+        acquisition_ids: ids,
+        control_class: :urgent
+      )
+    end
+  end
 
   def export(db, enc) do
     case S.rows(
@@ -111,7 +133,7 @@ defmodule MedFabric.Store.Encounters do
   @doc "Repair future export preparation under current clinician access; existing outbox pins are never changed."
   def configure_export(db, enc, actor, config) do
     with {:ok, values} <- export_configuration(config) do
-      Postgrex.transaction(db, fn tx ->
+      S.encounter_scope(db, enc, fn tx ->
         S.authorize_encounter!(tx, enc, actor, :clinician, :read)
         S.writable!(tx)
 

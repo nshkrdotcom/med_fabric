@@ -9,7 +9,17 @@ defmodule MedFabric.Exam do
     lab = lab()
 
     %Context{
-      db: MedFabric.Exam.Database,
+      db: %MedFabric.Store.Postgres{
+        pool: MedFabric.Exam.Database,
+        root_owner: Process.whereis(MedFabric.Exam.RootOwner),
+        lane: :control
+      },
+      verification_workers: Map.get(lab, :verification_workers, 2),
+      effect_db: %MedFabric.Store.Postgres{
+        pool: MedFabric.Exam.EffectDatabase,
+        root_owner: Process.whereis(MedFabric.Exam.RootOwner),
+        lane: :effect
+      },
       artifact_dir: lab.artifact_dir,
       root_owner: Process.whereis(MedFabric.Exam.RootOwner),
       registry: MedFabric.Exam.AcquisitionRegistry,

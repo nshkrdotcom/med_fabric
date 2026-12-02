@@ -1,6 +1,7 @@
 # Handheld integration
 
-Exam 0.3.0 and Handheld 0.3.0 speak `medex.acquisition.v2`, API revision 2.
+Exam 0.4.0 and Handheld 0.4.0 use `medfabric.acquisition.v3` and SDK API
+revision 3.
 The binary sample frame remains MEX1 revision 1 with its fixed 48-byte header.
 No older control, schema, artifact or spool reader is retained.
 
@@ -12,23 +13,29 @@ admits the exact principal, boot identity, source descriptors and requested
 profile. The allowed profiles are `paired_exam` (audio plus ECG) and
 `plx_spot_check` (events only). Browser creation is independently authorized but
 then enters the same acquisition protocol. One active acquisition per encounter
-and profile is enforced transactionally; distinct allowed profiles may coexist.
+and profile is enforced transactionally. Each artifact root separately admits
+one active source acquisition and at most two native writers for it; distinct
+profiles do not bypass this capacity limit.
 
 The host returns a lease/generation bound to a fresh connection incarnation.
 Every consequential response carries its operation identity and complete binding.
 A durable receipt is historical evidence; it cannot renew a lease or make a
 superseded socket current. Heartbeat/command grants use the outstanding nonce and
 poll-start monotonic budget. The independent heartbeat path continues while a
-waveform uploader stalls.
+waveform uploader stalls during capture. Once finalization begins, the source
+polls the same finish operation at least one second apart and stops heartbeat,
+clock and measurement mutation. Read-only final status remains bound to current
+credentials and the current connection, without renewing capture authority.
 
 ## Durable waveform path
 
 The common `MedFabric.Exam.AcquisitionIngress` owns each stream effect gate. It
 takes that gate before the Store transaction/advisory scope, reserves a fenced
 attempt, recovers the actual predecessor and uses the sole MedEx StreamWriter.
-Only explicit manual checkpoints within current host authority advance durable
-acknowledgment. Unknown journal/SQL outcomes retire the writer and require actual
-worker and OS quiescence before a successor is admitted.
+Staging is pure and SQL-free. The host's 250 ms oldest-pending schedule or
+pressure drain enters a newly authorized exact checkpoint. Only successful physical durability and SQL projection advance the
+nine-field acknowledgment. Unknown journal or SQL outcomes retire the writer;
+a successor requires proof of worker and OS quiescence.
 
 Both source and host obey negotiated slot/byte credit. Maximum-payload frames,
 source gaps and exact retries consume their defined resources. The Handheld
@@ -42,8 +49,7 @@ replacing old local state.
 
 PLX transport contains canonical SDK `MeasurementEvent` values. Domain validates
 the exact raw indication, metric values, device status, measurement time,
-availability time and source provenance. There is no empty waveform invented
-for a spot-check collection. The manifest freezes the event inventory.
+availability time and source provenance. A spot-check collection does not allocate a waveform writer. The manifest freezes the event inventory.
 
 A clinician chooses the exact event and one or both eligible metrics. Native
 acceptance of all selected metrics is atomic: an invalid second metric rolls
@@ -63,8 +69,10 @@ requires readback, not blind mutation replay.
 
 Live ECG publication occurs after authoritative commit and tolerates missing or
 replaced ETS state. Preview is a separate process with no database/artifact
-credentials, one replaceable feed slot and bounded source/viewer resources. It
-uses a short-lived actor/session/source capability and explicit fresh renewal.
+credentials, exact source-indexed replaceable feed slots and bounded source/viewer resources.
+Feed and signaling owners have independent grants and deadlines. Preview uses
+a short-lived actor/session/source capability renewed only after a fresh
+authority check.
 
 ## Qualification
 
@@ -76,3 +84,28 @@ reset/gaps and actual monitor kill/stall/trace. Run real service/TLS/browser/nat
 fault phases separately from both 1,740-second clean ext4 soaks. Keep exact bytes,
 source hashes, clocks, bounds and reclaim metrics; never infer success from a
 connected socket or a running process.
+
+## Wire ownership and finalization
+
+`apps/exam/test/fixtures/acquisition_v3.json` defines both directional field inventories;
+`acquisition_vectors_v3.json` supplies shared canonical and rejection cases.
+Exam and Handheld each use a small role-specific codec. Source requests cannot
+encode host replies, unknown keys and duplicate JSON fields are rejected, and
+counter strings retain their full uint64 identity. Persisted successor and
+sample-end values must also fit PostgreSQL signed bigint.
+
+Hello caps offered credit at 32 operations for Handheld and 28 for the browser.
+Stream open caps both at the writer's 16 pending operations and 262,144 encoded
+bytes, or at a lower negotiated limit. Frame/gap operation identity, semantic
+fingerprint and exact covered cursors control release. An
+unsolicited durable checkpoint does not invent an operation ID. A gap retains
+its own exact operation identity until committed. `stream_closed` carries the
+terminal receipt and reason with zero credits; it does not carry an index.
+`sealed` carries the final manifest digest and acquisition disposition.
+
+Each audio/ECG profile lasts at most 1,800 seconds and admits at most 32 source
+attempts plus one closure attempt. Native byte, frame, journal and index budgets
+are enforced before storage work. A source retry cannot reuse a retired attempt
+within the same generation. Heavy successor import is verified outside SQL and
+bound to the exact target/root incarnation; identity publication still requires
+a fresh protected authority scope.

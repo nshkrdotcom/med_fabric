@@ -1,59 +1,98 @@
 defmodule MedFabric.Exam.AcquisitionWorkflow do
   @moduledoc "Authorized acquisition read models and bounded immutable-index playback."
   alias MedEx.Wire.FrameV1
-  alias MedFabric.Exam.{AcquisitionManifest, ClockObservations, PreviewGateway}
+
+  alias MedFabric.Exam.{
+    AcquisitionManifest,
+    ClockObservations,
+    Context,
+    DeviceRootLock,
+    PreviewGateway
+  }
+
   alias MedFabric.Store.AcquisitionSessions, as: S
 
   def list(context, enc, actor) do
-    case S.list(context.db, enc, actor) do
+    case S.list(Context.reads(context), enc, actor) do
       {:ok, rows} ->
-        Enum.map(
-          rows,
-          &Map.put(&1, :live, if(&1.phase == "capturing", do: latest(&1.id, &1.generation)))
-        )
+        {:ok,
+         Enum.map(
+           rows,
+           &Map.put(&1, :live, if(&1.phase == "capturing", do: latest(&1.id, &1.generation)))
+         )}
 
-      _ ->
-        []
+      error ->
+        error
     end
   end
 
-  def publish(bind, spec, raw) do
+  def register(context, bind, spec) do
+    if spec.stream_id == "ecg",
+      do: DeviceRootLock.register_latest(context.root_owner, bind, self())
+
+    if spec.stream_id == "audio" and bind.source_kind == :browser do
+      case PreviewGateway.register(context, bind, spec, self()) do
+        {:ok, token} -> token
+        _ -> nil
+      end
+    end
+  end
+
+  def unregister(id) do
+    if owner = Process.whereis(MedFabric.Exam.RootOwner),
+      do: DeviceRootLock.unregister_latest(owner, id)
+
+    :ok
+  end
+
+  def publish(bind, spec, raw, preview_token \\ nil) do
     with {:ok, frame} <- FrameV1.decode(raw) do
       publish_ecg(bind, spec, frame)
-      publish_browser_audio(bind, spec, frame)
+
+      publish_preview(bind, spec, frame, preview_token)
     end
 
     :ok
   end
 
-  defp publish_ecg(bind, spec, frame) do
-    if spec.stream_id == "ecg",
-      do:
-        :ets.insert(
-          :mf_live_ecg,
-          {:erlang.phash2(bind.id, 64), bind.id, bind.generation,
-           System.monotonic_time(:millisecond), spec, frame}
-        )
+  defp publish_preview(%{source_kind: :browser}, %{stream_id: "audio"}, frame, token)
+       when token not in [false, nil] do
+    case FrameV1.encode(%{frame | stream_number: 3}) do
+      {:ok, derived} -> PreviewGateway.feed(token, derived)
+      _ -> :ok
+    end
+  end
+
+  defp publish_preview(_, _, _, _), do: :ok
+
+  defp publish_ecg(bind, %{stream_id: "ecg"} = spec, frame) do
+    key = {bind.id, bind.generation, bind.connection}
+    owner = self()
+
+    case :ets.lookup(:mf_live_ecg, key) do
+      [{^key, ^owner, expires, _}] ->
+        if System.monotonic_time(:millisecond) < expires,
+          do:
+            :ets.update_element(:mf_live_ecg, key, [
+              {3, System.monotonic_time(:millisecond) + 30_000},
+              {4, {System.monotonic_time(:millisecond), spec, frame}}
+            ])
+
+      _ ->
+        :ok
+    end
   rescue
     ArgumentError -> :ok
   end
 
-  defp publish_browser_audio(bind, spec, frame) do
-    if spec.stream_id == "audio" and bind.source_kind == :browser do
-      monitor = %{frame | stream_number: 3}
-
-      case FrameV1.encode(monitor) do
-        {:ok, derived} -> PreviewGateway.feed(bind, spec, derived)
-        _ -> :ok
-      end
-    end
-  end
+  defp publish_ecg(_, _, _), do: :ok
 
   defp latest(id, generation) do
-    case :ets.lookup(:mf_live_ecg, :erlang.phash2(id, 64)) do
-      [{_, ^id, ^generation, at, spec, frame}] ->
-        if System.monotonic_time(:millisecond) - at <= 1500,
-          do: trace(spec, frame.first_sample, frame.payload)
+    now = System.monotonic_time(:millisecond)
+
+    case :ets.match_object(:mf_live_ecg, {{id, generation, :_}, :_, :_, :_}) do
+      [{_, _, expires, {at, spec, frame}}] ->
+        if now < expires and now - at <= 1500, do: trace(spec, frame.first_sample, frame.payload)
 
       _ ->
         nil
@@ -73,7 +112,6 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
          {:ok, segment} <- MedEx.Serialization.segment_ref(row),
          expected = %{
            root_owner: context.root_owner,
-           manifest_digest: digest,
            index_digest: index_digest,
            descriptor_ref: spec.descriptor_ref,
            fence: index["fence"],
@@ -139,13 +177,15 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
     a = m["streams"]["audio"]
     e = m["streams"]["ecg"]
 
-    with true <-
+    with {:ok, a_clock} <- ClockObservations.restore(a["clock"]),
+         {:ok, e_clock} <- ClockObservations.restore(e["clock"]),
+         true <-
            Enum.any?(
              a["index"]["segments"],
              &(n(&1["first_sample"]) <= index and index < n(&1["end_sample"]))
            ),
-         {:ok, {lo, hi}} <- ClockObservations.interval(a["clock"], index) do
-      Enum.flat_map(e["index"]["segments"], &overlap(&1, e["clock"], lo, hi))
+         {:ok, {lo, hi}} <- ClockObservations.interval(a_clock, index) do
+      Enum.flat_map(e["index"]["segments"], &overlap(&1, e_clock, lo, hi))
     else
       _ -> :unavailable
     end

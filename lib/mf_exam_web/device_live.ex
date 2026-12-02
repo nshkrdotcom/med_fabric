@@ -3,7 +3,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
   use Phoenix.LiveView
   alias MedFabric.Domain.Review
   alias MedFabric.Exam
-  alias MedFabric.Exam.{AcquisitionManifest, AcquisitionWorkflow}
+  alias MedFabric.Exam.{AcquisitionManifest, AcquisitionWorkflow, Context}
   alias MedFabric.ExamWeb.ProxyIdentity
   alias MedFabric.Store.{DeviceCommands, DeviceSessions, Encounters}
 
@@ -17,7 +17,14 @@ defmodule MedFabric.ExamWeb.DeviceLive do
         },
         socket
       ) do
-    if Encounters.session_authorized?(Exam.context().db, session, enc, actor, :clinician, :read) and
+    if Encounters.session_authorized?(
+         Context.reads(Exam.context()),
+         session,
+         enc,
+         actor,
+         :clinician,
+         :read
+       ) and
          (not connected?(socket) or
             ProxyIdentity.matches?(
               get_connect_info(socket, :x_headers) || [],
@@ -32,7 +39,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
          actor: actor,
          session: session,
          devices: DeviceSessions.list(Exam.context().db),
-         rows: AcquisitionWorkflow.list(Exam.context(), enc, actor),
+         rows: acquisition_rows(enc, actor, []),
          bands: %{},
          message: nil
        )}
@@ -45,7 +52,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
 
   def handle_info(:refresh, s) do
     if Encounters.session_authorized?(
-         Exam.context().db,
+         Context.reads(Exam.context()),
          s.assigns.session,
          s.assigns.enc,
          s.assigns.actor,
@@ -55,15 +62,24 @@ defmodule MedFabric.ExamWeb.DeviceLive do
       Process.send_after(self(), :refresh, 1000)
 
       {:noreply,
-       assign(s, :rows, AcquisitionWorkflow.list(Exam.context(), s.assigns.enc, s.assigns.actor))}
+       assign(s, :rows, acquisition_rows(s.assigns.enc, s.assigns.actor, s.assigns.rows))}
     else
       {:noreply, redirect(s, to: "/")}
     end
   end
 
+  defp acquisition_rows(enc, actor, previous) do
+    case AcquisitionWorkflow.list(Exam.context(), enc, actor) do
+      {:ok, rows} -> rows
+      {:error, :control_busy} -> previous
+      {:error, {:database_busy, _}} -> previous
+      _ -> []
+    end
+  end
+
   def handle_event(event, params, s) do
     if Encounters.session_authorized?(
-         Exam.context().db,
+         Context.reads(Exam.context()),
          s.assigns.session,
          s.assigns.enc,
          s.assigns.actor,
@@ -204,9 +220,9 @@ defmodule MedFabric.ExamWeb.DeviceLive do
           </section>
           <div :for={{name,stream} <- row.manifest["streams"]}>
             <h3>{name}</h3>
+            <p :if={name == "ecg"}>Open a verified segment to view its ECG waveform.</p>
             <div :for={segment <- Enum.sort_by(stream["index"]["segments"], &String.to_integer(&1["first_sample"]))}>
               <audio :if={name == "audio"} controls preload="none" data-first-sample={segment["first_sample"]} src={"/encounters/#{@enc}/acquisitions/#{row.id}/segment/#{name}/#{segment["first_sample"]}/#{segment["sha256"]}?revision=#{row.digest}"}></audio>
-              <img :if={name == "ecg"} alt="Verified synthetic ECG segment" src={"/encounters/#{@enc}/acquisitions/#{row.id}/segment/#{name}/#{segment["first_sample"]}/#{segment["sha256"]}?revision=#{row.digest}"} />
               <a href={"/encounters/#{@enc}/acquisitions/#{row.id}/segment/#{name}/#{segment["first_sample"]}/#{segment["sha256"]}?revision=#{row.digest}"}>Verified segment {segment["first_sample"]}–{segment["end_sample"]}</a>
             </div>
             <p>Clock mapping: {stream["clock"]["state"]}. Source uncertainty remains part of the evidence.</p>

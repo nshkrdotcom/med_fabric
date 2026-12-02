@@ -2,7 +2,7 @@ defmodule MedFabric.ExamWeb.DeviceAction do
   @moduledoc false
   import Plug.Conn
   alias MedFabric.Exam
-  alias MedFabric.Exam.{AcquisitionReviews, AcquisitionWorkflow}
+  alias MedFabric.Exam.{AcquisitionReviews, AcquisitionWorkflow, Context}
   alias MedFabric.Store.{DeviceCommands, Encounters}
   def init(opts), do: opts
 
@@ -16,7 +16,7 @@ defmodule MedFabric.ExamWeb.DeviceAction do
     with "clinician" <- get_session(conn, :exam_role),
          true <-
            Encounters.session_authorized?(
-             context.db,
+             Context.reads(context),
              get_session(conn, :exam_session),
              enc,
              actor,
@@ -29,7 +29,13 @@ defmodule MedFabric.ExamWeb.DeviceAction do
       |> put_resp_content_type("application/json")
       |> send_resp(200, Jason.encode!(%{status: "saved", result: result}))
     else
-      _ -> send_resp(conn, 409, "Action refused")
+      {:error, :control_busy} ->
+        conn
+        |> put_resp_header("cache-control", "no-store")
+        |> send_resp(503, "Control busy")
+
+      _ ->
+        send_resp(conn, 409, "Action refused")
     end
   end
 

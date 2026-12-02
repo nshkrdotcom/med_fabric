@@ -2,6 +2,7 @@ defmodule MedFabric.ExamWeb.BrowserStreamSocket do
   @moduledoc "Thin authenticated patient-session edge to the common source-neutral acquisition socket."
   import Plug.Conn
   alias MedFabric.Exam
+  alias MedFabric.Exam.Context
   alias MedFabric.ExamWeb.{AcquisitionSocket, ProxyIdentity}
   alias MedFabric.Store.Encounters
   def init(opts), do: opts
@@ -22,7 +23,8 @@ defmodule MedFabric.ExamWeb.BrowserStreamSocket do
              max_age: 60
            ),
          true <- ProxyIdentity.matches?(conn.req_headers, actor, Exam.lab()),
-         true <- Encounters.session_authorized?(context.db, session, enc, actor, :patient) do
+         true <-
+           Encounters.session_authorized?(Context.reads(context), session, enc, actor, :patient) do
       AcquisitionSocket.upgrade(
         conn,
         context,

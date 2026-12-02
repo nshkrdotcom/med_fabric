@@ -3,72 +3,94 @@ defmodule MedFabric.Store.DeviceCommands do
   alias MedEx.ControlInterlock
   alias MedFabric.Domain.Review
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.Postgres
 
   def request(db, enc, id, actor, gain) when gain in ["unity", "half"] do
-    Postgrex.transaction(db, fn tx ->
-      S.writable!(tx)
-      s = S.snapshot!(tx, id, :share)
+    Postgres.transaction(
+      db,
+      fn tx ->
+        S.writable!(tx)
+        s = S.snapshot!(tx, id, :share)
 
-      authorize_request!(tx, s, enc, id, actor)
+        authorize_request!(tx, s, enc, id, actor)
 
-      [[epoch]] =
-        S.rows(
-          tx,
-          "SELECT COALESCE(MAX((result->>'epoch')::bigint),0) FROM device_commands WHERE acquisition_id=$1 AND state='applied'",
-          [id]
-        )
-
-      watermarks =
-        Map.new(
+        [[epoch]] =
           S.rows(
             tx,
-            "SELECT DISTINCT ON(stream) stream,COALESCE((receipt->>'durable_sample')::bigint,0) FROM stream_attempts WHERE acquisition_id=$1 ORDER BY stream,generation DESC",
+            "SELECT COALESCE(MAX((result->>'epoch')::bigint),0) FROM device_commands WHERE acquisition_id=$1 AND state='applied'",
             [id]
-          ),
-          fn [name, n] -> {name, n} end
-        )
-
-      request = %{
-        "id" => S.nonce(),
-        "actor" => actor,
-        "boot" => s.boot,
-        "generation" => to_string(s.generation),
-        "op" => "set_monitor_gain",
-        "target" => "handheld_monitor",
-        "expected_epoch" => to_string(epoch),
-        "gain" => gain,
-        "watermarks" => Map.new(watermarks, fn {k, v} -> {k, to_string(v)} end)
-      }
-
-      fingerprint = S.hash(MedEx.CanonicalJSON.encode(request))
-
-      state = %ControlInterlock{
-        target: "handheld_monitor",
-        boot_id: s.boot,
-        current_epoch: epoch,
-        generation: s.generation
-      }
-
-      case ControlInterlock.request(state, command(request, fingerprint), watermarks) do
-        {:ok, _, _} ->
-          S.rows(
-            tx,
-            "INSERT INTO device_commands(id,acquisition_id,fingerprint,request,state,expires_at) VALUES($1,$2,$3,$4,'requested',clock_timestamp()+interval '30 seconds')",
-            [request["id"], id, fingerprint, request]
           )
 
-          S.fact(tx, id, "command_requested", Map.put(request, "fingerprint", fingerprint))
+        watermarks =
+          Map.new(
+            S.rows(
+              tx,
+              "SELECT DISTINCT ON(stream) stream,COALESCE((receipt->>'durable_sample')::bigint,0) FROM stream_attempts WHERE acquisition_id=$1 ORDER BY stream,generation DESC",
+              [id]
+            ),
+            fn [name, n] -> {name, n} end
+          )
 
-        _ ->
-          S.abort(tx, :invalid_command)
-      end
-    end)
+        request = %{
+          "id" => S.nonce(),
+          "actor" => actor,
+          "boot" => s.boot,
+          "generation" => to_string(s.generation),
+          "op" => "set_monitor_gain",
+          "target" => "handheld_monitor",
+          "expected_epoch" => to_string(epoch),
+          "gain" => gain,
+          "watermarks" => Map.new(watermarks, fn {k, v} -> {k, to_string(v)} end)
+        }
+
+        fingerprint = S.hash(MedEx.CanonicalJSON.encode(request))
+
+        state = %ControlInterlock{
+          target: "handheld_monitor",
+          boot_id: s.boot,
+          current_epoch: epoch,
+          generation: s.generation
+        }
+
+        case ControlInterlock.request(state, command(request, fingerprint), watermarks) do
+          {:ok, _, _} ->
+            insert_command!(tx, id, request, fingerprint)
+
+          _ ->
+            S.abort(tx, :invalid_command)
+        end
+      end,
+      acquisition_ids: [id]
+    )
   end
 
   def request(_, _, _, _, _), do: {:error, :invalid_command}
 
+  defp insert_command!(tx, id, request, fingerprint) do
+    unless S.rows(tx, "SELECT count(*) FROM device_commands WHERE acquisition_id=$1", [id]) <
+             [[4096]],
+           do: S.abort(tx, :command_capacity)
+
+    S.charge!(
+      tx,
+      id,
+      %{"request" => request, "result" => nil, "state" => "requested"},
+      :command
+    )
+
+    S.rows(
+      tx,
+      "INSERT INTO device_commands(id,acquisition_id,fingerprint,request,state,expires_at) VALUES($1,$2,$3,$4,'requested',clock_timestamp()+interval '30 seconds')",
+      [request["id"], id, fingerprint, request]
+    )
+
+    S.fact(tx, id, "command_requested", Map.put(request, "fingerprint", fingerprint))
+  end
+
   def poll(db, bind, nonce) do
     S.scoped(db, bind, fn tx, s ->
+      S.evidence_phase!(tx, s.id, :ordinary)
+
       base = %{
         "type" => "heartbeat_reply",
         "nonce" => nonce,
@@ -143,6 +165,9 @@ defmodule MedFabric.Store.DeviceCommands do
   end
 
   defp readback_command(tx, base, id, fp, request) do
+    [[acq]] = S.rows(tx, "SELECT acquisition_id FROM device_commands WHERE id=$1", [id])
+    S.evidence_phase!(tx, acq, :ordinary)
+
     if S.rows(
          tx,
          "UPDATE device_commands SET readback_count=readback_count+1,updated_at=clock_timestamp() WHERE id=$1 AND readback_count<3 AND updated_at<clock_timestamp()-interval '1 second' RETURNING id",
@@ -215,10 +240,25 @@ defmodule MedFabric.Store.DeviceCommands do
           ) do
       if state == "requested",
         do:
-          transition(tx, id, command, "rejected", %{
-            "reason" => "collection_ended_before_dispatch"
-          }),
-        else: transition(tx, id, command, "outcome_unknown", %{"reason" => "collection_ended"})
+          transition(
+            tx,
+            id,
+            command,
+            "rejected",
+            %{
+              "reason" => "collection_ended_before_dispatch"
+            },
+            :settlement
+          ),
+        else:
+          transition(
+            tx,
+            id,
+            command,
+            "outcome_unknown",
+            %{"reason" => "collection_ended"},
+            :settlement
+          )
     end
 
     :ok
@@ -250,33 +290,37 @@ defmodule MedFabric.Store.DeviceCommands do
     }
 
   defp historical(r) do
-    status =
-      case r["status"] do
-        "applied" -> :applied
-        "rejected" -> :rejected
-        _ -> :outcome_unknown
-      end
-
-    application = r["application"] || %{}
-
-    %{
+    base = %{
       id: r["id"],
       fingerprint: r["fingerprint"],
       boot_id: r["boot"],
       target: r["target"],
-      generation: counter(r["generation"]),
-      outcome: status,
-      epoch: counter(r["epoch"]),
-      application: %{
-        observed_at: counter(application["observed_at"]),
-        first_sample:
-          if(application["first_sample"] == "unknown",
-            do: :unknown,
-            else: counter(application["first_sample"])
-          )
-      },
-      reason: r["reason"] || ""
+      generation: counter(r["generation"])
     }
+
+    case r["status"] do
+      "applied" ->
+        application = r["application"] || %{}
+
+        Map.merge(base, %{
+          outcome: :applied,
+          epoch: counter(r["epoch"]),
+          application: %{
+            observed_at: counter(application["observed_at"]),
+            first_sample:
+              if(application["first_sample"] == "unknown",
+                do: :unknown,
+                else: counter(application["first_sample"])
+              )
+          }
+        })
+
+      "rejected" ->
+        Map.merge(base, %{outcome: :rejected, reason: r["reason"] || ""})
+
+      _ ->
+        Map.put(base, :outcome, :outcome_unknown)
+    end
   end
 
   defp counter(s) do
@@ -286,14 +330,26 @@ defmodule MedFabric.Store.DeviceCommands do
     end
   end
 
-  defp transition(tx, acq, id, state, result) do
+  defp transition(tx, acq, id, state, result, mode \\ :ordinary) do
+    [[request, previous, previous_state]] =
+      S.rows(tx, "SELECT request,result,state FROM device_commands WHERE id=$1 FOR UPDATE", [id])
+
+    S.charge!(
+      tx,
+      acq,
+      %{"request" => request, "result" => result, "state" => state},
+      :command,
+      mode,
+      %{"request" => request, "result" => previous, "state" => previous_state}
+    )
+
     S.rows(
       tx,
       "UPDATE device_commands SET state=$2,result=$3,updated_at=clock_timestamp() WHERE id=$1",
       [id, state, result]
     )
 
-    S.fact(tx, acq, "command_" <> state, Map.put(result || %{}, "id", id))
+    S.fact(tx, acq, "command_" <> state, Map.put(result || %{}, "id", id), mode)
   end
 
   defp authorize_request!(tx, s, enc, id, actor) do

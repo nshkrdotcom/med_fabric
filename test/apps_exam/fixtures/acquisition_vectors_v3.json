@@ -1,0 +1,1356 @@
+{
+  "schema": "medfabric.acquisition.v3.vectors",
+  "revision": 3,
+  "cases": [
+    {
+      "id": "source_hello",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "hello",
+        "operation_id": "hello",
+        "api_revision": 3,
+        "acquisition": "acq",
+        "encounter": "enc",
+        "profile": "paired_exam",
+        "boot": "boot",
+        "descriptors": {},
+        "max_credit_frames": 32,
+        "max_credit_bytes": 262144
+      },
+      "raw": "{\"acquisition\":\"acq\",\"api_revision\":3,\"boot\":\"boot\",\"descriptors\":{},\"encounter\":\"enc\",\"max_credit_bytes\":262144,\"max_credit_frames\":32,\"operation_id\":\"hello\",\"profile\":\"paired_exam\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"hello\"}"
+    },
+    {
+      "id": "source_open_stream",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "open_stream",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "stream": "audio",
+        "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "lease": "lease_0123456789abcdef",
+        "max_credit_frames": 32,
+        "max_credit_bytes": 262144
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"lease\":\"lease_0123456789abcdef\",\"max_credit_bytes\":262144,\"max_credit_frames\":32,\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"stream\":\"audio\",\"type\":\"open_stream\"}"
+    },
+    {
+      "id": "source_open_monitor",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "open_monitor",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "lease": "lease_0123456789abcdef"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"lease\":\"lease_0123456789abcdef\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"open_monitor\"}"
+    },
+    {
+      "id": "source_gap",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "gap",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "gap-loss",
+        "id": "loss",
+        "first": "960",
+        "end": "1000",
+        "first_sequence": "1",
+        "next_sequence": "1",
+        "irreversible": true,
+        "cause": "producer_buffer_exhausted"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"cause\":\"producer_buffer_exhausted\",\"end\":\"1000\",\"first\":\"960\",\"first_sequence\":\"1\",\"id\":\"loss\",\"irreversible\":true,\"next_sequence\":\"1\",\"operation_id\":\"gap-loss\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"gap\"}"
+    },
+    {
+      "id": "source_checkpoint",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "checkpoint",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"checkpoint\"}"
+    },
+    {
+      "id": "source_finish_stream",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "finish_stream",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "sequence": "1",
+        "sample": "960",
+        "interruption": "source_reset"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"interruption\":\"source_reset\",\"operation_id\":\"op\",\"sample\":\"960\",\"schema\":\"medfabric.acquisition.v3\",\"sequence\":\"1\",\"type\":\"finish_stream\"}"
+    },
+    {
+      "id": "source_finish_acquisition",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "finish_acquisition",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"finish_acquisition\"}"
+    },
+    {
+      "id": "source_event_inventory",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "finish_acquisition",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "count": "2",
+        "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"count\":\"2\",\"digest\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"finish_acquisition\"}"
+    },
+    {
+      "id": "source_heartbeat",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "heartbeat",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "nonce": "nonce"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"nonce\":\"nonce\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"heartbeat\"}"
+    },
+    {
+      "id": "source_probe",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "probe",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "stream": "audio"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"stream\":\"audio\",\"type\":\"probe\"}"
+    },
+    {
+      "id": "source_probe_reply",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "probe_reply",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "id": "probe",
+        "d2": "18446744073709551614",
+        "d3": "18446744073709551615"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"d2\":\"18446744073709551614\",\"d3\":\"18446744073709551615\",\"id\":\"probe\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"probe_reply\"}"
+    },
+    {
+      "id": "source_anchor",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "anchor",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "stream": "audio",
+        "method": "fixture_acquisition_tick",
+        "sample_index": "0",
+        "tick": "8640000",
+        "error_us": "2"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"error_us\":\"2\",\"method\":\"fixture_acquisition_tick\",\"operation_id\":\"op\",\"sample_index\":\"0\",\"schema\":\"medfabric.acquisition.v3\",\"stream\":\"audio\",\"tick\":\"8640000\",\"type\":\"anchor\"}"
+    },
+    {
+      "id": "source_status",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "status",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "state": "stopped",
+        "reason": "source_stopped"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"operation_id\":\"op\",\"reason\":\"source_stopped\",\"schema\":\"medfabric.acquisition.v3\",\"state\":\"stopped\",\"type\":\"status\"}"
+    },
+    {
+      "id": "source_result",
+      "sender": "source",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "result",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "id": "command",
+        "fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "boot": "boot",
+        "target": "handheld_monitor",
+        "generation": "1",
+        "expected_epoch": "0",
+        "gain": "half",
+        "status": "applied",
+        "epoch": "1",
+        "application": {
+          "observed_at": "1000",
+          "first_sample": "4800"
+        }
+      },
+      "raw": "{\"application\":{\"first_sample\":\"4800\",\"observed_at\":\"1000\"},\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"boot\":\"boot\",\"epoch\":\"1\",\"expected_epoch\":\"0\",\"fingerprint\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"gain\":\"half\",\"generation\":\"1\",\"id\":\"command\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"status\":\"applied\",\"target\":\"handheld_monitor\",\"type\":\"result\"}"
+    },
+    {
+      "id": "host_admitted",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "admitted",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "api_revision": 3,
+        "lease": "lease_0123456789abcdef",
+        "credit_frames": 28,
+        "credit_bytes": 262144,
+        "authority_ms": 30000,
+        "phase": "capturing"
+      },
+      "raw": "{\"api_revision\":3,\"authority_ms\":30000,\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"credit_bytes\":262144,\"credit_frames\":28,\"lease\":\"lease_0123456789abcdef\",\"operation_id\":\"op\",\"phase\":\"capturing\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"admitted\"}"
+    },
+    {
+      "id": "host_durable",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "durable",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        }
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"type\":\"durable\"}"
+    },
+    {
+      "id": "host_unsolicited_durable",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "durable",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        }
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"type\":\"durable\"}"
+    },
+    {
+      "id": "host_gap_durable",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "durable",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "gap-loss",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        },
+        "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"fingerprint\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"operation_id\":\"gap-loss\",\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"type\":\"durable\"}"
+    },
+    {
+      "id": "host_event_durable",
+      "sender": "host",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "durable",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "event_id": "event",
+        "fingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"event_id\":\"event\",\"fingerprint\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"durable\"}"
+    },
+    {
+      "id": "host_stream_closed",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "stream_closed",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        },
+        "terminal": "finished",
+        "credit_frames": 0,
+        "credit_bytes": 0
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"credit_bytes\":0,\"credit_frames\":0,\"operation_id\":\"op\",\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"terminal\":\"finished\",\"type\":\"stream_closed\"}"
+    },
+    {
+      "id": "host_sealed",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "sealed",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "disposition": "finished"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"digest\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"disposition\":\"finished\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"sealed\"}"
+    },
+    {
+      "id": "host_settlement_pending",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "settlement_pending",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"settlement_pending\"}"
+    },
+    {
+      "id": "host_finalizing",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "finalizing",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"finalizing\"}"
+    },
+    {
+      "id": "host_verification_blocked",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "verification_blocked",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "reason": "verification_failed"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"reason\":\"verification_failed\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"verification_blocked\"}"
+    },
+    {
+      "id": "host_integrity_blocked",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "integrity_blocked",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "reason": "verification_failed"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"reason\":\"verification_failed\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"integrity_blocked\"}"
+    },
+    {
+      "id": "host_inventory_pending",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "inventory_pending",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "count": "2",
+        "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"count\":\"2\",\"digest\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"inventory_pending\"}"
+    },
+    {
+      "id": "host_heartbeat_reply",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "heartbeat_reply",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "nonce": "nonce",
+        "boot": "boot",
+        "generation": "1",
+        "remaining_ms": 30000
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"boot\":\"boot\",\"generation\":\"1\",\"nonce\":\"nonce\",\"operation_id\":\"op\",\"remaining_ms\":30000,\"schema\":\"medfabric.acquisition.v3\",\"type\":\"heartbeat_reply\"}"
+    },
+    {
+      "id": "host_command",
+      "sender": "host",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "command",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "nonce": "nonce",
+        "boot": "boot",
+        "generation": "1",
+        "remaining_ms": 30000,
+        "command_remaining_ms": 2000,
+        "command": {
+          "id": "command",
+          "fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "boot": "boot",
+          "target": "handheld_monitor",
+          "generation": "1",
+          "expected_epoch": "0",
+          "gain": "half",
+          "op": "set_monitor_gain"
+        }
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"boot\":\"boot\",\"command\":{\"boot\":\"boot\",\"expected_epoch\":\"0\",\"fingerprint\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"gain\":\"half\",\"generation\":\"1\",\"id\":\"command\",\"op\":\"set_monitor_gain\",\"target\":\"handheld_monitor\"},\"command_remaining_ms\":2000,\"generation\":\"1\",\"nonce\":\"nonce\",\"operation_id\":\"op\",\"remaining_ms\":30000,\"schema\":\"medfabric.acquisition.v3\",\"type\":\"command\"}"
+    },
+    {
+      "id": "host_state_query",
+      "sender": "host",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "state_query",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "nonce": "nonce",
+        "boot": "boot",
+        "generation": "1",
+        "remaining_ms": 30000,
+        "command": {
+          "id": "command",
+          "fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "boot": "boot",
+          "target": "handheld_monitor",
+          "generation": "1",
+          "expected_epoch": "0",
+          "gain": "half",
+          "op": "set_monitor_gain"
+        }
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"boot\":\"boot\",\"command\":{\"boot\":\"boot\",\"expected_epoch\":\"0\",\"fingerprint\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"gain\":\"half\",\"generation\":\"1\",\"id\":\"command\",\"op\":\"set_monitor_gain\",\"target\":\"handheld_monitor\"},\"generation\":\"1\",\"nonce\":\"nonce\",\"operation_id\":\"op\",\"remaining_ms\":30000,\"schema\":\"medfabric.acquisition.v3\",\"type\":\"state_query\"}"
+    },
+    {
+      "id": "host_result_saved",
+      "sender": "host",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "result_saved",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "id": "command",
+        "fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"fingerprint\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"id\":\"command\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"result_saved\"}"
+    },
+    {
+      "id": "host_probe",
+      "sender": "host",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "probe",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "stream": "audio",
+        "id": "probe",
+        "sent_at": "1000"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"id\":\"probe\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"sent_at\":\"1000\",\"stream\":\"audio\",\"type\":\"probe\"}"
+    },
+    {
+      "id": "host_recorded",
+      "sender": "host",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "recorded",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"recorded\"}"
+    },
+    {
+      "id": "host_monitor_credit",
+      "sender": "host",
+      "valid": true,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "monitor_credit",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control",
+          "stream": "monitor"
+        },
+        "operation_id": "op",
+        "credit_frames": 1
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\",\"stream\":\"monitor\"},\"credit_frames\":1,\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"monitor_credit\"}"
+    },
+    {
+      "id": "host_refused",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "refused",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "reason": "not_committed",
+        "retry": true,
+        "transport_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"reason\":\"not_committed\",\"retry\":true,\"schema\":\"medfabric.acquisition.v3\",\"transport_sha256\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"type\":\"refused\"}"
+    },
+    {
+      "id": "host_error",
+      "sender": "host",
+      "valid": true,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "error",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "reason": "denied"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"reason\":\"denied\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"error\"}"
+    },
+    {
+      "id": "removed_accepted",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "accepted",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        }
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"type\":\"accepted\"}"
+    },
+    {
+      "id": "removed_stream_finished",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "stream_finished",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        }
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"type\":\"stream_finished\"}"
+    },
+    {
+      "id": "removed_collection_finished",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "collection_finished",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        }
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"type\":\"collection_finished\"}"
+    },
+    {
+      "id": "removed_replay",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "replay",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        }
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"type\":\"replay\"}"
+    },
+    {
+      "id": "removed_finish",
+      "sender": "source",
+      "valid": false,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "finish",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"finish\"}"
+    },
+    {
+      "id": "removed_collection_finish",
+      "sender": "source",
+      "valid": false,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "collection_finish",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"collection_finish\"}"
+    },
+    {
+      "id": "reject_staging_receipt",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "durable",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960",
+          "accepted_sample": "960"
+        }
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"operation_id\":\"op\",\"receipt\":{\"accepted_sample\":\"960\",\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"type\":\"durable\"}"
+    },
+    {
+      "id": "reject_terminal_index",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "stream_closed",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        },
+        "terminal": "finished",
+        "index_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"index_digest\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"operation_id\":\"op\",\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"terminal\":\"finished\",\"type\":\"stream_closed\"}"
+    },
+    {
+      "id": "reject_writable_terminal",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "stream_closed",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        },
+        "terminal": "finished",
+        "credit_frames": 1
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"credit_frames\":1,\"operation_id\":\"op\",\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"terminal\":\"finished\",\"type\":\"stream_closed\"}"
+    },
+    {
+      "id": "reject_seal_without_disposition",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "sealed",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"digest\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"sealed\"}"
+    },
+    {
+      "id": "reject_hybrid_receipt",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "durable",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        },
+        "event_id": "event",
+        "fingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"event_id\":\"event\",\"fingerprint\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"operation_id\":\"op\",\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"type\":\"durable\"}"
+    },
+    {
+      "id": "reject_frame_durable_fingerprint",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "durable",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "receipt": {
+          "stream_id": "audio",
+          "source_epoch": "0",
+          "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fence": "fence",
+          "journal_id": "journal",
+          "journal_generation": "2",
+          "journal_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "durable_sequence": "1",
+          "durable_sample": "960"
+        },
+        "fingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"fingerprint\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"operation_id\":\"op\",\"receipt\":{\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"durable_sample\":\"960\",\"durable_sequence\":\"1\",\"fence\":\"fence\",\"journal_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"journal_generation\":\"2\",\"journal_id\":\"journal\",\"source_epoch\":\"0\",\"stream_id\":\"audio\"},\"schema\":\"medfabric.acquisition.v3\",\"type\":\"durable\"}"
+    },
+    {
+      "id": "reject_unknown_reply_field",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "finalizing",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "op",
+        "extra": true
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"extra\":true,\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"finalizing\"}"
+    },
+    {
+      "id": "reject_checkpoint_cursor",
+      "sender": "source",
+      "valid": false,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "checkpoint",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "sequence": "1"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"sequence\":\"1\",\"type\":\"checkpoint\"}"
+    },
+    {
+      "id": "reject_old_api",
+      "sender": "source",
+      "valid": false,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "hello",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "api_revision": 2,
+        "acquisition": "acq",
+        "encounter": "enc",
+        "profile": "paired_exam",
+        "boot": "boot",
+        "descriptors": {}
+      },
+      "raw": "{\"acquisition\":\"acq\",\"api_revision\":2,\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"boot\":\"boot\",\"descriptors\":{},\"encounter\":\"enc\",\"operation_id\":\"op\",\"profile\":\"paired_exam\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"hello\"}"
+    },
+    {
+      "id": "reject_empty_gap",
+      "sender": "source",
+      "valid": false,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "gap",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "source",
+          "stream": "audio",
+          "fence": "fence",
+          "journal_id": "journal"
+        },
+        "operation_id": "gap-loss",
+        "id": "loss",
+        "first": "1",
+        "end": "1",
+        "first_sequence": "0",
+        "next_sequence": "0",
+        "irreversible": true,
+        "cause": "source_loss"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"source\",\"fence\":\"fence\",\"generation\":\"1\",\"journal_id\":\"journal\",\"profile\":\"paired_exam\",\"stream\":\"audio\"},\"cause\":\"source_loss\",\"end\":\"1\",\"first\":\"1\",\"first_sequence\":\"0\",\"id\":\"loss\",\"irreversible\":true,\"next_sequence\":\"0\",\"operation_id\":\"gap-loss\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"gap\"}"
+    },
+    {
+      "id": "reject_cross_generation_open",
+      "sender": "source",
+      "valid": false,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "open_stream",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "stream": "audio",
+        "descriptor_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "generation": "2"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"descriptor_ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":\"2\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"stream\":\"audio\",\"type\":\"open_stream\"}"
+    },
+    {
+      "id": "reject_partial_inventory",
+      "sender": "source",
+      "valid": false,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "finish_acquisition",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "count": "2"
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"count\":\"2\",\"operation_id\":\"op\",\"schema\":\"medfabric.acquisition.v3\",\"type\":\"finish_acquisition\"}"
+    },
+    {
+      "id": "reject_old_result_dialect",
+      "sender": "source",
+      "valid": false,
+      "browser": false,
+      "message": {
+        "schema": "medfabric.acquisition.v3",
+        "type": "result",
+        "binding": {
+          "acquisition": "acq",
+          "profile": "paired_exam",
+          "generation": "1",
+          "connection": "control"
+        },
+        "operation_id": "op",
+        "result": {
+          "status": "applied"
+        }
+      },
+      "raw": "{\"binding\":{\"acquisition\":\"acq\",\"connection\":\"control\",\"generation\":\"1\",\"profile\":\"paired_exam\"},\"operation_id\":\"op\",\"result\":{\"status\":\"applied\"},\"schema\":\"medfabric.acquisition.v3\",\"type\":\"result\"}"
+    },
+    {
+      "id": "reject_duplicate_host",
+      "sender": "host",
+      "valid": false,
+      "browser": true,
+      "raw": "{\"schema\":\"medfabric.acquisition.v3\",\"type\":\"durable\",\"type\":\"durable\"}"
+    },
+    {
+      "id": "reject_duplicate_source",
+      "sender": "source",
+      "valid": false,
+      "browser": false,
+      "raw": "{\"schema\":\"medfabric.acquisition.v3\",\"type\":\"checkpoint\",\"operation_id\":\"op\",\"binding\":{\"acquisition\":\"acq\",\"acquisition\":\"other\",\"profile\":\"paired_exam\",\"generation\":\"1\",\"connection\":\"control\"}}"
+    }
+  ]
+}

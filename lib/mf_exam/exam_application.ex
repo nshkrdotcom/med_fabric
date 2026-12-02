@@ -8,15 +8,16 @@ defmodule MedFabric.Exam.Application do
     AcquisitionManifest,
     ClockObservations,
     DeliveryWorker,
-    LogPrivacy
+    LogPrivacy,
+    PreviewGateway
   }
 
   alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres}
-  @asset_revision "0.3.0"
+  @asset_revision "0.4.0"
   @asset_hashes %{
-    "exam.js" => "8b24b4e331096c83b60b3b60e18dedfbba5f50c995f15867e613c262acd5b6b1",
-    "acquisition.js" => "260a1e618d115041bcab49a9c60939165ff90c22f029bcfb12cf9bb2681b0609",
-    "acquisition_worklet.js" => "6fcb7dd5010a6b410d6a55fb4e189dbff07cec8bcb6a5e10fc65e43799f9610b"
+    "exam.js" => "5e6f2a773166041b2347dc7b77fce8ae415e7872bf9f1860d7f7287670ba9f4d",
+    "acquisition.js" => "cf51b5f0e81758eed8e62d7b89df6a7f8d28a7c53df4a7629545a76e01299fd6",
+    "acquisition_worklet.js" => "60490d56a062445d66606f9f6a4839c4b853833ed021e62d482bf86378c46f4b"
   }
 
   def start(_type, _args) do
@@ -35,17 +36,30 @@ defmodule MedFabric.Exam.Application do
             )
 
       lab ->
-        :ets.new(:mf_live_ecg, [:named_table, :set, :public, write_concurrency: true])
-
         children = [
           {Phoenix.PubSub, name: MedFabric.Exam.PubSub},
           {MedFabric.Exam.DeviceRootLock,
            [
              name: MedFabric.Exam.RootOwner,
              root: lab.artifact_dir,
-             deployment_uuid: lab.deployment_uuid
+             deployment_uuid: lab.deployment_uuid,
+             verification_workers: Map.get(lab, :verification_workers, 2),
+             memory_bytes: Map.get(lab, :capture_memory_bytes, 2_147_483_648),
+             disk_bytes: Map.get(lab, :capture_disk_bytes, 17_179_869_184),
+             disk_entries: Map.get(lab, :capture_disk_entries, 4_000_000)
            ]},
-          {Postgres, url: lab.database_url, name: MedFabric.Exam.Database, pool_size: 12},
+          {Postgres,
+           url: lab.database_url,
+           name: MedFabric.Exam.Database,
+           pool_size: 4,
+           queue_target: 50,
+           queue_interval: 100},
+          {Postgres,
+           url: lab.database_url,
+           name: MedFabric.Exam.EffectDatabase,
+           pool_size: 8,
+           queue_target: 50,
+           queue_interval: 100},
           %{id: :schema, start: {__MODULE__, :schema, []}},
           {Registry, keys: :unique, name: MedFabric.Exam.AcquisitionRegistry},
           {DynamicSupervisor, strategy: :one_for_one, name: MedFabric.Exam.Writers},
@@ -84,9 +98,15 @@ defmodule MedFabric.Exam.Application do
   end
 
   def background(context \\ Exam.context(), sidecar \\ Application.get_env(:mf_exam, :sidecar)) do
-    preview = if is_nil(sidecar), do: [], else: [{MedFabric.Exam.PreviewGateway, sidecar}]
+    preview =
+      if is_nil(sidecar), do: [], else: PreviewGateway.children(context, sidecar)
 
-    Supervisor.start_link([{AcquisitionExpiry, context}, {DeliveryWorker, context}] ++ preview,
+    Supervisor.start_link(
+      [
+        {MedFabric.Exam.AcquisitionFinalizer, context},
+        {AcquisitionExpiry, context},
+        {DeliveryWorker, context}
+      ] ++ preview,
       strategy: :one_for_one
     )
   end

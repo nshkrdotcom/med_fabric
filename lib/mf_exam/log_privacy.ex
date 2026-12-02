@@ -1,5 +1,6 @@
 defmodule MedFabric.Exam.LogPrivacy do
   @moduledoc false
+  require Logger
   @filter :mf_exam_privacy
   @dependencies ~w(Elixir.ExWebRTC Elixir.ExICE Elixir.ExSTUN Elixir.ExTURN Elixir.ExDTLS Elixir.ExLibSRTP Elixir.Postgrex Elixir.DBConnection Elixir.Phoenix Elixir.Bandit Elixir.WebSock Elixir.Req Elixir.Finch Elixir.Mint)
   @owners ~w(Elixir.MedFabric Elixir.MedEx)
@@ -98,6 +99,83 @@ defmodule MedFabric.Exam.LogPrivacy do
 
   defp module_in?(_, _), do: false
 
+  # Preserve a bounded local code or exception class, not arbitrary terms.
+  # In particular, GenServer exits may contain the entire original call.
+  def reason(value), do: value |> safe_reason(8) |> inspect(limit: 16, printable_limit: 128)
+
+  defp safe_reason(_, 0), do: :details_redacted
+  defp safe_reason({:error, value}, depth), do: safe_reason(value, depth - 1)
+
+  defp safe_reason(%Postgrex.Error{postgres: %{code: code}}, _) when is_atom(code),
+    do: {Postgrex.Error, code}
+
+  defp safe_reason(%{__exception__: true, __struct__: module, reason: value}, depth)
+       when is_atom(module),
+       do: {module, safe_reason(value, depth - 1)}
+
+  defp safe_reason(%{__exception__: true, __struct__: module}, _) when is_atom(module),
+    do: module
+
+  defp safe_reason(value, _) when is_atom(value), do: value
+
+  defp safe_reason({%{__exception__: true} = exception, trace}, depth) when is_list(trace),
+    do: safe_reason(exception, depth - 1)
+
+  defp safe_reason({cause, {module, function, args}}, depth)
+       when is_atom(module) and is_atom(function) and is_list(args),
+       do: safe_reason(cause, depth - 1)
+
+  defp safe_reason({code, detail}, depth) when is_atom(code),
+    do: {code, safe_reason(detail, depth - 1)}
+
+  defp safe_reason(_, _), do: :details_redacted
+
+  def failure(stage, value, stacktrace \\ []) do
+    Logger.warning(
+      "mf_exam_failure stage=#{stage} reason=#{reason(value)}#{locations(stacktrace)}"
+    )
+  end
+
+  defp locations([]), do: ""
+
+  defp locations(stacktrace) do
+    entries = Enum.take(stacktrace, 8) |> Enum.map_join(" <- ", &location/1)
+    " at=" <> entries
+  end
+
+  defp location({module, function, args, info}) when is_list(args),
+    do: location({module, function, length(args), info})
+
+  defp location({module, function, arity, info})
+       when is_atom(module) and is_atom(function) and is_integer(arity) and is_list(info) do
+    mfa = Exception.format_mfa(module, function, arity)
+
+    case List.keyfind(info, :line, 0) do
+      {:line, line} when is_integer(line) -> "#{mfa}:#{line}"
+      _ -> mfa
+    end
+  end
+
+  defp location(_), do: "redacted"
+
+  defp report_details(%{msg: {:report, report}}) do
+    case {field(report, :label), field(report, :report)} do
+      {{:proc_lib, :crash}, [own, _]} -> error_details(field(own, :error_info))
+      {_, inner} -> error_details(field(report, :reason) || field(inner, :reason))
+    end
+  end
+
+  defp report_details(_), do: ""
+
+  defp error_details({kind, value, stacktrace}) when is_atom(kind) and is_list(stacktrace),
+    do: " kind=#{kind} reason=#{reason(value)}#{locations(stacktrace)}"
+
+  defp error_details({value, stacktrace}) when is_list(stacktrace),
+    do: " reason=#{reason(value)}#{locations(stacktrace)}"
+
+  defp error_details(nil), do: ""
+  defp error_details(value), do: " reason=#{reason(value)}"
+
   defp sanitize(event, code) do
     # Never carry arbitrary metadata, report callbacks, request IDs or exception
     # terms into downstream handlers. Preserve severity and safe origin only.
@@ -113,6 +191,12 @@ defmodule MedFabric.Exam.LogPrivacy do
           meta
       end
 
-    %{event | msg: {:string, code}, meta: meta}
+    origin =
+      case meta[:mfa] do
+        {module, function, arity} -> " origin=" <> Exception.format_mfa(module, function, arity)
+        _ -> ""
+      end
+
+    %{event | msg: {:string, code <> origin <> report_details(event)}, meta: meta}
   end
 end
