@@ -177,7 +177,7 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
   defp prepare(c, variant) do
     device = "budget_" <> S.nonce()
     id = "maximum_" <> S.nonce()
-    true = DeviceSessions.enroll(c.db, device, String.duplicate("q", 48))
+    true = DeviceSessions.enroll(c.db, device, S.nonce())
 
     {:ok, :ok} =
       DeviceSessions.authorize(
