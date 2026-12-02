@@ -62,7 +62,7 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
     end
   end
 
-  defp barrier_call(:open), do: ":file.open(String.to_charlist(path), [:raw, :binary, :read])"
+  defp barrier_call(:open), do: ":file.open(path, [:raw, :binary, :read])"
   defp barrier_call(:read), do: ":file.read(fd, stamp.size + 1)"
 
   defp mutate_file(:replace, path, bytes) do
