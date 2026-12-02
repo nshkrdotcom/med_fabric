@@ -1,11 +1,19 @@
 defmodule MedFabric.Exam.AcquisitionWorkflow do
   @moduledoc "Authorized acquisition read models and bounded immutable-index playback."
   alias MedEx.Wire.FrameV1
-  alias MedFabric.Exam.{AcquisitionManifest, ClockObservations, DeviceRootLock, PreviewGateway}
+
+  alias MedFabric.Exam.{
+    AcquisitionManifest,
+    ClockObservations,
+    Context,
+    DeviceRootLock,
+    PreviewGateway
+  }
+
   alias MedFabric.Store.AcquisitionSessions, as: S
 
   def list(context, enc, actor) do
-    case S.list(context.db, enc, actor) do
+    case S.list(Context.reads(context), enc, actor) do
       {:ok, rows} ->
         {:ok,
          Enum.map(

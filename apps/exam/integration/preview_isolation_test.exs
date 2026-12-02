@@ -5,9 +5,16 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
 
   alias MedEx.Wire.FrameV1
 
-  alias MedFabric.Exam.{AcquisitionIngress, IntegrationFixtures, PreviewGateway}
+  alias MedFabric.Exam.{
+    AcquisitionIngress,
+    AcquisitionWorkflow,
+    Context,
+    IntegrationFixtures,
+    PreviewGateway
+  }
 
-  alias MedFabric.Store.{AcquisitionSessions, Encounters}
+  alias MedFabric.ExamWeb.AcquisitionSocket
+  alias MedFabric.Store.{AcquisitionSessions, DeviceCommands, Encounters, Postgres}
 
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
@@ -133,6 +140,196 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
     assert {:error, :session_expired} =
              AcquisitionSessions.preview_authority(
                c.db,
+               "encounter",
+               bind.id,
+               "clinician",
+               "viewer"
+             )
+  end
+
+  test "overlapping browser authorization reads cannot consume heartbeat control permits", %{
+    tmp_dir: root
+  } do
+    c = IntegrationFixtures.context(root)
+    {bind, _} = IntegrationFixtures.device(c)
+
+    assert {:ok, :ok} =
+             Encounters.browser_session(c.db, "viewer", "encounter", "clinician", :clinician)
+
+    reads = Context.reads(c)
+    assert reads.pool == c.effect_db.pool and reads.lane == :read
+    parent = self()
+
+    tasks =
+      for _ <- 1..2 do
+        Task.async(fn ->
+          Postgres.transaction(reads, fn tx ->
+            AcquisitionSessions.authorize_browser!(
+              tx,
+              "viewer",
+              "encounter",
+              "clinician",
+              :clinician,
+              :read,
+              :share
+            )
+
+            send(parent, {:browser_read_held, self()})
+
+            receive do
+              :release -> :ok
+            after
+              2_000 -> flunk("read transaction was not released")
+            end
+          end)
+        end)
+      end
+
+    try do
+      for task <- tasks do
+        pid = task.pid
+        assert_receive {:browser_read_held, ^pid}, 2_000
+      end
+
+      assert :sys.get_state(c.root_owner).permits == %{}
+
+      assert {:ok, %{remaining_ms: remaining}} =
+               AcquisitionSessions.heartbeat(c.db, bind, "renewal")
+
+      assert remaining in 1..30_000
+
+      assert {:ok, %{"type" => "heartbeat_reply", "generation" => generation}} =
+               DeviceCommands.poll(c.db, bind, "renewal")
+
+      assert generation == to_string(bind.generation)
+      assert {:ok, :current} = AcquisitionSessions.scoped(c.db, bind, fn _, _ -> :current end)
+    after
+      Enum.each(tasks, &send(&1.pid, :release))
+    end
+
+    assert Enum.map(tasks, &Task.await(&1, 5_000)) == [{:ok, :ok}, {:ok, :ok}]
+  end
+
+  test "optional observation and monitor binding preserve authority with ordinary control occupied",
+       %{
+         tmp_dir: root
+       } do
+    c = IntegrationFixtures.context(root)
+    {bind, _} = IntegrationFixtures.device(c)
+
+    assert {:ok, :ok} =
+             Encounters.browser_session(c.db, "viewer", "encounter", "clinician", :clinician)
+
+    start_preview(c)
+    owner = c.root_owner
+    assert {:ok, first} = GenServer.call(owner, {:control_permit, [bind.id], :ordinary})
+    assert {:ok, second} = GenServer.call(owner, {:control_permit, [], :ordinary})
+
+    try do
+      assert {:error, :control_busy} = AcquisitionSessions.heartbeat(c.db, bind, "busy")
+      before = :sys.get_state(owner).permits
+      reads = Context.reads(c)
+
+      assert Encounters.session_authorized?(
+               reads,
+               "viewer",
+               "encounter",
+               "clinician",
+               :clinician,
+               :read
+             )
+
+      refute Encounters.session_authorized?(
+               reads,
+               "viewer",
+               "encounter",
+               "patient",
+               :clinician,
+               :read
+             )
+
+      assert {:ok, [%{id: id}]} = AcquisitionWorkflow.list(c, "encounter", "clinician")
+      assert id == bind.id
+
+      assert {:ok, snapshot} =
+               AcquisitionSessions.preview_authority(
+                 reads,
+                 "encounter",
+                 id,
+                 "clinician",
+                 "viewer"
+               )
+
+      assert snapshot.generation == bind.generation and snapshot.preview_remaining_ms in 1..25_000
+
+      wire = %{
+        "schema" => "medfabric.acquisition.v3",
+        "type" => "open_monitor",
+        "binding" => %{
+          "acquisition" => id,
+          "profile" => bind.profile,
+          "generation" => to_string(bind.generation),
+          "connection" => bind.connection
+        },
+        "operation_id" => "monitor-open",
+        "lease" => bind.lease,
+        "acquisition" => id,
+        "generation" => to_string(bind.generation)
+      }
+
+      socket = %{
+        context: c,
+        principal: %{kind: :device, id: bind.principal},
+        kind: :monitor,
+        bind: nil,
+        binding: nil,
+        monitor_spec: nil,
+        preview_token: nil,
+        operation_id: nil
+      }
+
+      assert {:push, {:text, reply}, state} =
+               AcquisitionSocket.handle_in({JSON.encode!(wire), [opcode: :text]}, socket)
+
+      assert %{"type" => "monitor_credit", "credit_frames" => 1} = JSON.decode!(reply)
+      assert state.bind.generation == bind.generation and is_reference(state.preview_token)
+
+      stale = Map.put(wire, "lease", AcquisitionSessions.nonce())
+
+      assert {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, _} =
+               AcquisitionSocket.handle_in({JSON.encode!(stale), [opcode: :text]}, socket)
+
+      assert :sys.get_state(owner).permits == before
+      assert {:ok, urgent} = GenServer.call(owner, {:control_permit, [id], :urgent})
+      assert :ok = GenServer.call(owner, {:control_returned, urgent})
+    after
+      for token <- [first, second],
+          do: assert(:ok == GenServer.call(owner, {:control_returned, token}))
+    end
+
+    assert {:ok, %{remaining_ms: remaining}} =
+             AcquisitionSessions.heartbeat(c.db, bind, "renewed")
+
+    assert remaining in 1..30_000
+
+    AcquisitionSessions.rows(
+      c.db,
+      "UPDATE browser_sessions SET revoked=true WHERE id='viewer'",
+      []
+    )
+
+    refute Encounters.session_authorized?(
+             Context.reads(c),
+             "viewer",
+             "encounter",
+             "clinician",
+             :clinician,
+             :read
+           )
+
+    assert {:error, :session_expired} =
+             AcquisitionSessions.preview_authority(
+               Context.reads(c),
                "encounter",
                bind.id,
                "clinician",

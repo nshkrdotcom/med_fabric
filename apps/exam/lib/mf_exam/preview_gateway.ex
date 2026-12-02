@@ -533,7 +533,7 @@ end
 defmodule MedFabric.ExamWeb.DevicePreview do
   @moduledoc false
   import Plug.Conn
-  alias MedFabric.Exam.PreviewGateway
+  alias MedFabric.Exam.{Context, PreviewGateway}
   alias MedFabric.Store.AcquisitionSessions
   def init(opts), do: opts
 
@@ -550,7 +550,7 @@ defmodule MedFabric.ExamWeb.DevicePreview do
          %{url: _, secret: _} = config <- Application.get_env(:mf_exam, :sidecar),
          {:ok, snapshot} <-
            AcquisitionSessions.preview_authority(
-             MedFabric.Exam.context().db,
+             Context.reads(MedFabric.Exam.context()),
              p["encounter_id"],
              p["id"],
              actor,

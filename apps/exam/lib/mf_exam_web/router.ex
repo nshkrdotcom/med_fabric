@@ -3,6 +3,7 @@ defmodule MedFabric.ExamWeb.Router do
   use Phoenix.Router
   import Phoenix.LiveView.Router
   alias MedFabric.Exam
+  alias MedFabric.Exam.Context
   alias MedFabric.Exam.ICE
   alias MedFabric.ExamWeb.ProxyIdentity
   alias MedFabric.Store.{AcquisitionSessions, Encounters, Records}
@@ -135,7 +136,7 @@ defmodule MedFabric.ExamWeb.Router do
     current_session =
       get_session(conn, :lab_encounter) == id and role in ["patient", "clinician"] and
         Encounters.session_authorized?(
-          Exam.context().db,
+          Context.reads(Exam.context()),
           get_session(conn, :exam_session),
           id,
           actor,

@@ -50,6 +50,10 @@ exact acquisition. Encounter-wide operations reserve the complete bounded set
 and recheck it after the encounter lock. PostgreSQL lock waits are bounded.
 Normal commit/rollback and check-in release permits; uncertain cleanup retains
 them. Stop, expiry, closure and revocation use the urgent class.
+Read-only browser session validation, acquisition page refresh, Preview signaling
+and stream/monitor binding checks use the existing nonqueueing effect pool with
+the short two-second transaction budget. They retain the same SQL authorization
+and row locks; they do not compete for ordinary acquisition control permits.
 
 Only one active acquisition is admitted at a root, with at most two native
 writers. Finalization concurrency defaults to two, is configurable from one

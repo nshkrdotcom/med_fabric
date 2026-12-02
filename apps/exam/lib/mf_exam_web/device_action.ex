@@ -2,6 +2,7 @@ defmodule MedFabric.ExamWeb.DeviceAction do
   @moduledoc false
   import Plug.Conn
   alias MedFabric.Exam
+  alias MedFabric.Exam.Context
   alias MedFabric.Exam.{AcquisitionReviews, AcquisitionWorkflow}
   alias MedFabric.Store.{DeviceCommands, Encounters}
   def init(opts), do: opts
@@ -16,7 +17,7 @@ defmodule MedFabric.ExamWeb.DeviceAction do
     with "clinician" <- get_session(conn, :exam_role),
          true <-
            Encounters.session_authorized?(
-             context.db,
+             Context.reads(context),
              get_session(conn, :exam_session),
              enc,
              actor,

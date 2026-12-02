@@ -2,6 +2,7 @@ defmodule MedFabric.ExamWeb.ExamLive do
   @moduledoc false
   use Phoenix.LiveView
   alias MedFabric.Exam
+  alias MedFabric.Exam.Context
   alias MedFabric.ExamWeb.ProxyIdentity
   alias MedFabric.Store.{Encounters, Records}
 
@@ -27,7 +28,14 @@ defmodule MedFabric.ExamWeb.ExamLive do
         )
 
     if trusted and
-         Encounters.session_authorized?(Exam.context().db, session, id, actor, role, :read) do
+         Encounters.session_authorized?(
+           Context.reads(Exam.context()),
+           session,
+           id,
+           actor,
+           role,
+           :read
+         ) do
       if connected?(socket), do: Phoenix.PubSub.subscribe(MedFabric.Exam.PubSub, "exam:" <> id)
 
       token =
@@ -59,7 +67,7 @@ defmodule MedFabric.ExamWeb.ExamLive do
 
   def handle_event(event, params, %{assigns: a} = socket) do
     if Encounters.session_authorized?(
-         Exam.context().db,
+         Context.reads(Exam.context()),
          a.session,
          a.encounter,
          a.actor,
@@ -100,7 +108,7 @@ defmodule MedFabric.ExamWeb.ExamLive do
 
   defp refresh(%{assigns: %{role: :clinician} = a} = socket) do
     if Encounters.session_authorized?(
-         Exam.context().db,
+         Context.reads(Exam.context()),
          a.session,
          a.encounter,
          a.actor,

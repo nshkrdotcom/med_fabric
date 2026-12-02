@@ -3,6 +3,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
   use Phoenix.LiveView
   alias MedFabric.Domain.Review
   alias MedFabric.Exam
+  alias MedFabric.Exam.Context
   alias MedFabric.Exam.{AcquisitionManifest, AcquisitionWorkflow}
   alias MedFabric.ExamWeb.ProxyIdentity
   alias MedFabric.Store.{DeviceCommands, DeviceSessions, Encounters}
@@ -17,7 +18,14 @@ defmodule MedFabric.ExamWeb.DeviceLive do
         },
         socket
       ) do
-    if Encounters.session_authorized?(Exam.context().db, session, enc, actor, :clinician, :read) and
+    if Encounters.session_authorized?(
+         Context.reads(Exam.context()),
+         session,
+         enc,
+         actor,
+         :clinician,
+         :read
+       ) and
          (not connected?(socket) or
             ProxyIdentity.matches?(
               get_connect_info(socket, :x_headers) || [],
@@ -45,7 +53,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
 
   def handle_info(:refresh, s) do
     if Encounters.session_authorized?(
-         Exam.context().db,
+         Context.reads(Exam.context()),
          s.assigns.session,
          s.assigns.enc,
          s.assigns.actor,
@@ -72,7 +80,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
 
   def handle_event(event, params, s) do
     if Encounters.session_authorized?(
-         Exam.context().db,
+         Context.reads(Exam.context()),
          s.assigns.session,
          s.assigns.enc,
          s.assigns.actor,

@@ -263,7 +263,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     with {:ok, bind} <- resolve_bind(s, msg),
          true <- assertions_match?(msg, bind),
          {:ok, spec} <-
-           monitor_source(s.context.db, bind),
+           monitor_source(Context.reads(s.context), bind),
          bind = %{bind | connection: S.nonce()},
          {:ok, token} <- PreviewGateway.register(s.context, bind, spec, self()) do
       reply("monitor_credit", %{"credit_frames" => 1, "credit_bytes" => 1968}, %{
@@ -625,7 +625,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         browser_session: Map.get(s.principal, :session)
       }
 
-      S.status_scoped(s.context.db, bind, fn _, current ->
+      S.status_scoped(Context.reads(s.context), bind, fn _, current ->
         Map.merge(bind, %{encounter: current.encounter, boot: current.boot})
       end)
     else
