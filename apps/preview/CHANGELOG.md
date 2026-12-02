@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2026-11-30
+## [0.4.0] - 2026-12-01
 
 ### Authority and lifecycle
 
@@ -19,10 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bound request workers and retain uncertain HTTP, peer and native reservations
   until actual cleanup instead of recycling slots on timeout.
 - Use current typed frame/uint64 parsing and consecutive Opus operation IDs.
-  Refresh runtime composition, isolation tests and deployment documentation.
-
-All mandatory runtime, installed-artifact, native and soak gates must pass
-before publication.
+  Retire old media resources and drain queued completions before restarting
+  IDs in a new encoder.
+- Preserve sanitized negotiation and peer failure causes and redact delayed OTP
+  crash reports from owned or dependency processes.
+- Read the listener port and credential file from deployment JSON. Remove
+  their individual environment overrides and update isolation tests and
+  deployment documentation.
 
 ## [0.3.0] - 2026-11-26
 

@@ -30,8 +30,8 @@ Qualify the actual direct package tar, exact dependency locks and source oracle.
 Required system lanes include TLS denial, two competing spool owners, lost ACK,
 source/ACK/install/deletion crashes, real filesystem exhaustion, monitor kill and
 suspension, unknown command/readback, reconnect, and clean 1,740-second ext4 runs
-with Preview off and isolated Preview on. Use the 32-slot negotiated reference
-window, independent audio/ECG owners, five-frame immutable audio batches,
+with Preview off and isolated Preview on. Exercise the 16-operation stream
+credit cap, independent audio/ECG owners, five-frame immutable audio batches,
 one-frame ECG batches, the 2,000 ms lag guard,
 and measured bounded wake/reclamation work. Include partially covered batch
 recovery, P ahead of L, source/indexed wake races, zero-credit drain without a

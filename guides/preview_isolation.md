@@ -24,8 +24,9 @@ worker performs a try-only current-binding authorization before publication.
 Named feed and signaling Finch pools are independent, finite HTTP/1 pools.
 Feed dispatch uses one absolute 200 ms budget, including authorization and
 connection/body work; redirects, retries and hidden waiting admission are not
-used. Signaling has its own finite 8-second offer / 2-second other-operation
-budgets. An unknown request remains unavailable until actual retirement; a Task
+used. Each signaling operation uses a fresh HTTP/1 connection. Offers have an
+8-second budget, and other signaling operations have a 2-second budget.
+An unknown request remains unavailable until actual retirement; a Task
 timeout cannot grant replacement capacity. No optional check uses the reserved
 control database pool.
 

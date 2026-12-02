@@ -33,8 +33,8 @@ Exam check for the exact same scope and a new nonce.
 Preview checks authority and the local 200 ms freshness limit before encoding
 and again before RTC submission. Replacing a grant invalidates pending encoded
 packets. A tokenized authority deadline and a 65-second idle bound close silent
-peers. RTC independently enforces the lease even before the first packet. Previously admitted work may settle or emit after
-expiry; this is no remote-packet recall guarantee.
+peers. RTC independently enforces the lease even before the first packet.
+Previously admitted work may settle or emit after expiry.
 
 ## Bounded lifecycle
 
@@ -56,7 +56,7 @@ cannot be proved, that peer/request capacity remains quarantined. Native/provide
 failures are disposable media failures and never block acquisition or change
 source evidence. Peers do not automatically restart with an old capability.
 
-See [Getting started](guides/getting_started.md) and
+See [Getting started](https://github.com/nshkrdotcom/med_fabric/blob/main/apps/preview/guides/getting_started.md) and
 [Isolation model](guides/isolation_model.md). Build and package directly with
 Mix. Actual native encoder/receiver, separate-process failure isolation and
 relay-only TURN require their own qualified environment; unit tests alone do

@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2026-11-30
+## [0.4.0] - 2026-12-01
 
 ### Breaking changes
 
@@ -26,12 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep mandatory `DeviceControl` independent of optional `Monitor`. Use bounded
   exact cached-command lookup and preserve uncertain outcomes at committed
   boundaries rather than infer results from current settings.
+- Reconcile a missed stream open using authenticated ancestor receipts and
+  retained batch coverage before replacing the local ACK witness.
+- Use the latest authenticated production deadline for capture reconnects and
+  the session deadline for finalization-only recovery. Preserve interruption
+  causes through transport, spool recovery and the CLI result.
 - Update source quotas, replay/fault oracles and integration documentation.
-  The package continues to require only MedEx and its transport dependencies,
-  not native media providers.
-
-All mandatory runtime, installed-artifact, native and soak gates must pass
-before publication.
 
 ## [0.3.0] - 2026-11-26
 

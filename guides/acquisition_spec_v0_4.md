@@ -129,11 +129,12 @@ copied into each role.
 |---|---|
 | Source batching | nominal 100 ms |
 | Oldest pending remote checkpoint | 250 ms, earlier on capacity |
-| Host operation credit | 32 operations and 262,144 encoded bytes |
-| Browser transfer pool / maximum credit | 30 buffers / 28 operations |
+| Handheld hello credit ceiling | 32 operations and 262,144 encoded bytes |
+| Browser transfer pool / hello credit ceiling | 30 buffers / 28 operations |
+| Open waveform stream credit ceiling | 16 operations and 262,144 encoded bytes, or lower negotiated limits |
 | Reference SDK checkpoint group | 16 frames, 262,144 native bytes |
 | SDK maximum supported group | 64 frames |
-| Selected maximum native frame payload | 65,536 bytes, aligned to the profile |
+| Exam writer frame payload ceiling | 1,920 native bytes for audio, 50 for ECG |
 | Browser control envelope | independent negotiated WebSocket control budget |
 | Device control cycle | nominal 100 ms; probe every fifth completed cycle |
 | Source grant | renewable 30 s; stop at conservative local expiry |
@@ -188,8 +189,10 @@ source configuration or therapy command. Its committed boundary is metadata;
 missed/pending media notifications can drop optional batches without delaying
 source capture or inventing an applied outcome.
 
-PLX is event-only: preserve exact native indication, typed scalar/sentinel values,
-provenance and complete final inventory. It does not allocate a waveform writer.
+PLX keeps the exact native indication, typed scalar/sentinel values, provenance
+and final event inventory without allocating a waveform writer. Exam persists
+the declared inventory before replay and resumes it across reconnects until the
+missing events arrive.
 
 ## 7. Aggregate budgets and legal closure
 
@@ -279,7 +282,8 @@ and pending operation. RTC 0.3.1 separates peer leases from packet freshness.
 Monitor and Preview derive logical packet sequence and 48 kHz media time,
 including dropped intervals.
 
-Explicit named Finch pools separate feed and signaling. Worker/connection/fanout
+Named Finch pools separate feed and signaling. Each signaling operation uses a
+fresh HTTP/1 connection with retries disabled. Worker, connection and fanout
 caps and try-only authorization bound admission. An absolute monotonic deadline
 covers checkout, connect and slow response. A timeout message or owner DOWN does
 not free uncertain OS/HTTP/native resources; capacity stays occupied or quarantined

@@ -16,7 +16,7 @@ formats retain their identities because those formats have not changed.
 | mf_preview | 0.4.0 | Direct Mix | med_ex ~> 0.5.0, Opus ~> 0.4.0, RTC ~> 0.3.1 |
 
 RTC 0.3.1 separates peer authority leases from packet freshness. The current
-release entries are dated 2026-11-30; the release matrix and package versions
+release entries are dated 2026-12-01. The release matrix and package versions
 identify the candidate train independently of the changelog dates. Domain,
 Store and Interop are private source components of Exam. The Fabric root is
 a source coordinator, not a public package. Exactly six public packages,

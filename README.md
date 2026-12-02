@@ -42,8 +42,8 @@ Finalization closes source admission (`settlement_pending`), freezes one
 bounded immutable input (`finalizing`), verifies files outside SQL locks and
 promotes one content-addressed manifest (`sealed`). Blocked states preserve
 evidence; polling reads persisted progress. Handheld retains per-stream batches
-until it has persisted exact acknowledgment witnesses. Browser capture uses
-at most 28 credits from its 30-buffer transfer pool.
+until it has persisted exact acknowledgment witnesses. Browser capture uses a 30-buffer transfer pool. Its hello caps the offer at 28
+operations, and stream open caps it again at the writer's 16-operation limit.
 
 Domain validates evidence and selections; Store commits the native decision,
 immutable observations and delivery intents in one transaction. Interop maps
@@ -61,7 +61,7 @@ server signaling cannot forcibly stop established direct P2P media.
 
 - [Architecture and ownership](guides/architecture_and_roadmap.md) and the
   [acquisition specification](guides/acquisition_spec_v0_4.md).
-- [Browser capture](guides/browser_to_record.md), [Handheld demo](guides/handheld_demo.md)
+- [Browser capture](https://github.com/nshkrdotcom/med_fabric/blob/main/guides/browser_to_record.md), [Handheld demo](guides/handheld_demo.md)
   and [Preview isolation](guides/preview_isolation.md).
 - [Media verification](guides/media_verification.md) and
   [clinical core](guides/clinical_core.md).
@@ -82,7 +82,7 @@ paths are never broadcast into six unrelated projects.
 ## Root command contract
 
 Both repositories expose the following source-development commands. They use
-released Blitz 0.5.0 with advisory CPU and memory admission based on the
+released Blitz 0.6.0 with advisory CPU and memory admission based on the
 available host resources. No fixed project-worker cap or scheduler override
 is imposed by the workspace runner.
 

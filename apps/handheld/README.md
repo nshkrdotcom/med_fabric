@@ -54,9 +54,9 @@ batch is validated, written, synchronized and exclusively installed before the
 local cursor advances. A producer offers only metadata to `DeviceControl`
 immediately afterward, then optionally offers a disposable monitor batch.
 
-The reference credit window is 32 operations and 262,144 encoded bytes per
-waveform connection. The uploader holds one verified disk batch and a bounded ordered
-operation ledger. One coalesced spool wake drives progress. Immediately after a
+Handheld advertises up to 32 operations and 262,144 encoded bytes. Exam caps
+the opened waveform stream at 16 operations and honors lower negotiated limits.
+The uploader holds one verified disk batch and a bounded ordered operation ledger. One coalesced spool wake drives progress. Immediately after a
 frame exhausts either credit dimension, or when the next known record cannot
 fit, it sends one independent explicit drain and waits for that exact response.
 The host owns nominal group checkpoint timing; the source does not poll it.
@@ -80,7 +80,7 @@ authenticated final inventory and verify surviving records against it.
 
 ## Guides and verification
 
-- [Getting started](guides/getting_started.md): source configuration and admission.
+- [Getting started](https://github.com/nshkrdotcom/med_fabric/blob/main/apps/handheld/guides/getting_started.md): source configuration and admission.
 - [Spool and recovery](guides/spool_and_recovery.md): binary batch format, P/L/D,
   receipt persistence, command boundaries and event semantics.
 - [Deployment](guides/deployment.md): process/filesystem ownership and release gates.

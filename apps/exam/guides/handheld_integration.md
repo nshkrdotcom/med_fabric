@@ -94,9 +94,10 @@ encode host replies, unknown keys and duplicate JSON fields are rejected, and
 counter strings retain their full uint64 identity. Persisted successor and
 sample-end values must also fit PostgreSQL signed bigint.
 
-The host grants 32 frames and 262,144 encoded bytes to each native stream;
-the browser grant is 28 frames with the same byte ceiling. Frame/gap operation
-identity, semantic fingerprint and exact covered cursors control release. An
+Hello caps offered credit at 32 operations for Handheld and 28 for the browser.
+Stream open caps both at the writer's 16 pending operations and 262,144 encoded
+bytes, or at a lower negotiated limit. Frame/gap operation identity, semantic
+fingerprint and exact covered cursors control release. An
 unsolicited durable checkpoint does not invent an operation ID. A gap retains
 its own exact operation identity until committed. `stream_closed` carries the
 terminal receipt and reason with zero credits; it does not carry an index.

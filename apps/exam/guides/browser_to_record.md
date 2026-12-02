@@ -15,8 +15,9 @@ JavaScript `Number` is not permitted for protocol counters. Source settings and
 provenance remain explicit; resampling is not a calibration claim.
 
 A 30-buffer transfer pool spans the worklet and main thread; the browser
-negotiates at most 28 operations and 262,144 encoded bytes, with an independent
-WebSocket send budget. Retain frames until an authenticated, identity-matching
+advertises at most 28 operations during hello. The opened stream is capped at
+16 operations and 262,144 encoded bytes, with an independent WebSocket send
+budget. Retain frames until an authenticated, identity-matching
 durable receipt establishes the exact covered prefix. Internal `Staged` results
 are never durable acknowledgments. Duplicate acknowledgments release no extra
 credit; replies from a replaced connection release none. JSON control messages use strict

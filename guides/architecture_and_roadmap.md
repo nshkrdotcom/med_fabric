@@ -50,8 +50,8 @@ content-addressed index/manifest files outside SQL locks; one short compare-and-
 persistent candidate table. Four control and eight effect connections plus
 root-owned try-only ordinary/urgent permits bound unrelated control progress.
 
-Handheld uses independent stream owners and immutable batch files. Browser uses
-28 credits from 30 transfer buffers and drains at zero credit without waiting
-for another frame. Optional source-indexed media slots coalesce wakes and retain
+Handheld uses independent stream owners and immutable batch files. Browser
+capture uses 30 transfer buffers and drains at zero credit without waiting for
+another frame. Its 28-operation hello ceiling is capped at 16 on stream open. Optional source-indexed media slots coalesce wakes and retain
 uncertain capacity until actual cleanup. See the current acquisition specification
 for numeric budgets, mutation rules and qualification obligations.

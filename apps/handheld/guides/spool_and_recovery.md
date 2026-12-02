@@ -89,8 +89,8 @@ Activation parses before field access, checks exact identity and monotonic
 progression, then independently proves local coverage. A changed fence requires
 an authenticated host handoff of the actual previous receipt, successor and
 imported prefix. When earlier open replies were lost, the host also supplies
-verified ancestor receipts, newest first. The device checks each intervening identity-only journal back to its stored
-ACK. It verifies the authenticated handoff assertion and retained local
+verified ancestor receipts, newest first. The device checks each intervening
+identity-only journal back to its stored ACK. It verifies the authenticated handoff assertion and retained local
 coverage, not the host's filesystem.
 
 Before reclaiming, reverify each complete relevant batch and synchronize the
@@ -122,9 +122,10 @@ The control owner polls every 100 ms and probes both streams every fifth
 completed cycle independently of preview. Live monotonic authority comes only
 from a verified binding/boot/nonce response and never from an ACK. Disconnect
 may permit local production only until the last unexpired production deadline.
-Reconnect starts at 250 ms, doubles to 5 s with bounded jitter, and remains
-inside authority/session deadlines. Blocked finalization does not restart a
-terminal attempt.
+Reconnect starts at 250 ms and doubles to 5 s with bounded jitter. Capture
+reconnect uses the earlier of the latest authenticated production deadline and
+the session deadline. Finalization-only reconnect uses the session deadline.
+Blocked finalization does not restart a terminal attempt.
 
 ## Independent command persistence
 

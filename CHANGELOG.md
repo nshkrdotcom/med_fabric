@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 - 2026-11-30
+## 0.4.0 - 2026-12-01
 
 ### Breaking changes
 
@@ -31,8 +31,9 @@
 - Use independent Handheld stream owners and immutable batches. Persist ACK
   witnesses before reclaiming covered files, retain partially covered batches
   and drive uploads through bounded, coalesced wakes.
-- Allocate browser credit from a 30-buffer pool (at most 28 operations), drain
-  at zero credit and retire a refused binding before replaying retained data.
+- Keep browser capture within its 30-buffer pool. Cap waveform credit at the
+  writer's pending limits, drain at zero credit and retire a refused binding
+  before replaying retained data.
 
 ### Clinical review and optional media
 

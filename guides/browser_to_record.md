@@ -10,9 +10,10 @@ source descriptor/provenance in revision-3 hello and receives generation/fence,
 credit and verified starting receipt before sending MEX1 frames.
 
 Exam owns the microphone/worklet assets. At most 30 frame buffers cover assembly,
-transferred messages, retained pending and in-flight data; at most 28 source
-record operations and 262,144 encoded bytes may be outstanding. Credit accounts
-for full encoded records, not only native PCM, and does not prove durability.
+transferred messages, retained pending and in-flight data. Hello offers at most
+28 operations, and stream open caps outstanding records at 16 operations and
+262,144 encoded bytes. Credit accounts for full encoded records. Durable receipts
+establish which records the browser can release.
 Backpressure must account for source loss rather than assume the microphone
 paused.
 Actual rate/resampling and timing uncertainty are recorded without calibration

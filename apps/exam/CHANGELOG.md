@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2026-11-30
+## [0.4.0] - 2026-12-01
 
 ### Breaking changes
 
@@ -14,30 +14,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replies; earlier data layouts are not supported.
 - Remove transport observation history, persistent manifest staging and
   production fault-barrier selectors.
+- Read installed runtime settings from deployment JSON and referenced
+  credential files, replacing the environment-based lab configuration.
 
 ### Acquisition and finalization
 
 - Stage waveform groups without SQL. Authorize each immutable checkpoint with
   separate absolute admission and outcome-wait deadlines, then acknowledge
-  only the exact durable receipt. Retain gates through uncertain cleanup.
+  the exact durable receipt on the current binding. Coalesce superseded
+  receipts without regressing credit and include verified ancestry on handoff.
 - Separate control and effect pools, reserve root permits before checkout and
-  enforce cumulative source, metadata and closure budgets.
-- Freeze one bounded immutable input at finalization, verify terminal artifacts
-  outside SQL and promote one content-addressed manifest. Source polls read
-  persisted phases rather than create new verification work.
-- Bound browser capture to 28 credits, explicitly drain at zero credit and
-  report visibility/context loss without claiming offline continuity.
+  enforce cumulative source, metadata and closure budgets. Use the nonqueueing
+  effect pool for observational authorization and binding checks.
+- Cap stream credits by writer pending limits. Drain explicitly at zero credit,
+  keep browser capture within its 30-buffer pool and report visibility or
+  context loss as an interruption.
+- Persist the pending PLX inventory across reconnects so the source can replay
+  missing events against the same declaration.
+- Freeze one bounded immutable input at finalization. Verify terminal artifacts
+  and promotion digests outside SQL, then promote one content-addressed
+  manifest in a short transaction. Polls read persisted status.
+- Log sanitized causes for ingress, authorization, checkpoint, settlement,
+  verification and optional Preview failures.
 
 ### Clinical review and media
 
 - Preserve atomic native review and outbox acceptance independently of export.
+  Load verified ECG review segments on explicit request.
 - Bound optional media by exact source and use a fresh bounded HTTP/1 connection
   for each Preview signaling operation to avoid idle-socket retirement races.
   Preserve no-retry semantics and the independent lossy feed pool.
 - Refresh browser asset checksums, tests and integration documentation.
-
-All mandatory runtime, installed-artifact, native and soak gates must pass
-before publication.
 
 ## [0.3.0] - 2026-11-26
 

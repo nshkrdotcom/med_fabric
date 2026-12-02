@@ -1,4 +1,13 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/nshkrdotcom/med_fabric/main/apps/exam/assets/exam.svg" alt="Med Fabric Exam logo" width="200" />
+</p>
+
 # Med Fabric Exam
+
+<p align="center">
+  <a href="https://github.com/nshkrdotcom/med_fabric/tree/main/apps/exam"><img src="https://img.shields.io/badge/GitHub-mf__exam-345366" alt="GitHub source" /></a>
+  <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/exam/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
+</p>
 
 `mf_exam` 0.4.0 is the Phoenix/LiveView application for authenticated examination
 acquisition, evidence verification, clinical review and delivery of accepted
@@ -38,8 +47,9 @@ actual journals and objects outside SQL, installs canonical index and manifest
 files, and performs one exact SQL promotion to `sealed`. Repeated source polls
 read persisted status. Frozen evidence cannot receive late source facts.
 
-Playback uses generic verified SDK reads and a descriptor-derived WAV header
-and required RIFF pad. No gap is filled with invented samples. Native review,
+Audio playback wraps verified SDK segment bytes in a descriptor-derived WAV
+header with the required RIFF pad. Gaps stay visible. The clinician opens
+verified ECG segments on demand. Native review,
 observations and delivery intents commit atomically. Mapping and HTTP delivery
 happen afterward. An unavailable export destination does not erase native acceptance.
 
@@ -61,14 +71,14 @@ not depend on Preview. Direct talkback has independent cooperative renewal.
 
 ## Guides and qualification
 
-- [Getting started](guides/getting_started.md): installed configuration and admission budgets.
+- [Getting started](https://github.com/nshkrdotcom/med_fabric/blob/main/apps/exam/guides/getting_started.md): installed configuration and admission budgets.
 - [Architecture](guides/architecture.md): pools, phases, freeze and promotion.
 - [Browser to record](guides/browser_to_record.md): volatile capture, review and playback.
 - [Handheld integration](guides/handheld_integration.md): exact v3 binding and durable flow.
 
 Exam includes its three browser assets and has no Opus/RTC runtime requirement.
-The shared Fabric wire schema and directional vectors are in the repository's
-`apps/exam/test/fixtures` directory; Exam and Handheld each implement a
+The shared Fabric wire schema and directional vectors are in
+`apps/exam/test/fixtures` in the repository. Exam and Handheld each implement a
 role-specific codec.
 
 Release qualification requires formatting, compilation with warnings as errors,
