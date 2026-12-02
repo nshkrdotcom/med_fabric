@@ -472,12 +472,15 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
     body =
       case variant do
         "high_expansion" ->
-          count = div(remaining + 1, 3)
+          # Keep each array within the MEJ1 decoder's cardinality limit.
+          # One 10,000-string array costs 30,001 bytes, plus its separator.
+          group = List.duplicate("", 10_000)
+          groups = div(remaining + 1, 30_002)
 
           %{
             base
-            | "parts" => List.duplicate("", count),
-              "pad" => String.duplicate("x", remaining - (3 * count - 1))
+            | "parts" => List.duplicate(group, groups),
+              "pad" => String.duplicate("x", remaining - (groups * 30_002 - 1))
           }
 
         "compressible" ->
