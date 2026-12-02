@@ -171,35 +171,20 @@ defmodule MedFabric.Preview.Feed do
     ArgumentError -> :empty
   end
 
-  def clear(key, ticket), do: clear_cas(key, ticket, @cas_attempts)
-
-  defp clear_cas(key, ticket, 0) do
-    GenServer.call(__MODULE__, {:clear, key, ticket}, 1_000)
-  catch
-    :exit, _ -> :ok
-  end
-
-  defp clear_cas(key, ticket, attempts) do
-    case :ets.lookup(@table, {:peer, key}) do
-      [{{:peer, ^key}, ^ticket, {epoch, seq}, _pid, _grant, _latest, _wake}] ->
-        spec = [
-          {
-            {{:peer, key}, ticket, {epoch, seq}, :"$1", :"$2", :_, :_},
-            [],
-            [
-              {{{:const, {:peer, key}}, {:const, ticket}, {:const, {epoch + 1, 0}}, :"$1", :"$2",
-                nil, false}}
-            ]
-          }
+  def clear(key, ticket) do
+    spec = [
+      {
+        {{:peer, key}, ticket, {:"$1", :_}, :"$2", :"$3", :_, :_},
+        [],
+        [
+          {{{:const, {:peer, key}}, {:const, ticket}, {:const, {make_ref(), 0}}, :"$2", :"$3",
+            nil, false}}
         ]
+      }
+    ]
 
-        if :ets.select_replace(@table, spec) == 1,
-          do: :ok,
-          else: clear_cas(key, ticket, attempts - 1)
-
-      _ ->
-        :ok
-    end
+    :ets.select_replace(@table, spec)
+    :ok
   rescue
     ArgumentError -> :ok
   end
@@ -298,11 +283,6 @@ defmodule MedFabric.Preview.Feed do
       _ ->
         {:reply, :ok, state}
     end
-  end
-
-  def handle_call({:clear, key, ticket}, _, state) do
-    clear_serialized(key, ticket)
-    {:reply, :ok, state}
   end
 
   def handle_call({:reserve, grant, create?}, _, state) do
@@ -466,7 +446,7 @@ defmodule MedFabric.Preview.Feed do
       if Capability.current?(grant, now, wall) and is_pid(pid) and Process.alive?(pid) do
         send(pid, {:preview_ready, ticket})
       else
-        clear_serialized(key, ticket)
+        clear(key, ticket)
       end
     end
   end
@@ -487,22 +467,6 @@ defmodule MedFabric.Preview.Feed do
       _ ->
         :ok
     end
-  end
-
-  defp clear_serialized(key, ticket) do
-    spec = [
-      {
-        {{:peer, key}, ticket, {:"$1", :_}, :"$2", :"$3", :_, :_},
-        [],
-        [
-          {{{:const, {:peer, key}}, {:const, ticket}, {{{:+, :"$1", 1}, 0}}, :"$2", :"$3", nil,
-            false}}
-        ]
-      }
-    ]
-
-    :ets.select_replace(@table, spec)
-    :ok
   end
 
   defp reserve_entry(state, key, nil, source, count, create?) do
@@ -598,7 +562,7 @@ defmodule MedFabric.Preview.Feed do
         # Revoke the old registration before installing the replacement row.
         :ets.delete_object(@sources, {entry.source, key, ticket})
         :ets.delete(@table, {:peer, key})
-        :ets.insert(@table, {{:peer, key}, ticket, {1, 0}, pid, grant, nil, false})
+        :ets.insert(@table, {{:peer, key}, ticket, {make_ref(), 0}, pid, grant, nil, false})
         :ets.insert_new(@table, {{:rate, key, ticket}, :atomics.new(1, signed: false)})
         :ets.insert(@sources, {source, key, ticket})
         :ok

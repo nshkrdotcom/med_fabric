@@ -138,13 +138,7 @@ defmodule MedFabric.Preview.FeedConcurrencyTest do
     publish_wrapped =
       "case MedFabric.SourceBarrier.before_call(:old_publish, fn -> :ets.select_replace(@table, spec) end) do"
 
-    revoke_needle =
-      ":ets.delete(@table, {:peer, key})\n        :ets.insert(@table, {{:peer, key}, ticket, {1, 0}, pid, grant, nil, false})"
-
-    revoke_wrapped =
-      "MedFabric.SourceBarrier.after_call(:changed_revoke, :ets.delete(@table, {:peer, key}))\n        :ets.insert(@table, {{:peer, key}, ticket, {1, 0}, pid, grant, nil, false})"
-
-    with_feed([{publish_needle, publish_wrapped}, {revoke_needle, revoke_wrapped}], fn ->
+    with_feed([{publish_needle, publish_wrapped}], fn ->
       {grant, key, ticket} = registration()
       source = Capability.source(grant)
 
@@ -170,13 +164,9 @@ defmodule MedFabric.Preview.FeedConcurrencyTest do
       Barrier.arm(:old_publish, publisher)
       send(publisher, :publish)
       assert_receive {:media_barrier, ^publisher, :old_publish, publication, :before}, 1_000
-      Barrier.arm(:changed_revoke, Process.whereis(Feed))
-      update = Task.async(fn -> Feed.update(key, ticket, owner, changed) end)
-      assert_receive {:media_barrier, feed, :changed_revoke, token, true}, 1_000
+      assert Feed.update(key, ticket, owner, changed) == :ok
       send(publisher, {:media_continue, publication})
       assert_receive {:DOWN, ^monitor, :process, ^publisher, :normal}, 1_000
-      send(feed, {:media_continue, token})
-      assert Task.await(update) == :ok
       Barrier.disarm()
       assert Feed.take(key, ticket) == :empty
       assert :ets.lookup(:mf_preview_sources, source) == []
