@@ -1,9 +1,8 @@
 # Engineering handoff — Fabric 0.5.0 source implementation
 
 This file supersedes the preceding release-train handoff. Use the committed
-source, current release matrix and actual local evidence. This snapshot has not
-been compiled or qualified with Elixir/OTP. No dependency lock, Weld output,
-release receipt, package archive identity, remote ref or publication is asserted.
+source, current release matrix and actual local evidence. The source has been compiled and tested on Elixir/OTP and PostgreSQL 18.
+Full release qualification remains open.
 
 ## Work completed in source
 
@@ -26,20 +25,15 @@ revision is 0.5.0; the JS SHA-256 pins remain their actual existing values.
 
 ## Evidence gates still open
 
-- PostgreSQL 18 serialized JSONB expansion and peak-resource proof: the candidate
-  128 MiB body cap is not enforced in production. Store.manifest/5 and
-  AcquisitionManifest.promoted/5 remain single implementations until the
-  measured cap and atomic caller/export replacement are qualified. Test-only
-  instrumentation exercises the proposed /6 bounded query now.
-- Actual OTP busy-Port evidence: Opus production remains 0.4.0. Apply the
-  specified known-refusal/no-ID-consumption behavior and Preview drop handling
-  only if the real gate supports it; then decide 0.4.1 and update both matrices.
-- Feed/Gateway ETS repair and readiness alternatives: deterministic barriers and
-  churn harnesses exist. Run them against the pinned parent and current source;
-  apply only the minimal evidence-supported production repair.
-- Elixir format/compile/ExUnit/Credo/Dialyzer/ExDoc, PostgreSQL faults, actual RTC
-  socket/native teardown, Chromium, privileged ext4 and both long soaks require
-  the pinned host. Static syntax checks do not qualify those behaviors.
+- Store and Exam use bounded six-argument manifest reads. The maximum-size
+  fixture and slow HTTP readers must still demonstrate successful promotion,
+  capture progress, backend cost and request lifetime at production deadlines.
+- Opus remains at 0.4.0. The busy-port driver measured an ERTS refusal.
+  The real single-flight encoder stall test exercised an accepted submission.
+  These observations cover different paths.
+- Feed and Gateway now use bounded ETS slots with permanent concurrency tests.
+  Installed native teardown, Chromium, TURN, physical ENOSPC and long soaks
+  remain release evidence requirements.
 
 ## Entry points
 

@@ -2,7 +2,7 @@
 
 The release preserves v3 evidence and schema bytes. The changes below are source
 contracts; their numeric budgets require the host measurements listed here.
-No measurement in this guide has been executed in the source-only environment.
+Small-fixture integration runs exercise the shipped query. Maximum-size concurrent playback still requires the host measurements below.
 
 ## Playback and SQL body budget
 
@@ -15,19 +15,14 @@ An overloaded segment request returns HTTP 503 with `Cache-Control: no-store`.
 The host tracks immutable readers separately from writable filesystem owners;
 read release or DOWN never clears an independent writable registration.
 
-The production `AcquisitionSessions.manifest/5` and
-`AcquisitionManifest.promoted/5` remain single baseline implementations until
-A12 supplies the required PG18 proof. Their read-pool migration is complete.
-No candidate cap, alternate production path or compatibility wrapper is set.
-The bounded-query candidate is authored in
-`apps/exam/integration/support/manifest_body_candidate.exs`: test-only exact
-source substitution compiles a six-argument Store API with the predicate
-`octet_length(body::text) <= $4`. PostgreSQL can still spend memory and CPU
-formatting a rejected JSONB value. `pg_column_size` is not a substitute for the
-serialized transfer length.
+Production callers pass the 134,217,728-byte limit to
+`AcquisitionSessions.manifest/6` and `AcquisitionManifest.promoted/6`.
+Store enforces it with `octet_length(body::text) <= $4` before returning the
+body. PostgreSQL still formats JSONB to evaluate the predicate. The list
+refresh has a separate 16 MiB aggregate manifest projection budget. A clinician
+can explicitly open one omitted acquisition through the verified reader.
 
-**134,217,728 bytes remains an unenforced candidate cap**,
-with the following conservative structural derivation:
+The conservative transfer bound depends on the following properties.
 
 1. A canonical manifest is at most 67,108,864 bytes. The SDK canonical grammar
    admits strings, booleans, null, objects and arrays. Every numeric quantity is
@@ -200,23 +195,12 @@ framing/keep-alive, private input handling, rename races and bootstrap ownership
 PostgreSQL setup calls are mocked in the bootstrap unit suite. Neither suite
 qualifies Fabric playback, database behavior or release artifacts.
 
-After evidence establishes a safe cap, atomically replace Store `manifest/5`
-with `manifest/6`, replace Manifest `promoted/5` with `promoted/6`, and pass the
-proven cap at `AcquisitionWorkflow.verified_segment/8`,
-`AcquisitionManifest.verify_review/5` and `ExamWeb.DeviceLive.event("band", ...)`.
-Migrate all recording/playback tests in the same change, move the candidate
-query into production, and remove the test-only query substitution. There must
-be one bounded production implementation and no five-argument shim. Requalify
-playback quota costs before A12 can pass. This atomic gated change remains
-unfinished; the release is not qualified while SQL transfer is unbounded.
-
-Run `integration/playback_budget_test.exs` through the instrumented candidate
-query and ordinary production callback API, and
-`integration/manifest_read_fault_test.exs` for bounded FD races. Execute the
-native maximum/slow-reader harness above and the existing browser/installed
-consumer lanes, preserving actual measurements. The complete source harnesses
-are authored; execution, measured cap selection and the atomic production API
-replacement remain open. Small fixtures and source review cannot close A12.
+Run `integration/playback_budget_test.exs` against the shipped Store query
+and normal callback, and `integration/manifest_read_fault_test.exs` for file
+replacement races. The 48 MiB playback scenario is still open. Prior fixture
+promotion hit the production SQL deadline before HTTP measurement began.
+Record actual maximum-fixture promotion, concurrent transfer, capture
+progress, request lifetime and resource peaks before closing A12.
 
 ## Settlement and job deadlines
 
