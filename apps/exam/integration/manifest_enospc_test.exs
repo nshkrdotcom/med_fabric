@@ -88,7 +88,7 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
         end
       end)
 
-    :erlang.trace_pattern({IO, :binwrite, 2}, [{:_, [], [{:return_trace}]}], [:local])
+    :erlang.trace_pattern({IO, :binwrite, 2}, [{:_, [], [{:exception_trace}]}], [:local])
     :erlang.trace(worker, true, [:call, {:tracer, self()}])
 
     try do
@@ -97,7 +97,7 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
       assert reason in [:verification_failed, :manifest_install_unknown]
       delivered = :erlang.trace_delivered(worker)
       assert_receive {:trace_delivered, ^worker, ^delivered}
-      assert_received {:trace, ^worker, :return_from, {IO, :binwrite, 2}, {:error, :enospc}}
+      assert_received {:trace, ^worker, :exception_from, {IO, :binwrite, 2}, {:error, :enospc}}
 
       assert [[0]] =
                S.rows(
