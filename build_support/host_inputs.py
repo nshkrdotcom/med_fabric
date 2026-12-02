@@ -808,7 +808,12 @@ def probe_input(name, args, evidence):
     if name == "weld":
         lock = root / "tools/maintainer/mix.lock"
         require('"0.20.3"' in lock.read_text(), "Weld lock pin differs")
-        return {"lock_sha256": sha(lock), "version": run(["mix", "weld", "--version"], cwd=root / "tools/maintainer")}
+        maintainer = root / "tools/maintainer"
+        run(["mix", "weld", "help", "prepare"], cwd=maintainer)
+        version = run(["mix", "run", "--no-start", "-e",
+                       'IO.write(Application.spec(:weld, :vsn))'], cwd=maintainer)
+        require(version == "0.20.3", "Loaded Weld version differs")
+        return {"lock_sha256": sha(lock), "version": version}
     raise InputError("Undeclared probe: " + name)
 
 
