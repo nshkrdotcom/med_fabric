@@ -4,8 +4,23 @@ import {BrowserAcquisition} from "/assets/acquisition.js";
 const csrf=()=>document.querySelector('meta[name="csrf-token"]').content;
 const jsonHeaders=()=>({"content-type":"application/json","x-csrf-token":csrf()});
 async function listInputs(select){try{const selected=select.value;select.replaceChildren(new Option("System default",""));for(const device of await navigator.mediaDevices.enumerateDevices())if(device.kind==="audioinput"&&device.deviceId&&device.deviceId!=="default")select.add(new Option(device.label||`Input ${select.length}`,device.deviceId));if([...select.options].some(option=>option.value===selected))select.value=selected;}catch{}}
-async function rtcConfig(el){const response=await fetch(`/encounters/${encodeURIComponent(el.dataset.encounter)}/ice`,{cache:"no-store"});if(!response.ok)throw new Error("Media configuration unavailable");return response.json();}
-async function localSDP(peer,description){await peer.setLocalDescription(description);if(peer.iceGatheringState!=="complete")await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{peer.removeEventListener("icegatheringstatechange",check);reject(new Error("ICE deadline"));},5000);const check=()=>{if(peer.iceGatheringState==="complete"){clearTimeout(timer);peer.removeEventListener("icegatheringstatechange",check);resolve();}};peer.addEventListener("icegatheringstatechange",check);check();});return peer.localDescription.sdp;}
+async function rtcConfig(el,signal){const response=await fetch(`/encounters/${encodeURIComponent(el.dataset.encounter)}/ice`,{cache:"no-store",signal});if(!response.ok)throw new Error("Media configuration unavailable");return response.json();}
+async function localSDP(peer,description,signal){
+ signal?.throwIfAborted();
+ await peer.setLocalDescription(description);
+ signal?.throwIfAborted();
+ if(peer.iceGatheringState!=="complete")await new Promise((resolve,reject)=>{
+  const finish=error=>{clearTimeout(timer);peer.removeEventListener("icegatheringstatechange",check);signal?.removeEventListener("abort",abort);if(error)reject(error);else resolve();};
+  const check=()=>{if(peer.iceGatheringState==="complete")finish();};
+  const abort=()=>finish(new Error("ICE cancelled"));
+  const timer=setTimeout(()=>finish(new Error("ICE deadline")),5000);
+  peer.addEventListener("icegatheringstatechange",check);
+  signal?.addEventListener("abort",abort,{once:true});
+  if(signal?.aborted)abort();else check();
+ });
+ signal?.throwIfAborted();
+ return peer.localDescription.sdp;
+}
 const Capture={
  mounted(){const start=this.el.querySelector("[data-start]"),finish=this.el.querySelector("[data-finish]"),input=this.el.querySelector("[data-input]"),status=this.el.querySelector('[role="status"]');void listInputs(input);input.onfocus=()=>void listInputs(input);this.el.dataset.samples="0";
   start.onclick=async()=>{start.disabled=input.disabled=true;this.current?.cleanup();this.current=new BrowserAcquisition({encounter:this.el.dataset.encounter,deviceId:input.value,csrf:csrf(),status:(state,meta)=>{status.textContent=state;this.el.dataset.state=state==="sealed"?"ready":state;if(meta.acquisition)this.el.dataset.acquisition=meta.acquisition;if(meta.digest)this.el.dataset.digest=meta.digest;finish.disabled=state!=="capturing";if(state==="sealed"||state.includes("interrupted"))start.disabled=input.disabled=false;}});try{await this.current.start();}catch{this.current.fail("Acquisition unavailable");start.disabled=input.disabled=false;}};
@@ -28,16 +43,123 @@ const Talkback={
     const config=await rtcConfig(this.el);if(this.call!==call)return;
     const socket=call.socket=new Socket("/socket",{params:{token:this.el.dataset.token}});socket.connect();const nonce=crypto.randomUUID(),started=performance.now();const channel=call.channel=socket.channel("talkback:"+this.el.dataset.encounter,{call_id:call.id,nonce,purpose:"talkback"});
     const unavailable=()=>{if(this.call===call)this.leave("Conversation unavailable");};socket.onError(unavailable);socket.onClose(unavailable);channel.onError(unavailable);channel.onClose(unavailable);channel.on("authority_end",unavailable);
-    const send=(type,fields={})=>{assertActive(call);channel.push("signal",{type,id:call.id,...fields},5000).receive("error",unavailable).receive("timeout",unavailable);};
+    const send=(type,fields={},peer)=>{assertActive(call);const failed=()=>{if(!peer||call.peer===peer)unavailable();};channel.push("signal",{type,id:call.id,...fields},5000).receive("error",failed).receive("timeout",failed);};
     const current=peer=>active(call)&&call.peer===peer;
-    const reset=()=>{assertActive(call);call.peer?.close();audio.srcObject=null;const peer=call.peer=new RTCPeerConnection(config);this.el.medExPeer=peer;call.stream.getAudioTracks().forEach(track=>{assertActive(call);peer.addTrack(track,call.stream);});peer.ontrack=({streams})=>{if(current(peer))audio.srcObject=streams[0];else unavailable();};peer.onconnectionstatechange=()=>{if(!current(peer))return unavailable();status.textContent=peer.connectionState;this.el.dataset.state=peer.connectionState;if(["failed","closed","disconnected"].includes(peer.connectionState))unavailable();};return peer;};
-    channel.on("signal",async signal=>{if(this.call!==call||signal.role===role||!call.stream)return;try{assertActive(call);if(signal.type==="ready"&&role==="patient")send("ready");if(signal.type==="ready"&&role==="clinician"&&call.remote!==signal.id){call.remote=signal.id;call.offer=crypto.randomUUID();const peer=reset();const sdp=await localSDP(peer,await peer.createOffer());assertActive(call);if(current(peer))send("offer",{offer:call.offer,target:signal.id,sdp});}if(signal.type==="offer"&&role==="patient"&&signal.target===call.id&&signal.offer!==call.offer){call.remote=signal.id;call.offer=signal.offer;const peer=reset();await peer.setRemoteDescription({type:"offer",sdp:signal.sdp});assertActive(call);const sdp=await localSDP(peer,await peer.createAnswer());assertActive(call);if(current(peer))send("answer",{offer:signal.offer,target:signal.id,sdp});}if(signal.type==="answer"&&role==="clinician"&&signal.target===call.id&&signal.offer===call.offer&&signal.id===call.remote){assertActive(call);if(call.peer.signalingState==="have-local-offer")await call.peer.setRemoteDescription({type:"answer",sdp:signal.sdp});}}catch{unavailable();}});
+    const reset=()=>{assertActive(call);const previous=call.peer;call.peer=null;previous?.close();audio.srcObject=null;const peer=call.peer=new RTCPeerConnection(config);this.el.medExPeer=peer;call.stream.getAudioTracks().forEach(track=>{assertActive(call);peer.addTrack(track,call.stream);});peer.ontrack=({streams})=>{if(call.peer!==peer)return;if(current(peer))audio.srcObject=streams[0];else unavailable();};peer.onconnectionstatechange=()=>{if(call.peer!==peer)return;if(!current(peer))return unavailable();status.textContent=peer.connectionState;this.el.dataset.state=peer.connectionState;if(["failed","closed","disconnected"].includes(peer.connectionState))unavailable();};return peer;};
+    channel.on("signal",async signal=>{
+     if(this.call!==call||signal.role===role||!call.stream)return;
+     let peer;
+     try{
+      assertActive(call);
+      if(signal.type==="ready"&&role==="patient")send("ready");
+      if(signal.type==="ready"&&role==="clinician"&&call.remote!==signal.id){
+       call.remote=signal.id;call.offer=crypto.randomUUID();peer=reset();
+       const offer=await peer.createOffer();if(!current(peer))return;
+       const sdp=await localSDP(peer,offer);assertActive(call);
+       if(current(peer))send("offer",{offer:call.offer,target:signal.id,sdp},peer);
+      }
+      if(signal.type==="offer"&&role==="patient"&&signal.target===call.id&&signal.offer!==call.offer){
+       call.remote=signal.id;call.offer=signal.offer;peer=reset();
+       await peer.setRemoteDescription({type:"offer",sdp:signal.sdp});
+       assertActive(call);if(!current(peer))return;
+       const answer=await peer.createAnswer();if(!current(peer))return;
+       const sdp=await localSDP(peer,answer);assertActive(call);
+       if(current(peer))send("answer",{offer:signal.offer,target:signal.id,sdp},peer);
+      }
+      if(signal.type==="answer"&&role==="clinician"&&signal.target===call.id&&signal.offer===call.offer&&signal.id===call.remote){
+       assertActive(call);peer=call.peer;
+       if(peer.signalingState==="have-local-offer")await peer.setRemoteDescription({type:"answer",sdp:signal.sdp});
+      }
+     }catch{if(!peer||call.peer===peer)unavailable();}
+    });
     await new Promise((resolve,reject)=>channel.join().receive("ok",grant=>{try{acceptGrant(call,grant,nonce,started);resolve();}catch(error){reject(error);}}).receive("error",reject).receive("timeout",reject));
     assertActive(call);const stream=await navigator.mediaDevices.getUserMedia({audio:input.value?{deviceId:{exact:input.value}}:true});if(!active(call)){stream.getTracks().forEach(track=>track.stop());return unavailable();}call.stream=stream;send("ready");
    }catch{if(this.call===call)this.leave("Conversation unavailable");}};
  },destroyed(){this.leave();document.removeEventListener("visibilitychange",this.visibility);window.removeEventListener("pageshow",this.resume);}
 };
-const DeviceMonitor={mounted(){const audio=this.el.querySelector("audio"),output=this.el.querySelector("output");let queue=Promise.resolve();this.request=(operation,fields={})=>{const run=async()=>{const response=await fetch(this.el.dataset.endpoint,{method:"POST",headers:jsonHeaders(),body:JSON.stringify({operation,...fields})});if(!response.ok)throw new Error("Preview unavailable");return response.json();};const next=queue.then(run,run);queue=next.catch(()=>{});return next;};this.close=()=>{clearInterval(this.renew);clearInterval(this.poll);this.peer?.close();this.peer=null;this.el.medExPeer=null;audio.srcObject=null;};const connect=async(restarts)=>{this.close();try{output.textContent="Connecting";const peer=this.peer=new RTCPeerConnection(await rtcConfig(this.el));this.el.medExPeer=peer;peer.addTransceiver("audio",{direction:"recvonly"});peer.ontrack=event=>{if(this.peer===peer){audio.srcObject=new MediaStream([event.track]);audio.play().catch(()=>{});}};const sdp=await localSDP(peer,await peer.createOffer());const answer=await this.request("offer",{sdp});await peer.setRemoteDescription({type:"answer",sdp:answer.sdp});this.renew=setInterval(()=>this.request("renew").catch(()=>{output.textContent="Authority unavailable";this.close();}),10000);this.poll=setInterval(()=>this.request("status").then(s=>{if(this.peer!==peer)return;if(s.state==="source_changed"){if(restarts>0)return connect(restarts-1);output.textContent="Source changed";this.close();return;}output.textContent=s.state||"Monitoring";}).catch(()=>{output.textContent="Disconnected";this.close();}),2000);}catch{output.textContent="Preview unavailable";this.close();}};this.el.querySelector("button").onclick=()=>connect(3);},destroyed(){this.close();this.request("close").catch(()=>{});}};
+const DeviceMonitor={
+ mounted(){
+  const audio=this.el.querySelector("audio"),output=this.el.querySelector("output"),button=this.el.querySelector("button");
+  let queue=Promise.resolve(),monitor=null,disposed=false;
+  const active=owner=>monitor===owner&&!disposed;
+  const close=owner=>{
+   if(monitor!==owner)return;
+   monitor=null;
+   if(owner){clearTimeout(owner.renew);clearTimeout(owner.status);owner.controller.abort();owner.peer?.close();}
+   this.el.medExPeer=null;audio.srcObject=null;
+  };
+  const bounded=async(run,ms,parent)=>{
+   const controller=new AbortController(),deadline=performance.now()+ms;
+   const abort=()=>controller.abort(),timer=setTimeout(abort,ms);
+   parent?.addEventListener("abort",abort,{once:true});
+   if(parent?.aborted)abort();
+   try{
+    controller.signal.throwIfAborted();
+    const result=await run(controller.signal);
+    controller.signal.throwIfAborted();
+    if(performance.now()>=deadline)throw new Error("Preview deadline");
+    return result;
+   }finally{clearTimeout(timer);parent?.removeEventListener("abort",abort);}
+  };
+  const request=(owner,operation,fields={})=>{
+   const run=()=>{
+    if(owner&&!active(owner))throw new Error("Preview retired");
+    // Await dispatched operations even after retirement: abort is not proof
+    // that the sidecar finished. Its existing request gate owns unknown work.
+    // Allow the gateway's 8s offer / 11s close budgets plus network overhead.
+    return bounded(async signal=>{
+     const response=await fetch(this.el.dataset.endpoint,{method:"POST",headers:jsonHeaders(),body:JSON.stringify({operation,...fields}),signal});
+     if(!response.ok)throw new Error("Preview unavailable");
+     return response.json();
+    },operation==="offer"?10000:operation==="close"?12000:5000);
+   };
+   const next=queue.then(run,run);queue=next.catch(()=>{});return next;
+  };
+  const connect=async restarts=>{
+   if(disposed)return;
+   close(monitor);
+   const owner=monitor={controller:new AbortController(),peer:null};
+   try{
+    output.textContent="Connecting";
+    const config=await bounded(signal=>rtcConfig(this.el,signal),5000,owner.controller.signal);
+    if(!active(owner))return;
+    const peer=owner.peer=new RTCPeerConnection(config);this.el.medExPeer=peer;
+    peer.addTransceiver("audio",{direction:"recvonly"});
+    peer.ontrack=event=>{if(active(owner)){audio.srcObject=new MediaStream([event.track]);audio.play().catch(()=>{});}};
+    const offer=await peer.createOffer();
+    if(!active(owner))return;
+    const sdp=await localSDP(peer,offer,owner.controller.signal);
+    if(!active(owner))return;
+    const answer=await request(owner,"offer",{sdp});
+    if(!active(owner))return;
+    await peer.setRemoteDescription({type:"answer",sdp:answer.sdp});
+    if(!active(owner))return;
+    const repeat=(operation,delay,failure,update)=>{
+     owner[operation]=setTimeout(async()=>{
+      if(!active(owner))return;
+      try{
+       const value=await request(owner,operation);
+       if(!active(owner))return;
+       update(value);
+       if(active(owner))repeat(operation,delay,failure,update);
+      }catch{if(active(owner)){output.textContent=failure;close(owner);}}
+     },delay);
+    };
+    repeat("renew",10000,"Authority unavailable",()=>{});
+    repeat("status",2000,"Disconnected",status=>{
+     if(status.state==="source_changed"){
+      if(restarts>0){void connect(restarts-1);return;}
+      output.textContent="Source changed";close(owner);return;
+     }
+     output.textContent=status.state||"Monitoring";
+    });
+   }catch{if(active(owner)){output.textContent="Preview unavailable";close(owner);}}
+  };
+  button.onclick=()=>connect(3);
+  this.dispose=()=>{if(disposed)return;disposed=true;button.onclick=null;close(monitor);void request(null,"close").catch(()=>{});};
+ },
+ destroyed(){this.dispose();}
+};
 const NativeReview={mounted(){this.requestId=crypto.randomUUID();this.el.querySelector("[data-accept]")?.addEventListener("click",()=>this.pushEvent("accept",{id:this.el.dataset.id,request_id:this.requestId}));}};
 const AcquisitionReview={mounted(){this.requestId=crypto.randomUUID();this.el.onsubmit=async event=>{event.preventDefault();const data=new FormData(this.el),output=this.el.querySelector("output");const range=String(data.get("range")||"").split(":");const choice={decision:data.get("decision"),note:String(data.get("note")||""),metrics:["pulse_rate","spo2"].filter(key=>data.has(key)),event_id:data.get("event_id")||null,ranges:range.length===3?[{stream:range[0],first:range[1],end:range[2]}]:[],acknowledged:data.has("acknowledged")?JSON.parse(this.el.dataset.defects):[]};try{const response=await fetch(this.el.dataset.endpoint,{method:"POST",headers:jsonHeaders(),body:JSON.stringify({action:"review",request_id:this.requestId,digest:this.el.dataset.digest,choice})});output.textContent=response.ok?"Clinical decision saved":"Review refused";}catch{output.textContent="Outcome unknown; retry the same decision";}};}};
 const liveSocket=new LiveSocket("/live",Socket,{params:{_csrf_token:csrf()},hooks:{Capture,Talkback,DeviceMonitor,NativeReview,AcquisitionReview}});liveSocket.connect();

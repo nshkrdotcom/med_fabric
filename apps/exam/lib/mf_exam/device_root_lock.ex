@@ -49,9 +49,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
   defp initialize(opts) do
     root = Path.expand(Keyword.fetch!(opts, :root))
     uuid = Keyword.fetch!(opts, :deployment_uuid)
-    existed = File.exists?(root)
-
-    with {:ok, uid} <- EffectiveUID.resolve(),
+    with {:ok, budgets} <- quotas(opts),
+         {:ok, uid} <- EffectiveUID.resolve(),
+         existed = File.exists?(root),
          :ok <- File.mkdir_p(root),
          :ok <- if(existed, do: :ok, else: File.chmod(root, 0o700)),
          :ok <- trusted_path(root, uid),
@@ -116,7 +116,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
                jobs: %{},
                playbacks: %{},
                preview: nil,
-               quotas: quotas(opts)
+               quotas: budgets
              }}
           else
             if Port.info(port), do: Port.close(port)
@@ -789,11 +789,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
       memory_bytes: Keyword.get(opts, :memory_bytes, 2_147_483_648)
     }
 
-    unless quotas.bytes > 0 and quotas.entries > 0 and quotas.workers in 1..8 and
-             is_integer(quotas.memory_bytes) and quotas.memory_bytes >= 536_870_912,
-           do: raise(ArgumentError, "invalid root admission budgets")
-
-    quotas
+    if is_integer(quotas.bytes) and quotas.bytes > 0 and is_integer(quotas.entries) and
+         quotas.entries > 0 and quotas.workers in 1..8 and is_integer(quotas.memory_bytes) and
+         quotas.memory_bytes >= 536_870_912,
+       do: {:ok, quotas},
+       else: {:error, :invalid_root_admission_budgets}
   end
 
   # GNU du reports allocated blocks, including retained physical prefix copies and orphans.

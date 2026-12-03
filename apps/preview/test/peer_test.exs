@@ -1,4 +1,5 @@
 defmodule MedFabric.Preview.PeerTest do
+  # Uses application Feed/Peers and VM-wide native-peer/port leak baselines.
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
   alias ExWebRTC.{PeerConnection, SessionDescription}
@@ -163,7 +164,6 @@ defmodule MedFabric.Preview.PeerTest do
     end)
 
     :ok = :sys.suspend(rtc.pid)
-    Process.sleep(5)
     fresh = renew_grant(grant, 25_000)
     assert {:error, :media_outcome_unknown} = Peer.action(fresh, "renew", %{}, config)
     assert_receive {:DOWN, ^wrapper, :process, _, :killed}, 2_000
@@ -230,12 +230,15 @@ defmodule MedFabric.Preview.PeerTest do
   end
 
   defp wedge_pc(pc) do
+    parent = self()
+
     blocker =
       spawn(fn ->
         :sys.replace_state(
           pc,
           fn state ->
             Process.flag(:trap_exit, true)
+            send(parent, {:pc_blocked, self()})
 
             receive do
               :unblock -> state
@@ -247,12 +250,7 @@ defmodule MedFabric.Preview.PeerTest do
 
     on_exit(fn -> Process.exit(blocker, :kill) end)
 
-    eventually(fn ->
-      match?(
-        [{:trap_exit, true}, {:current_function, {__MODULE__, _, _}}],
-        Process.info(pc, [:trap_exit, :current_function])
-      )
-    end)
+    assert_receive {:pc_blocked, ^pc}, 2_000
   end
 
   defp reset_feed_on_exit do

@@ -55,45 +55,49 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     worker =
       spawn(fn ->
         receive do
-          :go -> :ok
-        end
+          :go ->
+            for _ <- 1..64, do: assert({:ok, _} = Plan.record(raw, c.spec))
+            send(parent, {:batch_done, self()})
 
-        for _ <- 1..64, do: assert({:ok, _} = Plan.record(raw, c.spec))
-        send(parent, {:batch_done, self()})
+            receive do
+              :stop -> :ok
+            end
 
-        receive do
-          :stop -> :ok
+          :stop ->
+            :ok
         end
       end)
 
-    :erlang.trace_pattern({MedEx.Serialization, :descriptor_ref, 1}, true, [:local])
-    :erlang.trace(worker, true, [:call, {:tracer, self()}])
+    trace = :trace.session_create(__MODULE__, self(), [])
 
     try do
+      1 = :trace.function(trace, {MedEx.Serialization, :descriptor_ref, 1}, true, [:local])
+      1 = :trace.process(trace, worker, true, [:call])
       send(worker, :go)
       assert_receive {:batch_done, ^worker}
-      delivered = :erlang.trace_delivered(worker)
+      delivered = :trace.delivered(trace, worker)
       assert_receive {:trace_delivered, ^worker, ^delivered}
       refute_received {:trace, ^worker, :call, {MedEx.Serialization, :descriptor_ref, _}}
     after
-      :erlang.trace_pattern({MedEx.Serialization, :descriptor_ref, 1}, false, [:local])
+      :trace.session_destroy(trace)
       send(worker, :stop)
     end
   end
 
   test "the actual spool batch path hashes no bound descriptor", c do
-    :erlang.trace_pattern({MedEx.Serialization, :descriptor_ref, 1}, true, [:local])
-    :erlang.trace(c.spool, true, [:call, {:tracer, self()}])
+    trace = :trace.session_create(__MODULE__, self(), [])
 
     try do
+      1 = :trace.function(trace, {MedEx.Serialization, :descriptor_ref, 1}, true, [:local])
+      1 = :trace.process(trace, c.spool, true, [:call])
       items = for n <- 0..7, do: {n, frame(n, n), n + 1, n + 1}
       assert :ok = Spool.put_batch_and_advance(c.spool, c.root, "audio", items)
       spool = c.spool
-      delivered = :erlang.trace_delivered(spool)
+      delivered = :trace.delivered(trace, spool)
       assert_receive {:trace_delivered, ^spool, ^delivered}
       refute_received {:trace, ^spool, :call, {MedEx.Serialization, :descriptor_ref, _}}
     after
-      :erlang.trace_pattern({MedEx.Serialization, :descriptor_ref, 1}, false, [:local])
+      :trace.session_destroy(trace)
     end
   end
 
@@ -326,12 +330,15 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     initial = reply(receipt(c.spec, 0, 0, 1), 1, "old")
     assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, initial)
 
-    Spool.write!(
+    stop_supervised!(Spool)
+
+    # Author the synchronized crash fixture only after its prior owner stopped.
+    File.write!(
       Path.join([c.root, "audio", "ack.json"]),
-      JSON.encode!(%{"binding" => initial["binding"], "receipt" => receipt(c.spec, 3, 3, 2)})
+      JSON.encode!(%{"binding" => initial["binding"], "receipt" => receipt(c.spec, 3, 3, 2)}),
+      [:sync]
     )
 
-    stop_supervised!(Spool)
     pid = start_supervised!({Spool, root: c.root, limit: 1_048_576})
     assert :ok = Spool.register(pid, c.spec)
     assert %{"sequence" => 5, "sample" => 5} = Spool.watermark(pid, "audio")

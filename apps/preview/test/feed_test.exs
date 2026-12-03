@@ -1,4 +1,5 @@
 defmodule MedFabric.Preview.FeedTest do
+  # Exercises the application-owned Feed and its finite global ETS capacities.
   use ExUnit.Case, async: false
   alias MedEx.Wire.FrameV1
   alias MedFabric.Preview.{Application, Capability, Endpoint, Feed, Peer}
@@ -91,41 +92,6 @@ defmodule MedFabric.Preview.FeedTest do
     Process.sleep(40)
     :ok = :sys.resume(peer)
     assert_receive {:DOWN, ^ref, :process, ^peer, :normal}, 1000
-  end
-
-  test "untrusted clock and invalid listener configuration fail before child startup" do
-    assert {:error, :invalid_preview_configuration} =
-             Application.validate_config(port: 0, secret: @secret)
-
-    assert {:error, _} =
-             Application.validate_config(port: 0, secret: "short", trusted_clock: true)
-
-    assert {:error, _} = Application.validate_config([:invalid])
-
-    assert {:error, _} =
-             Application.validate_config(
-               port: 0,
-               secret: @secret,
-               secret: @secret,
-               trusted_clock: true
-             )
-
-    assert {:error, _} =
-             Application.validate_config(
-               port: 0,
-               secret: @secret,
-               trusted_clock: true,
-               ice_servers: [%{"urls" => ["https://remote.invalid"]}]
-             )
-
-    assert {:error, _} =
-             Application.validate_config(
-               port: 0,
-               secret: @secret,
-               trusted_clock: true,
-               ice_transport_policy: :relay,
-               ice_servers: []
-             )
   end
 
   test "one request slot per viewer and finite global budget are released exactly once", %{

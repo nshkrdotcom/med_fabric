@@ -63,6 +63,8 @@ Retained attempts and unknown files are never silently deleted for quota.
 The default memory budget is 2 GiB; disk defaults to 16 GiB and four million
 entries. The 512 MiB per-owner admission allowance is a conservative engineering
 budget that must be measured in native qualification.
+Configuration budgets are validated before root/lock effects; invalid budgets
+are a known startup refusal and do not transfer ownership to the guardian.
 
 ## Persisted phases
 
@@ -100,6 +102,9 @@ unavailable settlement: `integrity_blocked` with `settlement_resource_capacity`.
 It cannot enter verification without a frozen input or use a nil-digest retry.
 An absolute five-minute deadline quarantines a still running physical owner;
 a late result cannot promote the blocked phase.
+One finalizer coordinator scans durable due work at startup and once per second.
+There is no separate wake table or additional scanner timer state; each worker
+retains its own deadline and physical-retirement evidence.
 
 ## Clinical and optional work
 
@@ -116,6 +121,19 @@ race idle keep-alive retirement; uncertain operations are never replayed. Feed
 candidates older than 200 ms are dropped. An absolute watchdog stops the actual
 HTTP owner; an unknown cleanup quarantines that slot. Linked request owners
 cannot survive a Gateway restart and overlap replacement capacity.
+
+The browser monitor owns one connection incarnation. Late configuration,
+signaling, media and timer continuations cannot restore a destroyed incarnation
+or close its replacement. Status and renewal schedule their next run only after
+completion, so a stalled request cannot accumulate interval-driven work. Already
+dispatched signaling remains ordered until completion or its bounded deadline;
+local cancellation does not establish remote cleanup. The server's existing
+quarantine and grant checks remain authoritative.
+
+Talkback separately owns a current peer within each authorized call. Replacing
+that peer revokes the old incarnation before closing it. Its late media events,
+negotiation results and offer/answer signaling failures cannot retire the new
+peer. Current-peer and call-authority failures still close the call and tracks.
 
 Recovery uses the current SQL catalog and public SDK proofs under stream gates.
 It refuses unexplained namespace entries and post-cutpoint effects. A valid

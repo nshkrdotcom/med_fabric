@@ -2,27 +2,11 @@ Code.require_file("support/fixtures.exs", __DIR__)
 Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Exam.ManifestReadFaultTest do
+  # Hot-reloads Storage.Objects and changes the process-wide TZ environment.
   use ExUnit.Case, async: false
   alias MedFabric.Exam.{AcquisitionManifest, IntegrationFixtures}
   alias MedFabric.SourceBarrier
   setup context, do: IntegrationFixtures.trusted_tmp(context)
-
-  test "an oversized manifest is refused before opening it for evidence reads", %{tmp_dir: root} do
-    context = %{artifact_dir: root}
-    path = AcquisitionManifest.manifest_path(context, "acq", String.duplicate("0", 64))
-    File.mkdir_p!(Path.dirname(path))
-    {:ok, fd} = :file.open(path, [:write, :raw, :binary, :exclusive])
-
-    try do
-      {:ok, 67_108_864} = :file.position(fd, 67_108_864)
-      :ok = :file.write(fd, <<0>>)
-    after
-      :file.close(fd)
-    end
-
-    assert {:error, :unsafe_manifest} =
-             AcquisitionManifest.read_manifest(context, "acq", String.duplicate("0", 64))
-  end
 
   for point <- [:open, :read], mutation <- [:replace, :grow, :truncate, :symlink] do
     test "bounded FD read refuses #{mutation} at #{point}", %{tmp_dir: root} do

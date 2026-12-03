@@ -39,10 +39,8 @@ defmodule MedFabric.Exam.InstalledResourcesTest do
     nil = Process.whereis(MedFabric.ExamWeb.Endpoint)
     """
 
-    {output, status} =
-      System.cmd(executable, Enum.flat_map(paths, &["-pa", &1]) ++ ["-e", script],
-        stderr_to_stdout: true
-      )
+    args = ["--erl", "+S 2:2"] ++ Enum.flat_map(paths, &["-pa", &1]) ++ ["-e", script]
+    {output, status} = System.cmd(executable, args, stderr_to_stdout: true)
 
     assert status == 0, output
   end

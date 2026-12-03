@@ -1,6 +1,7 @@
 Code.require_file("support/fixtures.exs", __DIR__)
 
 defmodule MedFabric.Exam.ExplicitRootExpiryTest do
+  # Uses the fixture's fixed Root/Registry/Writers/PubSub process names.
   use ExUnit.Case, async: false
   alias MedFabric.Exam.{AcquisitionExpiry, DeviceRootLock, IntegrationFixtures}
   alias MedFabric.Store.AcquisitionSessions, as: S

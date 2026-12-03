@@ -6,6 +6,8 @@ Code.require_file("sources.exs", __DIR__)
 ExUnit.start()
 
 defmodule MedFabric.BuildSourcesTest do
+  # This is the OS-environment boundary: source identities consume process-wide
+  # Mix/Hex/native settings, which every case snapshots, changes and restores.
   use ExUnit.Case, async: false
   alias MedFabric.BuildSources, as: Sources
 

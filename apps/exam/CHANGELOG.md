@@ -8,8 +8,19 @@
 - Propagate finalization deadlines, reconcile unknown outcomes and reuse only
   physically proved unused settlement reservations. Fix explicit-root expiry.
 - Give Preview close an 11-second HTTP budget and preserve unknown quarantine.
-- Update installed asset revision to 0.5.0 with all three JS hashes unchanged.
-  PostgreSQL serialized-body cap selection remains evidence-gated.
+- Validate root admission budgets before filesystem/lock ownership effects.
+  Invalid configuration is a known startup refusal.
+- Keep one finalization scan per second; remove ineffective wake calls, their
+  global ETS table and unused scanner state. Start recovery through its owner
+  and remove redundant manifest and socket forwarding state.
+- Fence optional browser monitoring by connection incarnation, bound requests
+  and schedule polls after completion so stale callbacks cannot restore media
+  or close a replacement peer.
+- Fence Talkback peer events, negotiation failures and signaling callbacks so
+  an old peer cannot close its replacement within the same call.
+- Keep installed asset revision 0.5.0 and refresh the `exam.js` hash. Clinical
+  `acquisition.js` and worklet bytes remain unchanged. Revised-source PostgreSQL
+  body-size and retained-resource measurements still require qualification.
 
 All notable changes to this project will be documented in this file.
 

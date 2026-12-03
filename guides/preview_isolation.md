@@ -25,10 +25,18 @@ Named feed and signaling Finch pools are independent, finite HTTP/1 pools.
 Feed dispatch uses one absolute 200 ms budget, including authorization and
 connection/body work; redirects, retries and hidden waiting admission are not
 used. Each signaling operation uses a fresh HTTP/1 connection. Offers have an
-8-second budget, and other signaling operations have a 2-second budget.
+8-second budget, close has an 11-second proxy budget for the sidecar's
+8-second cleanup, and status/renew have a 2-second budget.
 An unknown request remains unavailable until actual retirement; a Task
 timeout cannot grant replacement capacity. No optional check uses the reserved
 control database pool.
+
+The optional worker pool and the root-owned authorization slot have different
+lifetimes. If a feed worker dies while holding that slot, restarting Preview's
+optional supervisor does not clear it: a process `DOWN` is not proof that its
+database checkout retired. Preserve this fail-closed state until the actual
+operation returns or the host undergoes its controlled stop/start and recovery
+procedure. Raw acquisition remains independent of the quarantined slot.
 
 ## Sidecar bounds
 

@@ -5,6 +5,8 @@
 - Align this private source component with Exam 0.5.0; it remains unpublished.
 - Preserve clinical and revision-3 SQL/FHIR semantics. Store admission and
   deadline changes are qualified through the actual Exam and private-core paths.
+- Key the existing bootstrap advisory lock by schema OID, preserving same-schema
+  exclusion while allowing independent schemas to migrate concurrently.
 
 ## 0.4.0 - 2026-11-30
 

@@ -1,7 +1,8 @@
-defmodule MedFabric.Exam.BackgroundWorkersTest do
+defmodule MedFabric.Exam.BackgroundWorkerLogTest do
+  # Logger capture observes the VM-wide background workers.
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
-  alias MedFabric.Exam.{AcquisitionExpiry, AcquisitionFinalizer, DeliveryWorker}
+  alias MedFabric.Exam.DeliveryWorker
 
   test "due-query failure is handled by the real worker without a crash report or busy loop" do
     dead = spawn(fn -> :ok end)
@@ -11,17 +12,28 @@ defmodule MedFabric.Exam.BackgroundWorkersTest do
     log =
       capture_log(fn ->
         worker = start_supervised!({DeliveryWorker, %{db: dead}})
-        monitor = Process.monitor(worker)
-        refute_receive {:DOWN, ^monitor, :process, ^worker, _}, 600
-        assert Process.alive?(worker)
-        {:message_queue_len, size} = Process.info(worker, :message_queue_len)
-        assert size <= 1
+
+        :erlang.trace(worker, true, [:receive])
+
+        try do
+          assert_receive {:trace, ^worker, :receive, :work}, 2_000
+          assert :sys.get_state(worker) == %{db: dead}
+          {:message_queue_len, size} = Process.info(worker, :message_queue_len)
+          assert size <= 1
+        after
+          :erlang.trace(worker, false, [:receive])
+        end
       end)
 
     assert log =~ "delivery_poll_failed"
     refute log =~ "crasher"
     refute log =~ "Last message"
   end
+end
+
+defmodule MedFabric.Exam.BackgroundWorkersTest do
+  use ExUnit.Case, async: true
+  alias MedFabric.Exam.{AcquisitionExpiry, AcquisitionFinalizer, DeliveryWorker}
 
   test "finalization, delivery and expiry are isolated siblings" do
     dead = spawn(fn -> :ok end)
@@ -31,7 +43,7 @@ defmodule MedFabric.Exam.BackgroundWorkersTest do
     supervisor =
       start_supervised!(%{
         id: :background,
-        start: {MedFabric.Exam.Application, :background, [%{db: dead}, nil]},
+        start: {MedFabric.Exam.Application, :background, [%{db: dead, finalizer: nil}, nil]},
         type: :supervisor
       })
 
@@ -41,42 +53,47 @@ defmodule MedFabric.Exam.BackgroundWorkersTest do
     expiry = children[AcquisitionExpiry]
     delivery = children[DeliveryWorker]
     monitor = Process.monitor(delivery)
-    Process.exit(delivery, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^delivery, :killed}
-    replacement = child(supervisor, DeliveryWorker, delivery)
-    assert is_pid(replacement) and replacement != delivery
-    assert Process.alive?(expiry)
-    assert Process.alive?(finalizer)
-  end
-
-  test "duplicate finalization wakes coalesce to one payload-free message" do
-    dead = spawn(fn -> :ok end)
-    ref = Process.monitor(dead)
-    assert_receive {:DOWN, ^ref, :process, ^dead, _}
-    context = %{db: dead, finalizer: __MODULE__.Finalizer, verification_workers: 1}
-    worker = start_supervised!({AcquisitionFinalizer, context})
-    :sys.suspend(worker)
+    :erlang.trace(supervisor, true, [:procs])
 
     try do
-      for _ <- 1..1_000, do: AcquisitionFinalizer.wake(context)
-      {:messages, messages} = Process.info(worker, :messages)
-      assert Enum.count(messages, &(&1 == :wake)) == 1
+      Process.exit(delivery, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^delivery, :killed}
+      assert_receive {:trace, ^supervisor, :spawn, replacement, _}, 2_000
+
+      assert {DeliveryWorker, ^replacement, _, _} =
+               List.keyfind(Supervisor.which_children(supervisor), DeliveryWorker, 0)
+
+      assert replacement != delivery
+      assert Process.alive?(expiry)
+      assert Process.alive?(finalizer)
     after
-      :sys.resume(worker)
+      :erlang.trace(supervisor, false, [:procs])
     end
   end
 
-  defp child(supervisor, id, old, attempts \\ 100)
-  defp child(_, _, _, 0), do: flunk("background worker did not restart")
+  test "independent finalizers own their scan cadence without shared mutable state" do
+    dead = spawn(fn -> :ok end)
+    ref = Process.monitor(dead)
+    assert_receive {:DOWN, ^ref, :process, ^dead, _}
+    context = %{db: dead, finalizer: nil, verification_workers: 1}
+    first = start_supervised!(Supervisor.child_spec({AcquisitionFinalizer, context}, id: :first))
+    second = start_supervised!(Supervisor.child_spec({AcquisitionFinalizer, context}, id: :second))
+    first_state = :sys.get_state(first)
+    second_state = :sys.get_state(second)
 
-  defp child(supervisor, id, old, attempts) do
-    case List.keyfind(Supervisor.which_children(supervisor), id, 0) do
-      {^id, pid, _, _} when is_pid(pid) and pid != old ->
-        pid
+    assert first_state.context == context
+    assert second_state.context == context
+    assert first_state.jobs == %{} and second_state.jobs == %{}
 
-      _ ->
-        Process.sleep(10)
-        child(supervisor, id, old, attempts - 1)
+    for worker <- [first, second], do: :erlang.trace(worker, true, [:receive])
+
+    try do
+      assert_receive {:trace, ^first, :receive, :scan}, 2_000
+      assert_receive {:trace, ^second, :receive, :scan}, 2_000
+      assert :sys.get_state(first).jobs == %{}
+      assert :sys.get_state(second).jobs == %{}
+    after
+      for worker <- [first, second], do: :erlang.trace(worker, false, [:receive])
     end
   end
 end

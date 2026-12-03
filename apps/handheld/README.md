@@ -18,9 +18,12 @@ not physical-device calibration or clinical readiness.
 ## Ownership
 
 `Session` coordinates source admission, control and bounded reconnect. One
-session root owns the exclusive OS `flock`; one temporary `Spool` process owns
+session root holds the exclusive OS `flock` through an independent custodian;
+one temporary `Spool` process owns
 each active audio, ECG or event queue. Independent producers and uploaders do
-not wait on another stream's queue owner. A failed queue owner is retired rather than reused.
+not wait on another stream's queue owner. Root metadata writes use the root
+mailbox. Explicit callback retirement permits recovery; unproved root or queue
+death fails the writable VM closed before a successor is admitted.
 
 `DeviceControl` is mandatory for the paired profile. It owns one command slot
 and the durable 4,096-entry exact result/readback ledger. `Monitor` is a separate,

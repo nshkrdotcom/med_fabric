@@ -6,6 +6,18 @@
   and bound frame validation; delete the duplicate local UID implementation.
 - Preserve exact v3 spool, cursor, receipt, replay, device and event behavior.
 - Add real physical ENOSPC and installed behavioral qualification entry points.
+- Retain the OS lock in an independent custodian while root and queue writes
+  retire. Require token-bound queue cleanup; unproved owner death fails the
+  writable VM closed. Inherit the 35-second shutdown budget in Session.
+- Route identity, inventory, command/result metadata and the bounded optional
+  lab trace through the root owner. Keep waveform queues independent.
+- Use one pure metadata policy for record/cache counts and bounded JSON reads;
+  preserve legal large inventories and ledgers across restart and clean stale
+  provisional staging files. Keep full-size stress tests separately selected.
+- Release control tickets atomically across committed-boundary races and
+  sanitize callback failures before OTP can log source or command data.
+- Exit Session preflight/configuration failures with a sanitized shutdown
+  reason instead of exposing raw exception input; retain resource cleanup.
 
 All notable changes to this project will be documented in this file.
 

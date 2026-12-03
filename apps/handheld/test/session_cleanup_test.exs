@@ -215,9 +215,8 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
 
     before = links()
 
-    assert_raise ArgumentError, "invalid Handheld configuration", fn ->
-      Session.run(config, "plx_spot_check")
-    end
+    assert catch_exit(Session.run(config, "plx_spot_check")) ==
+             {:shutdown, {:handheld_failure, ArgumentError}}
 
     assert links() == before
     refute File.exists?(Path.join(root, "acq"))
@@ -243,9 +242,8 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
       "credential_file" => credential
     }
 
-    assert_raise ArgumentError, "incompatible spool namespace", fn ->
-      Session.run(config, "plx_spot_check")
-    end
+    assert catch_exit(Session.run(config, "plx_spot_check")) ==
+             {:shutdown, {:handheld_failure, ArgumentError}}
 
     assert File.read!(Path.join(spool, "identity.json")) == bytes
   end
@@ -275,9 +273,8 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
       "credential_file" => credential
     }
 
-    assert_raise ArgumentError, "spool source marker mismatch", fn ->
-      Session.run(config, "plx_spot_check")
-    end
+    assert catch_exit(Session.run(config, "plx_spot_check")) ==
+             {:shutdown, {:handheld_failure, ArgumentError}}
 
     refute File.exists?(Path.join(spool, "identity.json"))
 
@@ -294,9 +291,8 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
 
     File.write!(Path.join(spool, "identity.json"), wrong_identity)
 
-    assert_raise ArgumentError, "spool source marker mismatch", fn ->
-      Session.run(config, "plx_spot_check")
-    end
+    assert catch_exit(Session.run(config, "plx_spot_check")) ==
+             {:shutdown, {:handheld_failure, ArgumentError}}
 
     assert File.read!(Path.join(spool, "identity.json")) == wrong_identity
     assert File.read!(Path.join(spool, "source_started.json")) == marker
@@ -307,17 +303,15 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     File.write!(identity_path, JSON.encode!(identity))
     File.write!(marker_path, "null")
 
-    assert_raise ArgumentError, "spool source marker mismatch", fn ->
-      Session.run(config, "plx_spot_check")
-    end
+    assert catch_exit(Session.run(config, "plx_spot_check")) ==
+             {:shutdown, {:handheld_failure, ArgumentError}}
 
     assert File.read!(marker_path) == "null"
     File.rm!(marker_path)
     File.ln_s!("absent-marker", marker_path)
 
-    assert_raise ArgumentError, "unsafe metadata path or size", fn ->
-      Session.run(config, "plx_spot_check")
-    end
+    assert catch_exit(Session.run(config, "plx_spot_check")) ==
+             {:shutdown, {:handheld_failure, ArgumentError}}
 
     assert File.read_link!(marker_path) == "absent-marker"
     assert File.read!(identity_path) == JSON.encode!(identity)
@@ -332,9 +326,8 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
       bytes = JSON.encode!(invalid)
       File.write!(identity_path, bytes)
 
-      assert_raise ArgumentError, "spool identity mismatch", fn ->
-        Session.run(config, "plx_spot_check")
-      end
+      assert catch_exit(Session.run(config, "plx_spot_check")) ==
+               {:shutdown, {:handheld_failure, ArgumentError}}
 
       assert File.read!(identity_path) == bytes
       assert Enum.sort(File.ls!(spool)) == ["identity.json", "namespace.json"]

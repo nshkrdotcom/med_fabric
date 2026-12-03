@@ -1,5 +1,5 @@
 defmodule MedFabric.Exam.PlaybackAdmissionTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
   alias MedEx.Storage.RootAuthority
   alias MedFabric.Exam.{AcquisitionWorkflow, DeviceRootLock}
   @unit 536_870_912
@@ -80,26 +80,37 @@ defmodule MedFabric.Exam.PlaybackAdmissionTest do
     {:ok, owner} = start_owner(root)
     {reader, token} = holder(owner)
     parent = self()
-    :erlang.trace_pattern({DeviceRootLock, :terminate, 2}, true, [:local])
-    :erlang.trace(owner, true, [:call, {:tracer, self()}])
+    trace = :trace.session_create(__MODULE__, self(), [])
     Process.unlink(owner)
 
-    stopper =
-      spawn(fn ->
-        GenServer.stop(owner, :shutdown, 35_000)
-        send(parent, :stopped)
-      end)
+    on_exit(fn ->
+      send(reader, :stop)
+      if Process.alive?(owner), do: GenServer.stop(owner, :shutdown, 35_000)
+    end)
 
-    assert_receive {:trace, ^owner, :call, {DeviceRootLock, :terminate, [_reason, _state]}}, 2_000
-    send(owner, {:release_playback, owner, token})
-    send(owner, {:DOWN, make_ref(), :process, reader, :normal})
-    send(owner, {:release_playback, reader, token})
-    assert_receive :stopped, 5_000
-    assert Process.alive?(reader)
-    ref = Process.monitor(stopper)
-    assert_receive {:DOWN, ^ref, :process, ^stopper, _}, 1_000
-    send(reader, :stop)
-    :erlang.trace_pattern({DeviceRootLock, :terminate, 2}, false, [:local])
+    try do
+      1 = :trace.function(trace, {DeviceRootLock, :terminate, 2}, true, [:local])
+      1 = :trace.process(trace, owner, true, [:call])
+
+      {stopper, stopper_ref} =
+        spawn_monitor(fn ->
+          GenServer.stop(owner, :shutdown, 35_000)
+          send(parent, :stopped)
+        end)
+
+      assert_receive {:trace, ^owner, :call, {DeviceRootLock, :terminate, [_reason, _state]}}, 2_000
+      send(owner, {:release_playback, owner, token})
+      send(owner, {:DOWN, make_ref(), :process, reader, :normal})
+      send(owner, {:release_playback, reader, token})
+      assert_receive :stopped, 5_000
+      assert Process.alive?(reader)
+      assert_receive {:DOWN, ^stopper_ref, :process, ^stopper, :normal}, 1_000
+      reader_ref = Process.monitor(reader)
+      send(reader, :stop)
+      assert_receive {:DOWN, ^reader_ref, :process, ^reader, :normal}, 1_000
+    after
+      :trace.session_destroy(trace)
+    end
   end
 
   test "admission timeout starts no read and cancellation never targets a replacement root", %{
@@ -136,7 +147,7 @@ defmodule MedFabric.Exam.PlaybackAdmissionTest do
 
   defp start_owner(root, opts \\ []) do
     DeviceRootLock.start_link(
-      [name: __MODULE__.Owner, root: root, deployment_uuid: @uuid] ++ opts
+      [name: nil, root: root, deployment_uuid: @uuid] ++ opts
     )
   end
 
@@ -153,6 +164,8 @@ defmodule MedFabric.Exam.PlaybackAdmissionTest do
           receive do
             :release ->
               send(owner, {:release_playback, self(), token})
+              # Observe the release before reporting handoff to another caller.
+              :sys.get_state(owner)
               # The read owner remains alive after handoff.
               send(parent, {:released, self()})
 

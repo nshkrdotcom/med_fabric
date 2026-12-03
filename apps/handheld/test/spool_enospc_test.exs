@@ -1,4 +1,5 @@
 defmodule MedFabric.Handheld.SpoolENOSPCTest do
+  # Fills the operator-provided ext4 fault volume to physical ENOSPC.
   use ExUnit.Case, async: false
   alias MedEx.Wire.FrameV1
   alias MedFabric.Handheld.{Paired, Spool}

@@ -188,7 +188,7 @@ PYCOMMANDS
   case "$selected" in
     mf_exam)
       run_at 120 "$fabric" python3 ops/verify_asset_hashes.py
-      run_at 600 "$fabric" node --test apps/exam/test/browser_acquisition_test.mjs apps/exam/test/browser_acquisition_recovery_test.mjs
+      run_at 600 "$fabric" node --test apps/exam/test/browser_acquisition_test.mjs apps/exam/test/browser_acquisition_recovery_test.mjs apps/exam/test/browser_device_monitor_test.mjs
       run_at 1800 "$fabric" ops/qc_services.sh run --keep-failure -- bash "$self" __fast_services "$run"
       run_at 6000 "$fabric" ops/qc_services.sh run --keep-failure -- bash "$self" __selected_exam "$run"
       ;;

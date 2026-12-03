@@ -37,7 +37,6 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         writer: nil,
         receipt: nil,
         ledger: nil,
-        flush: nil,
         probe: nil,
         frames: 32,
         bytes: 262_144,
@@ -324,7 +323,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
               "credit_frames" => 0,
               "credit_bytes" => 0
             },
-            cancel(%{s | writer: nil, receipt: receipt})
+            %{s | writer: nil, receipt: receipt}
           )
 
         {:error, :outcome_unknown} ->
@@ -542,7 +541,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp checkpoint(s) do
     case call_writer(s.writer, :checkpoint) do
-      {:ok, %{receipt: receipt}} -> durable_reply(cancel(s), receipt)
+      {:ok, %{receipt: receipt}} -> durable_reply(s, receipt)
       {:error, :outcome_unknown} -> recover_connection(s, "checkpoint", :outcome_unknown)
       failure -> denied(s, "checkpoint", failure)
     end
@@ -567,9 +566,6 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       failure -> denied(s, "durable_reply", failure)
     end
   end
-
-  # CheckpointSchedule and its one-shot timer are owned by the serial ingress.
-  defp cancel(s), do: s
 
   # A timer notification sent by the serial ingress can remain queued while
   # GenServer.call returns a newer receipt from that same connection. Such
@@ -746,12 +742,12 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp recover_connection(s, stage, reason) do
     socket_failure(s, "reconcile_#{stage}", reason, [])
-    {:stop, :normal, {1011, "reconcile_required"}, cancel(s)}
+    {:stop, :normal, {1011, "reconcile_required"}, s}
   end
 
   defp denied(s, stage, reason, stacktrace \\ []) do
     socket_failure(s, "deny_#{stage}", reason, stacktrace)
-    {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, cancel(s)}
+    {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, s}
   end
 
   defp socket_failure(s, stage, reason, stacktrace) do

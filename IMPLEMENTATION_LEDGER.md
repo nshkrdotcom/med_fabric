@@ -1,5 +1,43 @@
 # med_fabric: implementation and qualification ledger
 
+## Current checkpoint — 00045, 2026-12-02
+
+The current no-runtime review starts at `d2f415f` on `release/0.5.0`.
+The initial-authoring record below is retained as history, not current status.
+The supplied chronological worklogs `00040`–`00043` report intervening local
+qualification. Production now uses `AcquisitionSessions.manifest/6` and
+`AcquisitionManifest.promoted/6`, bounded same-FD reads and the Preview/Gateway
+atomic ticket-row repairs. Do not reimplement the old deferred `/6` candidate.
+Prior A12 reports cover three maximum-manifest variants but omit backend sample
+PIDs; PostgreSQL backend resident-memory evidence still needs completion.
+
+This pass isolates independent tests, scopes the existing migration lock to its
+schema, preserves unknown FHIR transport outcomes and validates root budgets
+before lock transfer. It removes the dead finalizer wake table and forwarding
+scaffolding, fixes ticket-bound DeviceControl release, and repairs Handheld root
+and queue crash ownership with one independent lock custodian per spool root.
+Root metadata effects use that existing owner. The complete `00045` handoff
+records the final ownership, metadata-bound and diagnostic changes in detail.
+Browser monitoring now fences asynchronous connection lifetimes and bounds
+polling; Talkback fences stale peer and signaling callbacks. The `exam.js`
+asset hash is refreshed while acquisition and worklet bytes remain unchanged.
+No SQL/schema, wire/MEJ1, golden fixture, SVG, version or lock bytes are changed.
+
+This revised source has **NOT RUN** Elixir formatting, compilation, ExUnit,
+Credo, Dialyzer, PostgreSQL/HAPI, browser/native or physical-disk qualification.
+Prior runtime passes remain evidence only for their original commits. After
+local quality gates, commit reviewed source and refresh the selected SDK proof,
+then qualify `mf_handheld` and `mf_exam` archives with their genuine locks.
+Original Opus 0.4.0 signed provenance and approved prebuilt SRTP expectations
+remain **BLOCKED / NOT RUN**. Full Preview/all-six release and long soak gates
+cannot be substituted with source-only or private-SRTP results.
+
+## Historical initial-authoring record
+
+All dates, source dispositions and execution counts below refer to that earlier
+authoring snapshot. Consult the current checkpoint and supplied chronological
+handoff before using them as a present-day work queue or qualification result.
+
 Authoring date: 2026-12-02. Pinned parent: `5e58c0a2a568a39ec9876dda03d13ce7bba5fc00`.
 Authoritative input: revised docset README and `04_implementation_docset/` (revision5).
 The docset is not replaced by this implementation status record.

@@ -2,6 +2,7 @@ Code.require_file("support/fixtures.exs", __DIR__)
 Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
+  # Uses fixed host names and hot-reloads source with SourceBarrier.
   use ExUnit.Case, async: false
 
   alias MedEx.Storage.RootAuthority

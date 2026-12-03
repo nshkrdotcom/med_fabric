@@ -1,5 +1,6 @@
 defmodule MedFabric.ClinicalCoreFixtureTest do
-  use ExUnit.Case, async: false
+  # Explicit DB handles and unique encounter/observation IDs isolate this host.
+  use ExUnit.Case, async: true
   alias MedFabric.Domain.{Evidence, Review}
   alias MedFabric.Interop.FhirClient
   alias MedFabric.Store.{Deliveries, Encounters, Postgres, Records}

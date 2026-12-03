@@ -2,13 +2,33 @@ defmodule MedFabric.Handheld.Monitor do
   @moduledoc "Optional disposable latest-batch rendition; command persistence belongs to DeviceControl."
   use GenServer, restart: :temporary
   alias MedEx.Wire.FrameV1
+  alias MedFabric.Handheld.{Diagnostics, Spool}
 
-  def start_link({config, boot, table}),
-    do: GenServer.start_link(__MODULE__, {config, boot, table})
+  def start_link({config, boot, table}) do
+    case GenServer.start_link(__MODULE__, {self(), config, boot, table}) do
+      {:error, {:shutdown, reason}} -> {:error, reason}
+      result -> result
+    end
+  end
 
-  def init({config, boot, table}) do
+  def format_status(status), do: Diagnostics.format_status(status)
+
+  def init({caller, config, boot, table}) do
+    case register_monitor(table) do
+      :ok ->
+        {:ok, %{config: config, boot: boot, table: table, trace_bytes: trace_size(config)}}
+
+      {:error, reason} ->
+        Process.unlink(caller)
+        {:stop, {:shutdown, reason}}
+    end
+  end
+
+  defp register_monitor(table) do
     :ets.insert(table, {:monitor_owner, self()})
-    {:ok, %{config: config, boot: boot, table: table, trace_bytes: trace_size(config)}}
+    :ok
+  rescue
+    ArgumentError -> {:error, :session_unavailable}
   end
 
   def offer(pid, table, batch) when is_pid(pid) and is_list(batch) and length(batch) in 1..5 do
@@ -28,7 +48,10 @@ defmodule MedFabric.Handheld.Monitor do
 
   def offer(_, _, _), do: :ok
 
-  def handle_info(:latest, state) do
+  def handle_info(message, state),
+    do: Diagnostics.protect("monitor", state, fn -> dispatch_info(message, state) end)
+
+  defp dispatch_info(:latest, state) do
     :ets.delete(state.table, :monitor_wake)
 
     case :ets.take(state.table, :monitor_batch) do
@@ -37,7 +60,7 @@ defmodule MedFabric.Handheld.Monitor do
     end
   end
 
-  def handle_info(_, state), do: {:noreply, state}
+  defp dispatch_info(_, state), do: {:noreply, state}
 
   defp process_batch(state, at, batch) do
     if System.monotonic_time(:millisecond) - at <= 200 do
@@ -125,8 +148,7 @@ defmodule MedFabric.Handheld.Monitor do
     bytes = JSON.encode!(trace) <> "\n"
 
     if state.trace_bytes + byte_size(bytes) <= limit and
-         File.write(Path.join(state.config["spool"], "monitor-truth.jsonl"), bytes, [:append]) ==
-           :ok,
+         Spool.append_trace(state.config["spool_owner"], bytes) == :ok,
        do: %{state | trace_bytes: state.trace_bytes + byte_size(bytes)},
        else: %{state | config: Map.put(state.config, "trace_monitor", false)}
   end
@@ -145,5 +167,8 @@ defmodule MedFabric.Handheld.Monitor do
   def terminate(_, state) do
     for key <- [:monitor_owner, :monitor_batch, :monitor_wake], do: :ets.delete(state.table, key)
     :ok
+  rescue
+    # The Session owns ETS and may already have exited before its children.
+    ArgumentError -> :ok
   end
 end

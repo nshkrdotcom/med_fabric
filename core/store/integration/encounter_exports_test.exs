@@ -1,7 +1,8 @@
 Code.require_file("support/fixture.exs", __DIR__)
 
 defmodule MedFabric.Store.EncounterExportsTest do
-  use ExUnit.Case, async: false
+  # Each fixture owns its schema, deployment UUID and unnamed database pool.
+  use ExUnit.Case, async: true
   alias MedFabric.Domain.Review
   alias MedFabric.Store.{AcquisitionSessions, Deliveries, Encounters, Records}
   alias MedFabric.Store.IntegrationFixture, as: F

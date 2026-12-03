@@ -1,6 +1,7 @@
 Code.require_file("support/fixtures.exs", __DIR__)
 
 defmodule MedFabric.Exam.AcquisitionRuntimeTest do
+  # Uses the fixture's fixed Root/Registry/Writers/PubSub process names.
   use ExUnit.Case, async: false
   alias MedEx.{Receipt, Staged}
 

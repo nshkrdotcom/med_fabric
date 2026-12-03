@@ -1,7 +1,8 @@
 Code.require_file("support/fixture.exs", __DIR__)
 
 defmodule MedFabric.Store.PostgresTest do
-  use ExUnit.Case, async: false
+  # Each fixture owns its schema, deployment UUID and unnamed database pool.
+  use ExUnit.Case, async: true
   alias MedFabric.Domain.Review
   alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres, Records}
   alias MedFabric.Store.IntegrationFixture, as: F
@@ -198,6 +199,41 @@ defmodule MedFabric.Store.PostgresTest do
                "SELECT (SELECT count(*) FROM reviews),(SELECT count(*) FROM observations),(SELECT count(*) FROM outbox_deliveries)",
                []
              )
+  end
+
+  test "migration serializes one schema without blocking an independent schema", c do
+    second = F.database()
+    caller = self()
+
+    holder =
+      Task.async(fn ->
+        Postgrex.transaction(
+          c.db,
+          fn tx ->
+            assert {:ok, :ok} = Postgres.migrate(tx, c.uuid)
+            send(caller, {:migration_locked, Postgres.backend_id(tx)})
+
+            receive do
+              :release -> :ok
+            after
+              10_000 -> flunk("migration barrier was not released")
+            end
+          end,
+          timeout: 10_000
+        )
+      end)
+
+    try do
+      assert_receive {:migration_locked, backend}, 3_000
+      assert {:ok, :ok} = Postgres.migrate(second.db, second.uuid)
+      same_schema = Task.async(fn -> Postgres.migrate(c.db, c.uuid) end)
+      assert F.blocked_by?(c.db, backend)
+      send(holder.pid, :release)
+      assert {:ok, :ok} = Task.await(same_schema, 10_000)
+    after
+      send(holder.pid, :release)
+      assert {:ok, :ok} = Task.await(holder, 10_000)
+    end
   end
 
   test "explicit independent pools cannot read or mutate each other's namespace", c do

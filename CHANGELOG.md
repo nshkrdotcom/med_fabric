@@ -8,9 +8,13 @@
   pool while preserving authorization and exact transaction caller ownership.
 - Bound playback lifetime and file reads, reserve root capacity, reuse proved
   unused settlement fences and carry absolute finalization deadlines through
-  mutation/reconciliation. Defer the candidate SQL body cap until PG18 evidence.
+  mutation/reconciliation. Enforce the explicit serialized manifest body cap.
 - Require RTC 0.3.2 and complete Preview/Gateway close proofs with separate
-  cleanup budgets. Retain Opus 0.4.0 and conditional ETS behavior pending evidence.
+  cleanup budgets. Retain Opus 0.4.0 and atomically own Preview ticket rows.
+- Scope migration serialization to the target schema and preserve unknown
+  FHIR outcomes when transport raises after invocation.
+- Isolate independent tests with private owners and OTP trace sessions; keep
+  shared host, logging, environment and physical-volume tests serialized.
 - Fix explicit-context expiry; add deterministic fault, readiness and physical
   ENOSPC harnesses without changing clinical, receipt or revision-3 schema rules.
 - Replace the versioned launcher with selected qualification and exact v3

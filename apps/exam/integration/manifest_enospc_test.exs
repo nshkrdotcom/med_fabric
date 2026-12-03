@@ -1,6 +1,7 @@
 Code.require_file("support/fixtures.exs", __DIR__)
 
 defmodule MedFabric.Exam.ManifestENOSPCTest do
+  # Owns the shared host names and fills the operator-provided ext4 fault volume.
   use ExUnit.Case, async: false
 
   alias MedFabric.Exam.{

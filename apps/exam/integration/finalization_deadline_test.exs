@@ -2,6 +2,7 @@ Code.require_file("support/fixtures.exs", __DIR__)
 Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Exam.FinalizationDeadlineTest do
+  # Uses fixed host names and hot-reloads source with SourceBarrier.
   use ExUnit.Case, async: false
   alias MedEx.Storage.RootAuthority
   alias MedFabric.Exam.{AcquisitionFinalizer, AcquisitionManifest, Context, IntegrationFixtures}
@@ -90,7 +91,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
         needs_reconcile: false
       }
 
-      state = %{context: c, jobs: %{ref => job}, timer: nil, limit: 1}
+      state = %{context: c, jobs: %{ref => job}, limit: 1}
       result = {:verification_result, worker, bind.id, {:error, :verification_deadline}}
       timeout = {:verification_deadline, ref}
 
@@ -237,7 +238,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
       needs_reconcile: false
     }
 
-    s = %{context: c, jobs: %{ref => job}, timer: nil, limit: 1}
+    s = %{context: c, jobs: %{ref => job}, limit: 1}
     assert {:noreply, s} = AcquisitionFinalizer.handle_info({:verification_deadline, ref}, s)
     assert s.jobs[ref].needs_reconcile
 
@@ -300,7 +301,6 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     state = %{
       context: c,
       jobs: %{retired_ref => expired, live_ref => retained},
-      timer: nil,
       limit: 2
     }
 
@@ -341,7 +341,6 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
         assert_receive {:verification_result, ^new_worker, ^next_id, {:ok, _}}, 5_000
         assert_receive {:DOWN, new_ref, :process, ^new_worker, :normal}, 1_000
         Process.cancel_timer(state.jobs[new_ref].timer)
-        Process.cancel_timer(state.timer)
       end
     )
   end

@@ -1,4 +1,5 @@
 defmodule MedFabric.Exam.PreviewSignalTransportTest do
+  # Owns the named PreviewGateway and asserts its global signaling budget.
   use ExUnit.Case, async: false
   alias MedFabric.Exam.PreviewGateway
 

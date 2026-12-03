@@ -1,5 +1,5 @@
 defmodule FabricHexSmoke.PublishedPackagesTest do
-  use ExUnit.Case
+  use ExUnit.Case, async: true
 
   import Plug.Conn, only: [put_req_header: 3]
   alias ExWebRTC.{PeerConnection, SessionDescription}

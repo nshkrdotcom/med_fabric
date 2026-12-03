@@ -1,6 +1,7 @@
 Code.require_file("support/fixtures.exs", __DIR__)
 
 defmodule MedFabric.Exam.ReadLaneConsumersTest do
+  # Uses the fixture's fixed Root/Registry/Writers/PubSub process names.
   use ExUnit.Case, async: false
   import Phoenix.ChannelTest
   alias MedFabric.Exam

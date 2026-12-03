@@ -119,7 +119,8 @@ defmodule MedFabric.Interop.HAPILostReplyProxy do
 end
 
 defmodule MedFabric.Interop.DeviceFHIRIntegrationTest do
-  use ExUnit.Case, async: false
+  # HAPI resources, conditional identifiers and cleanup are unique per fixture.
+  use ExUnit.Case, async: true
   alias MedFabric.Interop.{FhirClient, HAPILostReplyProxy, NativeFHIRFixture}
   @moduletag timeout: 60_000
 

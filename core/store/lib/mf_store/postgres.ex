@@ -117,7 +117,14 @@ defmodule MedFabric.Store.Postgres do
       transaction(
         db,
         fn tx ->
-          query(tx, "SELECT pg_advisory_xact_lock(73160649)", [])
+          # Schema identity already scopes every migration/catalog query. Use
+          # its OID in this lock too, so independent schemas cannot starve each
+          # other's bounded bootstrap. The high word reserves our lock family.
+          query(
+            tx,
+            "SELECT pg_advisory_xact_lock((73160649::bigint << 32) | oid::bigint) FROM pg_catalog.pg_namespace WHERE nspname=current_schema()",
+            []
+          )
 
           tables =
             query(

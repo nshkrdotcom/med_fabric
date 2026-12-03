@@ -4,39 +4,20 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   alias MedFabric.Exam.{AcquisitionManifest, DeviceRootLock, LogPrivacy}
   alias MedFabric.Store.AcquisitionSessions, as: S
 
-  @wake_table __MODULE__.Wake
   @verification_ms 300_000
 
   def start_link(context),
     do: GenServer.start_link(__MODULE__, context, name: Map.get(context, :finalizer, __MODULE__))
 
-  def wake(context) do
-    if pid = GenServer.whereis(Map.get(context, :finalizer, __MODULE__)) do
-      if :ets.insert_new(@wake_table, {pid}), do: send(pid, :wake)
-    end
-
-    :ok
-  rescue
-    ArgumentError -> :ok
-  end
-
   def init(context) do
     limit = Map.get(context, :verification_workers, 2)
     unless limit in 1..8, do: raise(ArgumentError, "invalid verification concurrency")
-    :ets.new(@wake_table, [:named_table, :public, :set])
-    {:ok, %{context: context, jobs: %{}, timer: nil, limit: limit}, {:continue, :scan}}
+    {:ok, %{context: context, jobs: %{}, limit: limit}, {:continue, :scan}}
   end
 
   def handle_continue(:scan, s), do: scan(s)
 
-  def handle_info(:wake, s) do
-    :ets.delete(@wake_table, self())
-    # A wake never adds a second scan timer or retries retained DB work faster
-    # than the existing one-second tick, even during an outage.
-    if s.timer, do: {:noreply, s}, else: scan(s)
-  end
-
-  def handle_info(:scan, s), do: scan(%{s | timer: nil})
+  def handle_info(:scan, s), do: scan(s)
 
   def handle_info({:verification_result, pid, id, result}, s) do
     case Enum.find(s.jobs, fn {_, job} -> job.pid == pid and job.id == id end) do
@@ -217,6 +198,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
         %{acc | jobs: Map.put(acc.jobs, ref, job)}
       end)
 
-    {:noreply, %{s | timer: s.timer || Process.send_after(self(), :scan, 1_000)}}
+    Process.send_after(self(), :scan, 1_000)
+    {:noreply, s}
   end
 end

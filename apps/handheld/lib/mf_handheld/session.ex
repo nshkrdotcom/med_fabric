@@ -25,7 +25,10 @@ defmodule MedFabric.Handheld.Session do
     Wire
   }
 
+  alias MedFabric.Handheld.Spool.Metadata
+
   @frozen_phases ~w(settlement_pending finalizing sealed verification_blocked integrity_blocked)
+  @max_events Metadata.max_records()
 
   @doc "Pure connection and source lifecycle; durable recording truth remains in the spool and host journal."
   def transition(state, event, now) when is_map(state) and is_integer(now) do
@@ -90,7 +93,7 @@ defmodule MedFabric.Handheld.Session do
   end
 
   defp valid_final_inventory(inventory)
-       when is_list(inventory) and length(inventory) <= 100_000 do
+       when is_list(inventory) and length(inventory) <= @max_events do
     valid =
       Enum.all?(inventory, fn
         [id, digest] -> ContractRules.id?(id) and ContractRules.digest?(digest)
@@ -104,7 +107,10 @@ defmodule MedFabric.Handheld.Session do
 
   defp valid_final_inventory(_), do: {:error, :invalid_final_inventory}
 
-  def run(config, profile) when profile in ["paired_exam", "plx_spot_check"] do
+  def run(config, profile) do
+    unless profile in ["paired_exam", "plx_spot_check"],
+      do: raise(ArgumentError, "invalid Handheld profile")
+
     :ok = validate_config(config)
     root = Path.join(config["spool_root"], config["acquisition"])
     identity = load_identity(config, profile, root)
@@ -122,6 +128,18 @@ defmodule MedFabric.Handheld.Session do
       stop_resources(resources)
       :ets.delete(hub)
     end
+  rescue
+    error ->
+      Diagnostics.warning("session", error, __STACKTRACE__)
+      exit(Diagnostics.shutdown_reason(error))
+  catch
+    :exit, cause ->
+      Diagnostics.warning("session", cause, __STACKTRACE__)
+      exit(Diagnostics.shutdown_reason(cause))
+
+    kind, cause ->
+      Diagnostics.warning("session", {kind, cause}, __STACKTRACE__)
+      exit(Diagnostics.shutdown_reason({kind, cause}))
   end
 
   defp validate_config(config) do
@@ -218,14 +236,13 @@ defmodule MedFabric.Handheld.Session do
     root = config["spool"]
     # Hold the session root, but never open waveform queues, alter their ACKs,
     # generate a new event inventory or restart capture after the host froze.
-    {:ok, _} =
+    {:ok, root_owner} =
       Supervisor.start_child(
         resources,
-        %{
-          id: :session_root,
-          start: {Spool, :start_link, [[root: root, queue: "root", limit: 67_108_864]]},
-          restart: :temporary
-        }
+        Supervisor.child_spec(
+          {Spool, root: root, queue: "root", limit: 67_108_864},
+          id: :session_root
+        )
       )
 
     deadline = System.monotonic_time(:millisecond) + 65_000
@@ -235,7 +252,7 @@ defmodule MedFabric.Handheld.Session do
     outcome = connect(config, sources, %{}, nil, hub, state)
     if match?({:error, _}, outcome), do: Diagnostics.warning("session", outcome)
     report = session_report(config, outcome, %{})
-    Spool.write!(Path.join(root, "result.json"), JSON.encode!(report))
+    :ok = Spool.write_metadata(root_owner, "result.json", JSON.encode!(report))
     report
   end
 
@@ -245,13 +262,13 @@ defmodule MedFabric.Handheld.Session do
     {:ok, root_owner} =
       Supervisor.start_child(
         resources,
-        %{
-          id: :session_root,
-          start: {Spool, :start_link, [[root: root, queue: "root", limit: 67_108_864]]},
-          restart: :temporary
-        }
+        Supervisor.child_spec(
+          {Spool, root: root, queue: "root", limit: 67_108_864},
+          id: :session_root
+        )
       )
 
+    config = Map.put(config, "spool_owner", root_owner)
     {:ok, quotas} = spool_quotas(config, sources)
 
     spool =
@@ -259,21 +276,15 @@ defmodule MedFabric.Handheld.Session do
         {:ok, pid} =
           Supervisor.start_child(
             resources,
-            %{
-              id: {:queue, name},
-              start:
-                {Spool, :start_link,
-                 [
-                   [
-                     root: root,
-                     root_owner: root_owner,
-                     queue: name,
-                     limit: bytes,
-                     record_limit: records
-                   ]
-                 ]},
-              restart: :temporary
-            }
+            Supervisor.child_spec(
+              {Spool,
+               root: root,
+               root_owner: root_owner,
+               queue: name,
+               limit: bytes,
+               record_limit: records},
+              id: {:queue, name}
+            )
           )
 
         {name, pid}
@@ -302,15 +313,17 @@ defmodule MedFabric.Handheld.Session do
       end
 
     unless resuming do
-      Spool.write!(
-        Path.join(root, "identity.json"),
-        JSON.encode!(
-          Map.take(config, ~w(encounter device acquisition profile boot origin_us api_revision))
+      :ok =
+        Spool.write_metadata(
+          root_owner,
+          "identity.json",
+          JSON.encode!(
+            Map.take(config, ~w(encounter device acquisition profile boot origin_us api_revision))
+          )
         )
-      )
     end
 
-    mark_source_start(config, spool, sources, marker, resuming)
+    mark_source_start(config, spool, sources, resuming)
 
     session_deadline =
       System.monotonic_time(:millisecond) +
@@ -342,7 +355,7 @@ defmodule MedFabric.Handheld.Session do
 
     report = session_report(config, outcome, spool)
 
-    Spool.write!(Path.join(root, "result.json"), JSON.encode!(report))
+    :ok = Spool.write_metadata(root_owner, "result.json", JSON.encode!(report))
     report
   end
 
@@ -799,7 +812,7 @@ defmodule MedFabric.Handheld.Session do
       {:ok, _} = PLXAdapter.features(PLXPeripheral.read_features())
       provisional = PLXPeripheral.provisional_notification(peripheral)
       {:ok, %{measurement_status: %{set: [:ongoing]}}} = PLXAdapter.continuous(provisional)
-      Spool.write!(Path.join(config["spool"], "provisional.bin"), provisional)
+      :ok = Spool.write_metadata(config["spool_owner"], "provisional.bin", provisional)
       {peripheral, {:indications, records}} = PLXPeripheral.racp(peripheral, <<1, 1>>)
 
       {entries, _} =
@@ -810,7 +823,7 @@ defmodule MedFabric.Handheld.Session do
         end)
 
       {_, <<6, 0, 1, 1>>} = PLXPeripheral.complete(peripheral)
-      Spool.write!(file, JSON.encode!(entries))
+      :ok = Spool.write_metadata(config["spool_owner"], "inventory.json", JSON.encode!(entries))
     end
   end
 
@@ -929,7 +942,8 @@ defmodule MedFabric.Handheld.Session do
         Supervisor.start_child(
           resources,
           {DeviceControl,
-           {%{"spool" => config["spool"], "source" => source}, config["boot"], hub}}
+           {config |> Map.take(~w(spool spool_owner)) |> Map.put("source", source),
+            config["boot"], hub}}
         )
 
       pid
@@ -1055,7 +1069,7 @@ defmodule MedFabric.Handheld.Session do
   defp spool_quotas(config, sources) do
     maxima =
       if sources == %{},
-        do: [{"events", 67_108_864, 100_000}],
+        do: [{"events", 67_108_864, @max_events}],
         else: [{"audio", 62_914_560, 90_000}, {"ecg", 4_194_304, 10_000}]
 
     selected = config["spool_limits"] || %{}
@@ -1112,7 +1126,8 @@ defmodule MedFabric.Handheld.Session do
       case Supervisor.start_child(
              resources,
              {Monitor,
-              {Map.take(config, ~w(spool trace_monitor trace_limit_bytes)), config["boot"], hub}}
+              {Map.take(config, ~w(spool spool_owner trace_monitor trace_limit_bytes)),
+               config["boot"], hub}}
            ) do
         {:ok, pid} ->
           pid
@@ -1124,12 +1139,17 @@ defmodule MedFabric.Handheld.Session do
     end
   end
 
-  defp mark_source_start(config, spool, sources, marker, resuming) do
+  defp mark_source_start(config, spool, sources, resuming) do
     if resuming do
       for {name, {_, spec}} <- sources,
           do: :ok = Paired.interrupt_after_restart(config, spool[name], name, spec)
     else
-      Spool.write!(marker, JSON.encode!(Map.take(config, ~w(boot acquisition api_revision))))
+      :ok =
+        Spool.write_metadata(
+          config["spool_owner"],
+          "source_started.json",
+          JSON.encode!(Map.take(config, ~w(boot acquisition api_revision)))
+        )
     end
   end
 

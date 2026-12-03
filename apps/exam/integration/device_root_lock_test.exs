@@ -1,12 +1,8 @@
 Code.require_file("support/fixtures.exs", __DIR__)
 
 defmodule MedFabric.Exam.DeviceRootLockTest do
-  use ExUnit.Case, async: false
-
-  setup context do
-    if dir = context[:tmp_dir], do: on_exit(fn -> File.rm_rf!(dir) end)
-    :ok
-  end
+  # Every owner and contender is a child VM using this test's private root.
+  use ExUnit.Case, async: true
 
   alias MedEx.StreamWriter
   alias MedFabric.Exam.DeviceRootLock

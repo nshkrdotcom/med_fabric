@@ -2,7 +2,11 @@
 
 The release preserves v3 evidence and schema bytes. The changes below are source
 contracts; their numeric budgets require the host measurements listed here.
-Small-fixture integration runs exercise the shipped query. Maximum-size concurrent playback still requires the host measurements below.
+The supplied `00042` and `00043` worklogs report successful maximum-size runs
+for all three variants at the prior release heads. Those reports do not qualify
+later source changes. Their slow-reader reports also have no PostgreSQL backend
+sample PIDs, so backend resident-memory evidence remains incomplete. Re-run the
+measurements below against the revised source and collect identified backends.
 
 ## Playback and SQL body budget
 
@@ -40,12 +44,13 @@ The conservative transfer bound depends on the following properties.
    cap applies to the SQL text representation. The harness records actual
    `jsonb_send` length and a single-column DataRow calculation separately.
 
-This is a derivation of a candidate, **not PostgreSQL 18 qualification**.
-A12 remains blocked until the pinned PostgreSQL/Postgrex pair verifies the
-escaping assumptions, high-expansion and highly compressible cases, and maximum
-legal v3 evidence. Do not claim the cap, two-reader resident memory, backend
-cost or response retention are proven from these source calculations. Adjust
-and requalify the accounting reservation if actual costs require it.
+This derivation alone is **not PostgreSQL 18 qualification**. Preserve the
+reported prior results separately from revised-source evidence. The pinned
+PostgreSQL/Postgrex pair must verify the escaping assumptions, high-expansion
+and highly compressible cases, and maximum legal v3 evidence. Backend cost and
+response retention need actual observations in addition to successful byte and
+concurrency checks. Adjust and requalify the accounting reservation if actual
+costs require it.
 
 ### Available measurement commands
 
@@ -197,10 +202,12 @@ qualifies Fabric playback, database behavior or release artifacts.
 
 Run `integration/playback_budget_test.exs` against the shipped Store query
 and normal callback, and `integration/manifest_read_fault_test.exs` for file
-replacement races. The 48 MiB playback scenario is still open. Prior fixture
-promotion hit the production SQL deadline before HTTP measurement began.
-Record actual maximum-fixture promotion, concurrent transfer, capture
-progress, request lifetime and resource peaks before closing A12.
+replacement races. The original 48 MiB fixture hit the SQL deadline before
+HTTP measurement; the later `00042`/`00043` worklogs report successful larger
+fixtures at the supplied heads. The revised source still needs fresh evidence
+of maximum-fixture promotion, concurrent transfer, capture progress, request
+lifetime and resource peaks, including identified PostgreSQL backends, before
+closing A12 for this revision.
 
 ## Settlement and job deadlines
 
@@ -215,8 +222,10 @@ rollback receipt. Cleanup uses its independent bounded retirement wait.
 The coordinator retains a job until its locked phase decision is confirmed,
 its actual worker is DOWN, and the root proves reservation/gate retirement.
 Reconciliation runs once per one-second scan, before computing capacity for
-new jobs. Wakes coalesce and stale timer/result/DOWN messages cannot release a
-replacement job. Unknown root/proof or physical cleanup keeps the job charged.
+new jobs. One scan timer owns that cadence; committed state is discovered on
+the next tick without a separate wake queue or global wake table. Stale
+result/DOWN messages cannot release a replacement job. Unknown root/proof or
+physical cleanup keeps the job charged.
 
 A playback-only refusal does not spend verification attempts. A committed,
 unused settlement row can be reused only after SDK lock-backed absence of its

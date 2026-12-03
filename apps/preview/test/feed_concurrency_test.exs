@@ -1,6 +1,7 @@
 Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Preview.FeedConcurrencyTest do
+  # Recompiles Feed with SourceBarrier and restarts application-owned Feed.
   use ExUnit.Case, async: false
   alias MedEx.Wire.FrameV1
   alias MedFabric.Preview.{Capability, Feed}

@@ -2,6 +2,7 @@ Code.require_file("support/fixtures.exs", __DIR__)
 Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Exam.BackgroundIsolationTest do
+  # Uses fixed host names and hot-reloads source with SourceBarrier.
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
   alias MedFabric.Domain.{Evidence, Review}
@@ -117,10 +118,10 @@ defmodule MedFabric.Exam.BackgroundIsolationTest do
   test "rest_for_one repeats schema and recovery before exposing an endpoint", c do
     module = MedFabric.Exam.Application
     supervisor = Process.whereis(MedFabric.Exam.Supervisor)
-    needle = ":ok = AcquisitionManifest.recover(Exam.context())"
+    needle = ":ok = AcquisitionRecovery.startup(Exam.context())"
 
     replacement =
-      ":ok = MedFabric.SourceBarrier.pause(:recovery_ready, AcquisitionManifest.recover(Exam.context()))"
+      ":ok = MedFabric.SourceBarrier.pause(:recovery_ready, AcquisitionRecovery.startup(Exam.context()))"
 
     MedFabric.SourceBarrier.with_source(module, [{needle, replacement}], fn ->
       MedFabric.SourceBarrier.arm(:recovery_ready, supervisor)

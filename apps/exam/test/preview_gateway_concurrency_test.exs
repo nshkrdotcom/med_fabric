@@ -1,6 +1,7 @@
 Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Exam.PreviewGatewayConcurrencyTest do
+  # Recompiles PreviewGateway with SourceBarrier and owns its named ETS table.
   use ExUnit.Case, async: false
   alias MedEx.Wire.FrameV1
   alias MedFabric.Exam.PreviewGateway, as: Gateway

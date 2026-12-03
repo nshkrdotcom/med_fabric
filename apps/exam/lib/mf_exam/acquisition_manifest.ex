@@ -6,9 +6,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   alias MedFabric.Domain.DeviceMeasurement
 
   alias MedFabric.Exam.{
-    AcquisitionFinalizer,
     AcquisitionIngress,
-    AcquisitionRecovery,
     ClockObservations,
     Context,
     DeviceRootLock,
@@ -38,31 +36,19 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         "capturing" ->
           begin_finalization(context, bind, final)
 
-        phase when phase in ["settlement_pending", "finalizing"] ->
-          # Polling observes DB state. The scanner owns unique work admission.
-          {:ok, status}
-
         _ ->
+          # Polling observes DB state. The scanner owns unique work admission.
           {:ok, status}
       end
     end
   end
 
   defp begin_finalization(context, bind, final) do
-    with {:ok, pending} <-
-           S.accept_final(context.db, bind, final, ClockObservations.wall_mapping()) do
-      AcquisitionFinalizer.wake(context)
-      {:ok, pending}
-    end
-  end
-
-  def recover(context) do
-    AcquisitionRecovery.startup(context)
+    S.accept_final(context.db, bind, final, ClockObservations.wall_mapping())
   end
 
   def settle_interrupted(context, id) do
     with {:ok, _} <- S.finish_expiry(context.db, id, ClockObservations.wall_mapping()) do
-      AcquisitionFinalizer.wake(context)
       {:ok, %{phase: "settlement_pending"}}
     end
   end

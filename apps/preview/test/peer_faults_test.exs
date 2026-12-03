@@ -1,6 +1,7 @@
 Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Preview.PeerFaultsTest do
+  # Recompiles Peer/Feed and observes VM-wide native peers and ports.
   use ExUnit.Case, async: false
   alias ExWebRTC.{PeerConnection, SessionDescription}
   alias MedEx.Wire.FrameV1
