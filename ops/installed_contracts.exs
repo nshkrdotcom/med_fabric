@@ -21,50 +21,62 @@ defmodule MedFabric.InstalledContracts do
     ]
 
     for {module, name, arity} <- sdk ++ required(role), do: exported!(module, name, arity)
-
-    for {module, name, arity} <-
-          [
-            {MedEx.StreamWriter, :preflight, 1},
-            {MedEx.StreamSpec, :bytes_per_value, 1},
-            {MedEx.Storage.File, :read_verified_index, 3}
-          ] ++ retired(role) do
-      Code.ensure_loaded!(module)
-
-      if function_exported?(module, name, arity),
-        do: raise("Retired installed export #{inspect({module, name, arity})}")
-    end
-
-    for module <- removed(role) do
-      if Code.ensure_loaded?(module),
-        do: raise("Removed module remains installed: #{inspect(module)}")
-    end
-
-    app = String.to_existing_atom("mf_" <> role)
-
-    for package <- [:med_ex, app] do
-      case Application.load(package) do
-        :ok -> :ok
-        {:error, {:already_loaded, ^package}} -> :ok
-      end
-
-      root = Path.expand("deps/#{package}") <> "/"
-
-      for module <- Application.spec(package, :modules) do
-        Code.ensure_loaded!(module)
-
-        source =
-          module.module_info(:compile) |> Keyword.fetch!(:source) |> to_string() |> Path.expand()
-
-        unless String.starts_with?(source, root),
-          do: raise("Module compiled outside installed archive: #{inspect(module)}")
-      end
-    end
-
+    verify_retired!(role)
+    verify_removed!(role)
+    verify_installed_sources!(String.to_existing_atom("mf_" <> role))
     tests(role, rest)
     IO.puts("Installed #{role} contract and module origins verified")
   end
 
   def run(_), do: raise("Expected exam|handheld|preview [tests|enospc FABRIC_SOURCE]")
+
+  defp verify_retired!(role) do
+    retired_list =
+      [
+        {MedEx.StreamWriter, :preflight, 1},
+        {MedEx.StreamSpec, :bytes_per_value, 1},
+        {MedEx.Storage.File, :read_verified_index, 3}
+      ] ++ retired(role)
+
+    for {module, name, arity} <- retired_list do
+      Code.ensure_loaded!(module)
+
+      if function_exported?(module, name, arity),
+        do: raise("Retired installed export #{inspect({module, name, arity})}")
+    end
+  end
+
+  defp verify_removed!(role) do
+    for module <- removed(role) do
+      if Code.ensure_loaded?(module),
+        do: raise("Removed module remains installed: #{inspect(module)}")
+    end
+  end
+
+  defp verify_installed_sources!(app) do
+    for package <- [:med_ex, app] do
+      load_package!(package)
+      root = Path.expand("deps/#{package}") <> "/"
+      Enum.each(Application.spec(package, :modules), &verify_module_source!(&1, root))
+    end
+  end
+
+  defp load_package!(package) do
+    case Application.load(package) do
+      :ok -> :ok
+      {:error, {:already_loaded, ^package}} -> :ok
+    end
+  end
+
+  defp verify_module_source!(module, root) do
+    Code.ensure_loaded!(module)
+
+    source =
+      module.module_info(:compile) |> Keyword.fetch!(:source) |> to_string() |> Path.expand()
+
+    unless String.starts_with?(source, root),
+      do: raise("Module compiled outside installed archive: #{inspect(module)}")
+  end
 
   defp exported!(module, name, arity) do
     Code.ensure_loaded!(module)

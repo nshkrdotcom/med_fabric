@@ -3,9 +3,11 @@ Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Exam.FinalizationDeadlineTest do
   use ExUnit.Case, async: false
-  alias MedFabric.Exam.{AcquisitionManifest, AcquisitionFinalizer, Context, IntegrationFixtures}
+  alias MedEx.Storage.RootAuthority
+  alias MedFabric.Exam.{AcquisitionFinalizer, AcquisitionManifest, Context, IntegrationFixtures}
   alias MedFabric.SourceBarrier
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.Postgres
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
   test "expired admission consumes neither a root slot nor a verification attempt", %{
@@ -179,7 +181,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
 
     locker =
       Task.async(fn ->
-        MedFabric.Store.Postgres.transaction(Context.effects(c), fn tx ->
+        Postgres.transaction(Context.effects(c), fn tx ->
           S.rows(tx, "SELECT pg_advisory_xact_lock(63060501)", [])
           send(parent, :locked)
 
@@ -365,7 +367,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
 
     {:ok, root} =
       IntegrationFixtures.run_owned(fn ->
-        MedEx.Storage.RootAuthority.request(c.root_owner, c.artifact_dir)
+        RootAuthority.request(c.root_owner, c.artifact_dir)
       end)
 
     %{

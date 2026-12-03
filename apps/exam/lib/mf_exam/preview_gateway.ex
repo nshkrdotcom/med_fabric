@@ -129,28 +129,32 @@ defmodule MedFabric.Exam.PreviewGateway do
     case :ets.lookup(@slots, token) do
       [{^token, version, _key, _bind, spec, _owner, expires, _latest, ready}]
       when t < expires and spec.source_epoch == source_epoch ->
-        spec_replace = [
-          {
-            {token, version, :"$1", :"$2", :"$3", :"$4", :_, :_, :"$5"},
-            [],
-            [
-              {{{:const, token}, version + 1, :"$1", :"$2", :"$3", :"$4", t + 30_000,
-                {:const, {t, raw}}, true}}
-            ]
-          }
-        ]
-
-        case :ets.select_replace(@slots, spec_replace) do
-          1 ->
-            if not ready, do: send(__MODULE__, {:ready, token})
-            :ok
-
-          0 ->
-            publish_slot(token, source_epoch, raw, attempts - 1)
-        end
+        replace_publish_slot(token, version, source_epoch, raw, t, ready, attempts)
 
       _ ->
         :ok
+    end
+  end
+
+  defp replace_publish_slot(token, version, source_epoch, raw, t, ready, attempts) do
+    spec_replace = [
+      {
+        {token, version, :"$1", :"$2", :"$3", :"$4", :_, :_, :"$5"},
+        [],
+        [
+          {{{:const, token}, version + 1, :"$1", :"$2", :"$3", :"$4", t + 30_000,
+            {:const, {t, raw}}, true}}
+        ]
+      }
+    ]
+
+    case :ets.select_replace(@slots, spec_replace) do
+      1 ->
+        if not ready, do: send(__MODULE__, {:ready, token})
+        :ok
+
+      0 ->
+        publish_slot(token, source_epoch, raw, attempts - 1)
     end
   end
 

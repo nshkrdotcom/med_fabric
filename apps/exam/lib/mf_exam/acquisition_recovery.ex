@@ -2,6 +2,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   @moduledoc "Operator recovery of an already blocked namespace using actual quiescent journals, installed manifests and an authoritative later DB/WAL inventory."
   alias MedEx.{CanonicalJSON, Receipt, Serialization}
   alias MedEx.Storage.File, as: Storage
+  alias MedEx.Storage.RootAuthority
   alias MedFabric.Exam.{AcquisitionIngress, AcquisitionManifest, Context, DeviceRootLock}
   alias MedFabric.Store.{AcquisitionSessions, Recovery}
 
@@ -89,7 +90,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   defp with_catalog(context, fun) do
     with {:ok, catalog} <- Recovery.artifact_catalog(context.db),
          {:ok, %{root: root, token: token}} <-
-           MedEx.Storage.RootAuthority.request(context.root_owner, context.artifact_dir),
+           RootAuthority.request(context.root_owner, context.artifact_dir),
          {:ok, held} <- gates(context, catalog) do
       result =
         with :ok <- namespace(context, catalog),

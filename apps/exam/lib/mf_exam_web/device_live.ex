@@ -5,7 +5,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
   alias MedFabric.Exam
   alias MedFabric.Exam.{AcquisitionManifest, AcquisitionWorkflow, Context}
   alias MedFabric.ExamWeb.ProxyIdentity
-  alias MedFabric.Store.{DeviceCommands, DeviceSessions, Encounters}
+  alias MedFabric.Store.{AcquisitionSessions, DeviceCommands, DeviceSessions, Encounters}
 
   def mount(
         %{"encounter_id" => enc},
@@ -117,7 +117,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
              id,
              s.assigns.actor,
              digest,
-             MedFabric.Store.AcquisitionSessions.manifest_body_limit()
+             AcquisitionSessions.manifest_body_limit()
            ) do
       {:noreply, assign(s, opened_evidence: %{{id, digest} => manifest}, message: nil)}
     else
@@ -139,7 +139,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
                id,
                s.assigns.actor,
                row.digest,
-               MedFabric.Store.AcquisitionSessions.manifest_body_limit()
+               AcquisitionSessions.manifest_body_limit()
              ) do
         AcquisitionWorkflow.band(manifest, index)
       else

@@ -1,7 +1,7 @@
 defmodule MedFabric.Exam.PlaybackAdmissionTest do
   use ExUnit.Case, async: false
-  alias MedFabric.Exam.{AcquisitionWorkflow, DeviceRootLock}
   alias MedEx.Storage.RootAuthority
+  alias MedFabric.Exam.{AcquisitionWorkflow, DeviceRootLock}
   @unit 536_870_912
   @uuid "00000000-0000-4000-8000-000000000002"
 

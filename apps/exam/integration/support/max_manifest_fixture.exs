@@ -7,6 +7,8 @@
 # database, empty artifact root and empty mode0700 output directory.
 defmodule MedFabric.Exam.MaximumManifestFixture do
   alias MedEx.{CanonicalJSON, IntegritySpan, Receipt, Serialization, StreamSpec, StreamWriter}
+  alias MedEx.Format.Wav
+  alias MedEx.Storage.EffectiveUID
   alias MedEx.Storage.File, as: Storage
   alias MedEx.Wire.FrameV1
 
@@ -18,8 +20,8 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
     DeviceRootLock
   }
 
-  alias MedFabric.Store.{DeviceSessions, Encounters, Postgres}
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.{DeviceSessions, Encounters, Postgres}
   @snapshot 16_777_216
   @closure 65_536
   @index 16_777_216
@@ -354,7 +356,7 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
     {:ok, raw} = Storage.read_verified_segment(reader, first.first_sample, expected)
 
     {:ok, header, pad} =
-      MedEx.Format.Wav.header(
+      Wav.header(
         spec.encoding,
         length(spec.channels),
         elem(spec.sample_rate, 0),
@@ -653,10 +655,21 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
   defp probe_loop(c, output, capture, id, control, verification, progress) do
     verification = verification_tick(c, output, verification)
     progress = observed_capture_progress(capture, progress)
+    sample = probe_sample(c, capture, control, verification, progress)
+    atomic_private!(Path.join(output, "playback_probe.json"), JSON.encode!(sample))
+    control = poll_control_request(c, output, id, control)
+
+    receive do
+    after
+      10 -> probe_loop(c, output, capture, id, control, verification, progress)
+    end
+  end
+
+  defp probe_sample(c, capture, control, verification, progress) do
     state = :sys.get_state(c.root_owner)
     memory = Map.new(:erlang.memory())
 
-    sample = %{
+    %{
       schema: "medfabric.playback-probe.v1",
       at_ms: System.system_time(:millisecond),
       beam_os_pid: String.to_integer(System.pid()),
@@ -678,70 +691,52 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
       beam_total_bytes: memory.total,
       beam_process_count: :erlang.system_info(:process_count),
       beam_port_count: :erlang.system_info(:port_count),
-      mailbox_messages:
-        Enum.reduce(Process.list(), 0, fn pid, sum ->
-          case Process.info(pid, :message_queue_len) do
-            {:message_queue_len, n} -> sum + n
-            _ -> sum
-          end
-        end),
-      fd_count:
-        case File.ls("/proc/self/fd") do
-          {:ok, names} -> length(names)
-          _ -> nil
-        end,
+      mailbox_messages: total_mailbox_messages(),
+      fd_count: open_fd_count(),
       control: control,
       classification: "test host probe; not production telemetry or qualification"
     }
+  end
 
-    atomic_private!(Path.join(output, "playback_probe.json"), JSON.encode!(sample))
-
-    control =
-      case File.read(Path.join(output, "playback_control_request.json")) do
-        {:ok, bytes} ->
-          %{"action" => "urgent_stop", "request_id" => request} = JSON.decode!(bytes)
-          true = is_binary(request) and byte_size(request) in 1..96
-          File.rm!(Path.join(output, "playback_control_request.json"))
-          {elapsed, result} = :timer.tc(fn -> S.stop(c.db, "encounter", id, "clinician") end)
-          value = %{request_id: request, elapsed_us: elapsed, ok: match?({:ok, _}, result)}
-          atomic_private!(Path.join(output, "playback_control_result.json"), JSON.encode!(value))
-          value
-
-        {:error, :enoent} ->
-          control
-
-        error ->
-          raise "control request unreadable: #{inspect(error)}"
+  defp total_mailbox_messages do
+    Enum.reduce(Process.list(), 0, fn pid, sum ->
+      case Process.info(pid, :message_queue_len) do
+        {:message_queue_len, n} -> sum + n
+        _ -> sum
       end
+    end)
+  end
 
-    receive do
-    after
-      10 -> probe_loop(c, output, capture, id, control, verification, progress)
+  defp open_fd_count do
+    case File.ls("/proc/self/fd") do
+      {:ok, names} -> length(names)
+      _ -> nil
+    end
+  end
+
+  defp poll_control_request(c, output, id, control) do
+    case File.read(Path.join(output, "playback_control_request.json")) do
+      {:ok, bytes} ->
+        %{"action" => "urgent_stop", "request_id" => request} = JSON.decode!(bytes)
+        true = is_binary(request) and byte_size(request) in 1..96
+        File.rm!(Path.join(output, "playback_control_request.json"))
+        {elapsed, result} = :timer.tc(fn -> S.stop(c.db, "encounter", id, "clinician") end)
+        value = %{request_id: request, elapsed_us: elapsed, ok: match?({:ok, _}, result)}
+        atomic_private!(Path.join(output, "playback_control_result.json"), JSON.encode!(value))
+        value
+
+      {:error, :enoent} ->
+        control
+
+      error ->
+        raise "control request unreadable: #{inspect(error)}"
     end
   end
 
   defp verification_tick(c, output, %{state: "pending"} = verification) do
     case File.read(Path.join(output, "playback_verification_request.json")) do
       {:ok, bytes} ->
-        %{"action" => "start_verification", "request_id" => request, "acquisition" => acquisition} =
-          JSON.decode!(bytes)
-
-        true =
-          acquisition == verification.id and is_binary(request) and byte_size(request) in 1..96
-
-        File.rm!(Path.join(output, "playback_verification_request.json"))
-        parent = self()
-        deadline = now() + 300_000
-
-        {pid, ref} =
-          spawn_monitor(fn ->
-            {elapsed, result} =
-              :timer.tc(fn -> AcquisitionManifest.run(c, acquisition, deadline) end)
-
-            send(parent, {:fixture_verification_result, self(), result, elapsed})
-          end)
-
-        %{verification | state: "running", pid: pid, ref: ref, request_id: request}
+        start_verification_worker(c, output, verification, bytes)
 
       {:error, :enoent} ->
         verification
@@ -749,6 +744,24 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
       error ->
         raise "verification request unreadable: #{inspect(error)}"
     end
+  end
+
+  defp start_verification_worker(c, output, verification, bytes) do
+    %{"action" => "start_verification", "request_id" => request, "acquisition" => acquisition} =
+      JSON.decode!(bytes)
+
+    true = acquisition == verification.id and is_binary(request) and byte_size(request) in 1..96
+    File.rm!(Path.join(output, "playback_verification_request.json"))
+    parent = self()
+    deadline = now() + 300_000
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        {elapsed, result} = :timer.tc(fn -> AcquisitionManifest.run(c, acquisition, deadline) end)
+        send(parent, {:fixture_verification_result, self(), result, elapsed})
+      end)
+
+    %{verification | state: "running", pid: pid, ref: ref, request_id: request}
   end
 
   defp verification_tick(_c, output, %{state: "running", pid: pid, ref: ref} = verification) do
@@ -858,7 +871,7 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
   defp now, do: System.monotonic_time(:millisecond)
 
   defp private_json!(path) do
-    {:ok, uid} = MedEx.Storage.EffectiveUID.resolve()
+    {:ok, uid} = EffectiveUID.resolve()
     {:ok, %{type: :regular, uid: ^uid, mode: mode, size: size}} = File.lstat(path)
     true = Bitwise.band(mode, 0o077) == 0 and size in 1..65_536
     File.read!(path) |> JSON.decode!()
@@ -866,7 +879,7 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
 
   defp private_empty_dir!(path) do
     path = Path.expand(path)
-    {:ok, uid} = MedEx.Storage.EffectiveUID.resolve()
+    {:ok, uid} = EffectiveUID.resolve()
     {:ok, %{type: :directory, uid: ^uid, mode: mode}} = File.lstat(path)
     true = Bitwise.band(mode, 0o077) == 0
     [] = File.ls!(path)

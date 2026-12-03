@@ -4,6 +4,7 @@ Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
 defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
   use ExUnit.Case, async: false
 
+  alias MedEx.Storage.RootAuthority
   alias MedFabric.Domain.Evidence
   alias MedFabric.Domain.Review
   alias MedFabric.Exam.AcquisitionIngress
@@ -158,7 +159,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
 
     {:ok, %{root: owned_root, token: token}} =
       F.run_owned(fn ->
-        MedEx.Storage.RootAuthority.request(c.root_owner, c.artifact_dir)
+        RootAuthority.request(c.root_owner, c.artifact_dir)
       end)
 
     proof = %{
@@ -212,7 +213,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
 
     {:ok, authority} =
       F.run_owned(fn ->
-        MedEx.Storage.RootAuthority.request(c.root_owner, c.artifact_dir)
+        RootAuthority.request(c.root_owner, c.artifact_dir)
       end)
 
     proof = %{

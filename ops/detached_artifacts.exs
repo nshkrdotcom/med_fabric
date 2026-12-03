@@ -3,6 +3,7 @@ Code.require_file("archive_registry.exs", Path.expand("../build_support", __DIR_
 defmodule MedFabric.DetachedArtifacts do
   @moduledoc false
   import Bitwise
+  alias MedEx.Build.ArchiveRegistry
 
   @family ~w(med_ex med_ex_opus med_ex_rtc mf_exam mf_handheld mf_preview)
   @private ~w(med_core med_capture med_ex_maintainer mf_domain mf_store mf_interop med_fabric_workspace weld mix_workspace_ops blitz)
@@ -63,8 +64,7 @@ defmodule MedFabric.DetachedArtifacts do
 
       locks = Enum.uniq(supplied ++ released)
 
-      packages =
-        MedEx.Build.ArchiveRegistry.locked_registry_packages!(locks, inputs["expected_keys"])
+      packages = ArchiveRegistry.locked_registry_packages!(locks, inputs["expected_keys"])
 
       archives =
         Map.new(inputs["packages"], fn {name, entry} ->
@@ -83,7 +83,7 @@ defmodule MedFabric.DetachedArtifacts do
         optimized: false
       }
 
-      MedEx.Build.ArchiveRegistry.run!(ctx, archives, packages, fn env, _archives, url ->
+      ArchiveRegistry.run!(ctx, archives, packages, fn env, _archives, url ->
         File.write!(Path.join(evidence, "registry.json"), JSON.encode!(registry!(inputs, url)), [
           :exclusive
         ])
@@ -118,54 +118,7 @@ defmodule MedFabric.DetachedArtifacts do
 
     entries =
       Map.new(plan["expected_keys"], fn name ->
-        case released[name] do
-          %{"origin" => "released"} = approved ->
-            approved =
-              Enum.reduce(~w(public_key signature), approved, fn key, proof ->
-                Map.update!(
-                  proof,
-                  key,
-                  &input_path!(&1, Path.dirname(Path.expand(released_path)))
-                )
-              end)
-
-            {name, approved}
-
-          nil ->
-            declaration = Map.fetch!(packages, name)
-            root = Map.fetch!(repos, declaration["repository"])
-            {head, 0} = System.cmd("git", ["-C", root, "rev-parse", "HEAD"])
-            {status, 0} = System.cmd("git", ["-C", root, "status", "--porcelain"])
-            ensure!(String.trim(status) == "", "Candidate checkout is dirty")
-            version_path = Path.join(declaration["path"], "VERSION")
-
-            ensure!(
-              String.trim(File.read!(Path.join(root, version_path))) == declaration["version"],
-              "Candidate VERSION differs"
-            )
-
-            baseline =
-              if declaration["repository"] == "med_ex",
-                do: "b55724ea3c48fe570e4e45bfe4eae954d70703c0",
-                else: "5e58c0a2a568a39ec9876dda03d13ce7bba5fc00"
-
-            {old, code} =
-              System.cmd(
-                "git",
-                ["-C", root, "show", baseline <> ":" <> String.trim_leading(version_path, "./")],
-                stderr_to_stdout: true
-              )
-
-            ensure!(
-              code == 0 and String.trim(old) != declaration["version"],
-              "Unchanged version #{name} requires its original released archive and authenticated provenance"
-            )
-
-            {name, %{"origin" => "candidate", "source_revision" => String.trim(head)}}
-
-          _ ->
-            raise "Invalid independently approved release provenance"
-        end
+        {name, resolve_expectation_entry!(name, released[name], released_path, packages, repos)}
       end)
 
     result = %{
@@ -320,6 +273,56 @@ defmodule MedFabric.DetachedArtifacts do
      }}
   end
 
+  defp resolve_expectation_entry!(
+         _name,
+         %{"origin" => "released"} = approved,
+         released_path,
+         _,
+         _
+       ) do
+    dir = Path.dirname(Path.expand(released_path))
+
+    Enum.reduce(~w(public_key signature), approved, fn key, proof ->
+      Map.update!(proof, key, &input_path!(&1, dir))
+    end)
+  end
+
+  defp resolve_expectation_entry!(name, nil, _released_path, packages, repos) do
+    declaration = Map.fetch!(packages, name)
+    root = Map.fetch!(repos, declaration["repository"])
+    {head, 0} = System.cmd("git", ["-C", root, "rev-parse", "HEAD"])
+    {status, 0} = System.cmd("git", ["-C", root, "status", "--porcelain"])
+    ensure!(String.trim(status) == "", "Candidate checkout is dirty")
+    version_path = Path.join(declaration["path"], "VERSION")
+
+    ensure!(
+      String.trim(File.read!(Path.join(root, version_path))) == declaration["version"],
+      "Candidate VERSION differs"
+    )
+
+    baseline = baseline_commit(declaration["repository"])
+
+    {old, code} =
+      System.cmd(
+        "git",
+        ["-C", root, "show", baseline <> ":" <> String.trim_leading(version_path, "./")],
+        stderr_to_stdout: true
+      )
+
+    ensure!(
+      code == 0 and String.trim(old) != declaration["version"],
+      "Unchanged version #{name} requires its original released archive and authenticated provenance"
+    )
+
+    %{"origin" => "candidate", "source_revision" => String.trim(head)}
+  end
+
+  defp resolve_expectation_entry!(_, _, _, _, _),
+    do: raise("Invalid independently approved release provenance")
+
+  defp baseline_commit("med_ex"), do: "b55724ea3c48fe570e4e45bfe4eae954d70703c0"
+  defp baseline_commit(_), do: "5e58c0a2a568a39ec9876dda03d13ce7bba5fc00"
+
   # The caller resolves scope and candidate commits before opening the report.
   # Released inputs carry a separately authenticated receipt and a real lock.
   defp verify_expectations!(expected, catalog) do
@@ -329,29 +332,7 @@ defmodule MedFabric.DetachedArtifacts do
       "Missing independent release expectations"
     )
 
-    selection = expected["selection"]
-
-    ensure!(
-      is_map(selection) and
-        Enum.sort(Map.keys(selection)) == Enum.sort(~w(repository all package)) and
-        selection["repository"] in ~w(med_ex med_fabric) and
-        is_boolean(selection["all"]) and
-        ((selection["all"] == true and selection["package"] == nil) or
-           (selection["all"] == false and is_binary(selection["package"]))),
-      "Invalid owning selection"
-    )
-
-    owned =
-      if selection["repository"] == "med_ex",
-        do: ~w(med_ex med_ex_opus med_ex_rtc),
-        else: ~w(mf_exam mf_handheld mf_preview)
-
-    names =
-      if selection["all"] == true,
-        do: if(selection["repository"] == "med_ex", do: owned, else: @family),
-        else: [selection["package"]]
-
-    ensure!(selection["all"] == true or selection["package"] in owned, "Invalid owning selection")
+    names = selection_roots!(expected["selection"])
     closure = closure(names, catalog, MapSet.new()) |> MapSet.to_list() |> Enum.sort()
 
     ensure!(
@@ -360,29 +341,57 @@ defmodule MedFabric.DetachedArtifacts do
       "Independent expectations have the wrong package closure"
     )
 
-    for {_name, entry} <- expected["packages"] do
-      keys =
-        if entry["origin"] == "released",
-          do:
-            ~w(origin source_revision sha256 lock_sha256 release_evidence_sha256 public_key signature trusted_key_sha256),
-          else: ~w(origin source_revision)
+    Enum.each(expected["packages"], fn {_name, entry} -> validate_expected_entry!(entry) end)
+  end
 
+  defp selection_roots!(selection) do
+    ensure!(valid_selection_shape?(selection), "Invalid owning selection")
+    owned = owned_packages(selection["repository"])
+    ensure!(selection["all"] or selection["package"] in owned, "Invalid owning selection")
+    resolve_selection_names(selection, owned)
+  end
+
+  defp valid_selection_shape?(selection) do
+    is_map(selection) and
+      Enum.sort(Map.keys(selection)) == Enum.sort(~w(repository all package)) and
+      selection["repository"] in ~w(med_ex med_fabric) and
+      is_boolean(selection["all"]) and
+      valid_selection_target?(selection["all"], selection["package"])
+  end
+
+  defp valid_selection_target?(true, nil), do: true
+  defp valid_selection_target?(false, pkg) when is_binary(pkg), do: true
+  defp valid_selection_target?(_, _), do: false
+
+  defp owned_packages("med_ex"), do: ~w(med_ex med_ex_opus med_ex_rtc)
+  defp owned_packages(_), do: ~w(mf_exam mf_handheld mf_preview)
+
+  defp resolve_selection_names(%{"all" => true, "repository" => "med_ex"}, owned), do: owned
+  defp resolve_selection_names(%{"all" => true}, _owned), do: @family
+  defp resolve_selection_names(%{"package" => package}, _owned), do: [package]
+
+  defp validate_expected_entry!(entry) do
+    keys =
+      if entry["origin"] == "released",
+        do:
+          ~w(origin source_revision sha256 lock_sha256 release_evidence_sha256 public_key signature trusted_key_sha256),
+        else: ~w(origin source_revision)
+
+    ensure!(
+      entry["origin"] in ~w(candidate released) and
+        Enum.sort(Map.keys(entry)) == Enum.sort(keys) and
+        hex?(entry["source_revision"], 40),
+      "Malformed independent origin expectation"
+    )
+
+    if entry["origin"] == "released" do
       ensure!(
-        entry["origin"] in ~w(candidate released) and
-          Enum.sort(Map.keys(entry)) == Enum.sort(keys) and
-          hex?(entry["source_revision"], 40),
-        "Malformed independent origin expectation"
+        Enum.all?(
+          ~w(sha256 lock_sha256 release_evidence_sha256 trusted_key_sha256),
+          &hex?(entry[&1], 64)
+        ),
+        "Malformed independent released digest"
       )
-
-      if entry["origin"] == "released" do
-        ensure!(
-          Enum.all?(
-            ~w(sha256 lock_sha256 release_evidence_sha256 trusted_key_sha256),
-            &hex?(entry[&1], 64)
-          ),
-          "Malformed independent released digest"
-        )
-      end
     end
   end
 
@@ -407,63 +416,74 @@ defmodule MedFabric.DetachedArtifacts do
     )
 
     if entry["origin"] == "released" do
-      ensure!(entry["sha256"] == expected["sha256"], "Released archive substitution for #{name}")
-      lock = input_path!(entry["released_lock"], directory)
-      ensure!(sha(File.read!(lock)) == expected["lock_sha256"], "Released lock differs")
-      opts = [file: lock, emit_warnings: false]
-      ast = lock |> File.read!() |> Code.string_to_quoted!(opts)
-      ensure!(Macro.quoted_literal?(ast), "Released lock must be literal")
-      {locked, []} = Code.eval_quoted(ast, [], opts)
-      app = String.to_existing_atom(name)
-
-      case Map.fetch!(locked, app) do
-        {:hex, ^app, version, _, _, _, "hexpm", digest} ->
-          ensure!(
-            version == entry["version"] and digest == entry["sha256"],
-            "Released archive does not match official lock"
-          )
-
-        _ ->
-          raise "Released input requires a genuine official Hex lock"
-      end
-
-      evidence = input_path!(entry["release_evidence"], directory)
-
-      ensure!(
-        sha(File.read!(evidence)) == expected["release_evidence_sha256"],
-        "Released source evidence differs"
-      )
-
-      public_key = input_path!(expected["public_key"], directory)
-      signature = input_path!(expected["signature"], directory)
-
-      ensure!(
-        sha(File.read!(public_key)) == expected["trusted_key_sha256"],
-        "Released evidence trust root differs"
-      )
-
-      {_, status} =
-        System.cmd(
-          "openssl",
-          ["dgst", "-sha256", "-verify", public_key, "-signature", signature, evidence],
-          stderr_to_stdout: true
-        )
-
-      ensure!(status == 0, "Unauthenticated released source evidence")
-      receipt = read_json!(evidence)
-
-      ensure!(
-        receipt["package"] == name and receipt["version"] == entry["version"] and
-          receipt["archive_sha256"] == entry["sha256"] and
-          receipt["source_revision"] == entry["source_revision"],
-        "Authenticated evidence does not identify this released archive"
-      )
+      verify_released_origin!(name, entry, expected, directory)
     else
       ensure!(
         expected["origin"] == "candidate" and hex?(expected["source_revision"], 40),
         "Missing candidate commit proof"
       )
     end
+  end
+
+  defp verify_released_origin!(name, entry, expected, directory) do
+    ensure!(entry["sha256"] == expected["sha256"], "Released archive substitution for #{name}")
+    verify_released_lock!(name, entry, expected, directory)
+    verify_released_evidence!(name, entry, expected, directory)
+  end
+
+  defp verify_released_lock!(name, entry, expected, directory) do
+    lock = input_path!(entry["released_lock"], directory)
+    ensure!(sha(File.read!(lock)) == expected["lock_sha256"], "Released lock differs")
+    opts = [file: lock, emit_warnings: false]
+    ast = lock |> File.read!() |> Code.string_to_quoted!(opts)
+    ensure!(Macro.quoted_literal?(ast), "Released lock must be literal")
+    {locked, []} = Code.eval_quoted(ast, [], opts)
+    app = String.to_existing_atom(name)
+
+    case Map.fetch!(locked, app) do
+      {:hex, ^app, version, _, _, _, "hexpm", digest} ->
+        ensure!(
+          version == entry["version"] and digest == entry["sha256"],
+          "Released archive does not match official lock"
+        )
+
+      _ ->
+        raise "Released input requires a genuine official Hex lock"
+    end
+  end
+
+  defp verify_released_evidence!(name, entry, expected, directory) do
+    evidence = input_path!(entry["release_evidence"], directory)
+
+    ensure!(
+      sha(File.read!(evidence)) == expected["release_evidence_sha256"],
+      "Released source evidence differs"
+    )
+
+    public_key = input_path!(expected["public_key"], directory)
+    signature = input_path!(expected["signature"], directory)
+
+    ensure!(
+      sha(File.read!(public_key)) == expected["trusted_key_sha256"],
+      "Released evidence trust root differs"
+    )
+
+    {_, status} =
+      System.cmd(
+        "openssl",
+        ["dgst", "-sha256", "-verify", public_key, "-signature", signature, evidence],
+        stderr_to_stdout: true
+      )
+
+    ensure!(status == 0, "Unauthenticated released source evidence")
+    receipt = read_json!(evidence)
+
+    ensure!(
+      receipt["package"] == name and receipt["version"] == entry["version"] and
+        receipt["archive_sha256"] == entry["sha256"] and
+        receipt["source_revision"] == entry["source_revision"],
+      "Authenticated evidence does not identify this released archive"
+    )
   end
 
   defp prepared_archive!(%{"build" => "weld"} = entry, declaration, name, archive, directory) do

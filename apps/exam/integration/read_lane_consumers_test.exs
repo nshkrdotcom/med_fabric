@@ -7,6 +7,7 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
   alias MedFabric.Exam.{Context, DeviceRootLock, IntegrationFixtures}
   alias MedFabric.ExamWeb.{DeviceLive, Endpoint, ExamLive, TalkbackChannel, UserSocket}
   alias MedFabric.Store.{AcquisitionSessions, DeviceSessions, Encounters, Postgres, Records}
+  alias Phoenix.HTML.Safe
   @endpoint Endpoint
   @proxy_secret "synthetic-a06-proxy-secret"
   @moduletag timeout: 45_000
@@ -105,7 +106,7 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
     assert Enum.any?(rows, &(&1.digest == digest and is_nil(&1.manifest)))
 
     render = fn s ->
-      DeviceLive.render(s.assigns) |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()
+      DeviceLive.render(s.assigns) |> Safe.to_iodata() |> IO.iodata_to_binary()
     end
 
     assert render.(socket) =~ "Open evidence for review"
@@ -322,24 +323,7 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
 
     parent = self()
 
-    holders =
-      for _ <- 1..4 do
-        Task.async(fn ->
-          Postgrex.transaction(
-            Postgres.pool(c.db),
-            fn _tx ->
-              send(parent, {:control_connection_held, self()})
-
-              receive do
-                :release_control_connection -> :released
-              after
-                30_000 -> raise "holder not released"
-              end
-            end,
-            timeout: 35_000
-          )
-        end)
-      end
+    holders = for _ <- 1..4, do: spawn_control_holder(c.db, parent)
 
     try do
       for task <- holders,
@@ -355,6 +339,24 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
       for task <- holders, do: assert({:ok, :released} == Task.await(task, 5_000))
       for token <- permits, do: assert(:ok == DeviceRootLock.return_control(c.root_owner, token))
     end
+  end
+
+  defp spawn_control_holder(db, parent) do
+    Task.async(fn ->
+      Postgrex.transaction(
+        Postgres.pool(db),
+        fn _tx ->
+          send(parent, {:control_connection_held, self()})
+
+          receive do
+            :release_control_connection -> :released
+          after
+            30_000 -> raise "holder not released"
+          end
+        end,
+        timeout: 35_000
+      )
+    end)
   end
 
   defp traced(pids, run) do

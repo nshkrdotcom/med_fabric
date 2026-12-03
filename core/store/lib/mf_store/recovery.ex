@@ -1,6 +1,7 @@
 defmodule MedFabric.Store.Recovery do
   @moduledoc "Checksummed current-revision recovery inventory. Missing later native facts never become an operator-approved absence."
   alias MedEx.{CanonicalJSON, Receipt, Serialization}
+  alias MedEx.Storage.RootAuthority
   alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedFabric.Store.Postgres
   @maximum_inventory 268_435_456
@@ -280,7 +281,7 @@ defmodule MedFabric.Store.Recovery do
        })
        when is_pid(owner) and is_binary(root) and is_reference(token) and is_list(prefixes) and
               is_map(manifests) do
-    if MedEx.Storage.RootAuthority.check(owner, root, %{root: root, token: token}) == :ok,
+    if RootAuthority.check(owner, root, %{root: root, token: token}) == :ok,
       do: :ok,
       else: {:error, :root_ownership_unverified}
   catch

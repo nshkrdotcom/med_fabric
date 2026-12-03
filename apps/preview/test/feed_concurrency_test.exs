@@ -3,8 +3,8 @@ Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
 defmodule MedFabric.Preview.FeedConcurrencyTest do
   use ExUnit.Case, async: false
   alias MedEx.Wire.FrameV1
-  alias MedFabric.SourceBarrier, as: Barrier
   alias MedFabric.Preview.{Capability, Feed}
+  alias MedFabric.SourceBarrier, as: Barrier
   @table :mf_preview_feed
   @root Path.expand("../../..", __DIR__)
 

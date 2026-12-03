@@ -2,6 +2,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   @moduledoc "One immutable frozen input, independent bounded verification, and one content-addressed promotion."
   alias MedEx.{CanonicalJSON, Closed, Receipt, Serialization, StreamWriter}
   alias MedEx.Storage.File, as: Storage
+  alias MedEx.Storage.RootAuthority
   alias MedFabric.Domain.DeviceMeasurement
 
   alias MedFabric.Exam.{
@@ -71,18 +72,21 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     with :ok <- before_deadline(deadline),
          :ok <- DeviceRootLock.verification_slot(context.root_owner, id) do
       result = evaluate_verification(fn -> run_admitted(context, id, deadline) end)
-
-      if known_quiescent?(result) do
-        case DeviceRootLock.verification_done(context.root_owner, id) do
-          :ok -> result
-          _ -> {:error, :verification_cleanup_unknown}
-        end
-      else
-        result
-      end
+      finish_verification_slot(context, id, result)
     end
   catch
     :exit, _ -> {:error, :verification_unknown}
+  end
+
+  defp finish_verification_slot(context, id, result) do
+    if known_quiescent?(result) do
+      case DeviceRootLock.verification_done(context.root_owner, id) do
+        :ok -> result
+        _ -> {:error, :verification_cleanup_unknown}
+      end
+    else
+      result
+    end
   end
 
   defp run_admitted(context, id, deadline) do
@@ -140,7 +144,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   end
 
   defp root_proof(context, path) do
-    case MedEx.Storage.RootAuthority.request(context.root_owner, path) do
+    case RootAuthority.request(context.root_owner, path) do
       {:ok, _} = proof -> proof
       _ -> {:error, :verification_unknown}
     end
@@ -224,29 +228,30 @@ defmodule MedFabric.Exam.AcquisitionManifest do
       when generation == stream.generation ->
         dir = attempt_dir(context, id, name, row.fence)
 
-        if File.lstat(dir) == {:error, :enoent} do
-          with :ok <- before_deadline(deadline),
-               {:error, :enoent} <-
-                 Storage.recover(dir,
-                   stream: spec,
-                   fence: row.fence,
-                   root_owner: context.root_owner,
-                   timeout: remaining(deadline, 30_000)
-                 ),
-               {:error, :enoent} <- File.lstat(dir),
-               :ok <-
-                 DeviceRootLock.unpublished_quiescent(context.root_owner, {id, name}, row.fence) do
-            {:ok, row.fence, rest}
-          else
-            {:error, reason} -> {:error, reason}
-            _ -> {:error, :verification_unknown}
-          end
-        else
-          {:ok, nil, stream.attempts}
-        end
+        if File.lstat(dir) == {:error, :enoent},
+          do: verify_unused_attempt(context, id, name, spec, row, rest, dir, deadline),
+          else: {:ok, nil, stream.attempts}
 
       _ ->
         {:ok, nil, stream.attempts}
+    end
+  end
+
+  defp verify_unused_attempt(context, id, name, spec, row, rest, dir, deadline) do
+    with :ok <- before_deadline(deadline),
+         {:error, :enoent} <-
+           Storage.recover(dir,
+             stream: spec,
+             fence: row.fence,
+             root_owner: context.root_owner,
+             timeout: remaining(deadline, 30_000)
+           ),
+         {:error, :enoent} <- File.lstat(dir),
+         :ok <- DeviceRootLock.unpublished_quiescent(context.root_owner, {id, name}, row.fence) do
+      {:ok, row.fence, rest}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :verification_unknown}
     end
   end
 

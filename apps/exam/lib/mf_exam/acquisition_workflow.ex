@@ -97,6 +97,7 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
   def stop(context, enc, id, actor), do: S.stop(context.db, enc, id, actor)
 
   @doc "Hold a root playback reservation through verified reads and synchronous local response handoff."
+  # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
   def with_segment(context, enc, id, actor, digest, name, first, sha, respond_fun)
       when name in ["audio", "ecg"] and is_function(respond_fun, 3) do
     owner = context.root_owner
@@ -112,8 +113,23 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
         end
 
       case admitted do
-        :ok -> read_segment(context, enc, id, actor, digest, name, first, sha, respond_fun)
-        _ -> {:error, :playback_busy}
+        :ok ->
+          read_segment(
+            %{
+              context: context,
+              enc: enc,
+              id: id,
+              actor: actor,
+              digest: digest,
+              name: name,
+              first: first,
+              sha: sha
+            },
+            respond_fun
+          )
+
+        _ ->
+          {:error, :playback_busy}
       end
     after
       # The captured PID and token also cancel a call admitted after our timeout.
@@ -122,9 +138,22 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
     end
   end
 
+  # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
   def with_segment(_, _, _, _, _, _, _, _, _), do: {:error, :unknown_stream}
 
-  defp read_segment(context, enc, id, actor, digest, name, first, sha, respond_fun) do
+  defp read_segment(
+         %{
+           context: context,
+           enc: enc,
+           id: id,
+           actor: actor,
+           digest: digest,
+           name: name,
+           first: first,
+           sha: sha
+         },
+         respond_fun
+       ) do
     case verified_segment(context, enc, id, actor, digest, name, first, sha) do
       {:ok, {spec, segment, raw}} -> {:ok, respond_fun.(spec, segment, raw)}
       error -> error

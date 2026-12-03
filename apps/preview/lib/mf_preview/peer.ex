@@ -459,24 +459,29 @@ defmodule MedFabric.Preview.Peer do
 
   defp replace_media(state, grant, sdp, deadline) do
     case retire_media(state, now() + @close_ms) do
-      {:ok, stopped} ->
-        if now() < deadline and current?(grant) do
-          case Feed.media_active(state.key, state.ticket) do
-            :ok ->
-              # Replayed authority retains its original monotonic deadline.
-              grant = if state.grant.claims == grant.claims, do: state.grant, else: grant
-              Feed.clear(state.key, state.ticket)
-              negotiate(%{stopped | cleanup: :pending}, grant, sdp, deadline)
+      {:ok, stopped} -> activate_replacement(state, stopped, grant, sdp, deadline)
+      _ -> {:stop, :normal, {:error, :media_outcome_unknown}, %{state | media_unknown: true}}
+    end
+  end
 
-            _ ->
-              {:stop, :normal, {:error, :media_outcome_unknown}, %{stopped | media_unknown: true}}
-          end
-        else
-          {:stop, :normal, {:error, :expired}, stopped}
-        end
+  defp activate_replacement(state, stopped, grant, sdp, deadline) do
+    if now() < deadline and current?(grant) do
+      start_replacement(state, stopped, grant, sdp, deadline)
+    else
+      {:stop, :normal, {:error, :expired}, stopped}
+    end
+  end
+
+  defp start_replacement(state, stopped, grant, sdp, deadline) do
+    case Feed.media_active(state.key, state.ticket) do
+      :ok ->
+        # Replayed authority retains its original monotonic deadline.
+        grant = if state.grant.claims == grant.claims, do: state.grant, else: grant
+        Feed.clear(state.key, state.ticket)
+        negotiate(%{stopped | cleanup: :pending}, grant, sdp, deadline)
 
       _ ->
-        {:stop, :normal, {:error, :media_outcome_unknown}, %{state | media_unknown: true}}
+        {:stop, :normal, {:error, :media_outcome_unknown}, %{stopped | media_unknown: true}}
     end
   end
 

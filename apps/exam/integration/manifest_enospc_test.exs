@@ -163,7 +163,7 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
                bind.id,
                "clinician",
                digest,
-               MedFabric.Store.AcquisitionSessions.manifest_body_limit()
+               S.manifest_body_limit()
              )
 
     assert manifest["freeze_id"] == freeze_id and manifest["frozen_digest"] == frozen_digest

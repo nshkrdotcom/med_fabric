@@ -2,8 +2,8 @@ defmodule MedFabric.Exam.IntegrationFixtures do
   import ExUnit.Callbacks
   alias MedEx.Wire.FrameV1
   alias MedFabric.Exam.AcquisitionManifest
-  alias MedFabric.Exam.DeviceRootLock
   alias MedFabric.Exam.ClockObservations
+  alias MedFabric.Exam.DeviceRootLock
   alias MedFabric.Store.AcquisitionSessions
   alias MedFabric.Store.DeviceSessions
   alias MedFabric.Store.Encounters

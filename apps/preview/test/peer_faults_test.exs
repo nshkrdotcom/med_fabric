@@ -35,7 +35,18 @@ defmodule MedFabric.Preview.PeerFaultsTest do
         request = Task.async(fn -> endpoint("offer", grant, %{"sdp" => offer}, config) end)
         assert_receive {:media_barrier, ^peer, :accept_media, acceptance, :before}, 10_000
         publish(grant, 0..15)
-        drive_outcome(outcome, peer, acceptance, request, receiver, grant, key, ticket, config)
+
+        drive_outcome(outcome, %{
+          peer: peer,
+          acceptance: acceptance,
+          request: request,
+          receiver: receiver,
+          grant: grant,
+          key: key,
+          ticket: ticket,
+          config: config
+        })
+
         Barrier.disarm()
         assert_receive {:DOWN, ^monitor, :process, ^peer, _}, 9_000
         assert Feed.take(key, ticket) == :empty
@@ -48,17 +59,14 @@ defmodule MedFabric.Preview.PeerFaultsTest do
   defp outcome_lifetime(:expired), do: 6_000
   defp outcome_lifetime(_), do: 25_000
 
-  defp drive_outcome(
-         :same_claims,
-         peer,
-         acceptance,
-         request,
-         receiver,
-         grant,
-         _key,
-         _ticket,
-         config
-       ) do
+  defp drive_outcome(:same_claims, %{
+         peer: peer,
+         acceptance: acceptance,
+         request: request,
+         receiver: receiver,
+         grant: grant,
+         config: config
+       }) do
     Barrier.arm(:grant_write, Process.whereis(Feed))
     send(peer, {:media_continue, acceptance})
     assert_receive {:media_barrier, feed, :grant_write, write, :before}, 1_000
@@ -93,14 +101,27 @@ defmodule MedFabric.Preview.PeerFaultsTest do
     assert endpoint("close", renewed, %{}, config).status == 200
   end
 
-  defp drive_outcome(:revoked, peer, acceptance, request, _receiver, grant, key, ticket, _config) do
+  defp drive_outcome(:revoked, %{
+         peer: peer,
+         acceptance: acceptance,
+         request: request,
+         grant: grant,
+         key: key,
+         ticket: ticket
+       }) do
     Feed.release(key, ticket)
     assert {:error, :retiring} = Feed.reserve(grant, true)
     send(peer, {:media_continue, acceptance})
     assert Task.await(request, 10_000).status == 403
   end
 
-  defp drive_outcome(:expired, peer, acceptance, request, _receiver, grant, _key, _ticket, config) do
+  defp drive_outcome(:expired, %{
+         peer: peer,
+         acceptance: acceptance,
+         request: request,
+         grant: grant,
+         config: config
+       }) do
     wait_until(grant.deadline + 50)
     assert Task.await(request, 10_000).status == 403
     assert {:error, :retiring} = Feed.reserve(fresh_grant(grant, config), true)
@@ -235,21 +256,20 @@ defmodule MedFabric.Preview.PeerFaultsTest do
 
   defp await_connected(grant, config) do
     Enum.reduce_while(1..200, :ok, fn _, _ ->
-      case endpoint("status", grant, %{}, config) do
-        %{status: 200, resp_body: body} ->
-          if JSON.decode!(body)["state"] == "connected",
-            do: {:halt, :ok},
-            else:
-              (
-                Process.sleep(20)
-                {:cont, :ok}
-              )
-
-        _ ->
-          Process.sleep(20)
-          {:cont, :ok}
+      if connected_status?(grant, config) do
+        {:halt, :ok}
+      else
+        Process.sleep(20)
+        {:cont, :ok}
       end
     end)
+  end
+
+  defp connected_status?(grant, config) do
+    case endpoint("status", grant, %{}, config) do
+      %{status: 200, resp_body: body} -> JSON.decode!(body)["state"] == "connected"
+      _ -> false
+    end
   end
 
   defp await_retired(baseline_peers, baseline_ports, deadline) do

@@ -65,16 +65,8 @@ defmodule MedFabric.Preview.Feed do
              to_string(frame.source_epoch) == grant.claims["source_epoch"] and
              feed_credit?(key, ticket) do
           publish_frame(
-            key,
-            ticket,
-            epoch,
-            seq,
-            pid,
-            source,
-            frame,
-            now,
-            grant.claims,
-            wake,
+            {key, ticket, epoch, seq, pid, wake},
+            {now, source, grant.claims, frame},
             @cas_attempts
           )
         end
@@ -84,12 +76,11 @@ defmodule MedFabric.Preview.Feed do
     end
   end
 
-  defp publish_frame(_key, _ticket, _epoch, _seq, _pid, _source, _frame, _now, _claims, _wake, 0),
-    do: :ok
-
-  defp publish_frame(key, ticket, epoch, seq, pid, source, frame, now, claims, wake, attempts) do
-    latest = {now, source, claims, frame}
-
+  defp publish_frame(
+         {key, ticket, epoch, seq, pid, wake},
+         {now, source, _claims, frame} = latest,
+         attempts
+       ) do
     spec = [
       {
         {{:peer, key}, ticket, {epoch, seq}, :"$1", :"$2", :_, :"$3"},
@@ -121,16 +112,8 @@ defmodule MedFabric.Preview.Feed do
         if Capability.source(grant) == source and Capability.current?(grant, now, wall) and
              to_string(frame.source_epoch) == grant.claims["source_epoch"] do
           publish_frame(
-            key,
-            ticket,
-            epoch,
-            seq,
-            pid,
-            source,
-            frame,
-            now,
-            grant.claims,
-            wake,
+            {key, ticket, epoch, seq, pid, wake},
+            {now, source, grant.claims, frame},
             attempts
           )
         else
@@ -528,16 +511,7 @@ defmodule MedFabric.Preview.Feed do
         :ets.delete(@table, {:peer, key})
 
         if from_down? or is_nil(entry.pid) or not Process.alive?(entry.pid) do
-          actions =
-            if Map.has_key?(state.actions, key),
-              do: Map.put(state.actions, key, :quarantined),
-              else: state.actions
-
-          %{
-            state
-            | actions: actions,
-              entries: Map.put(state.entries, key, %{entry | pid: nil, retiring: true})
-          }
+          quarantine_active_entry(state, key, entry)
         else
           # The peer process is still alive and owns cleanup; keep entry.pid so it can
           # report media_quiescent/3 and cleanly release capacity after native teardown.
@@ -561,6 +535,19 @@ defmodule MedFabric.Preview.Feed do
       _ ->
         state
     end
+  end
+
+  defp quarantine_active_entry(state, key, entry) do
+    actions =
+      if Map.has_key?(state.actions, key),
+        do: Map.put(state.actions, key, :quarantined),
+        else: state.actions
+
+    %{
+      state
+      | actions: actions,
+        entries: Map.put(state.entries, key, %{entry | pid: nil, retiring: true})
+    }
   end
 
   defp release_ref({ref, pair}, pair) do

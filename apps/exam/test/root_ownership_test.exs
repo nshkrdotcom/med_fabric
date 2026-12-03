@@ -1,8 +1,8 @@
 defmodule MedFabric.Exam.RootOwnershipTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
-  alias MedFabric.Exam.{AcquisitionWire, DeviceRootLock}
   alias MedEx.Storage.EffectiveUID
+  alias MedFabric.Exam.{AcquisitionWire, DeviceRootLock}
   alias MedFabric.ExamWeb.AcquisitionSocket
   alias MedFabric.Store.Postgres
   @uuid "00000000-0000-4000-8000-000000000002"

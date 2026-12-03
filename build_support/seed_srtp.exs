@@ -1,6 +1,8 @@
 defmodule MedEx.Build.SRTPInput do
   @moduledoc false
 
+  alias Mix.Dep.Lock
+
   def main(["describe"]) do
     IO.puts(JSON.encode!(coordinates!()))
   end
@@ -17,8 +19,10 @@ defmodule MedEx.Build.SRTPInput do
            do: raise("Frozen SRTP payload does not match this actual Bundlex target and URL")
 
     archive = Path.expand(proof["archive"], Path.dirname(Path.expand(proof_path)))
-    cache = apply(Bundlex.Toolchain, :bundlex_shared_path, [])
-    name = apply(Zarex, :sanitize, [actual["url"]])
+    toolchain = Bundlex.Toolchain
+    zarex = Zarex
+    cache = toolchain.bundlex_shared_path()
+    name = zarex.sanitize(actual["url"])
     destination = Path.join([cache, "precompiled", name])
 
     {result, 0} =
@@ -46,7 +50,8 @@ defmodule MedEx.Build.SRTPInput do
       do: raise("Private SRTP qualification must be scoped to ex_libsrtp only")
 
     Code.ensure_loaded!(ExLibSRTP)
-    {ExLibSRTP, reference} = apply(ExLibSRTP, :new, [])
+    ex_libsrtp = ExLibSRTP
+    {ExLibSRTP, reference} = ex_libsrtp.new()
     unless is_reference(reference), do: raise("The actual SRTP NIF did not create a context")
 
     paths =
@@ -54,8 +59,7 @@ defmodule MedEx.Build.SRTPInput do
       |> File.read!()
       |> String.split("\n", trim: true)
       |> Enum.map(&List.last(String.split(&1)))
-      |> Enum.filter(&String.starts_with?(&1, "/"))
-      |> Enum.filter(&String.contains?(&1, "srtp"))
+      |> Enum.filter(&(String.starts_with?(&1, "/") and String.contains?(&1, "srtp")))
       |> Enum.uniq()
       |> Enum.sort()
 
@@ -85,7 +89,7 @@ defmodule MedEx.Build.SRTPInput do
     for module <- [Bundlex, Bundlex.Toolchain, Membrane.PrecompiledDependencyProvider, Zarex],
         do: Code.ensure_loaded!(module)
 
-    lock = Mix.Dep.Lock.read()
+    lock = Lock.read()
 
     for {app, version} <- [
           bundlex: "1.5.9",
@@ -96,14 +100,13 @@ defmodule MedEx.Build.SRTPInput do
         do: raise("Re-review changed native provider #{app} before payload qualification")
     end
 
-    target =
-      apply(Bundlex, :get_target, []) |> Map.new(fn {key, value} -> {to_string(key), value} end)
+    bundlex = Bundlex
+    provider = Membrane.PrecompiledDependencyProvider
 
-    url =
-      apply(Membrane.PrecompiledDependencyProvider, :get_dependency_url, [
-        :srtp,
-        [version: "2.7.0"]
-      ])
+    target =
+      bundlex.get_target() |> Map.new(fn {key, value} -> {to_string(key), value} end)
+
+    url = provider.get_dependency_url(:srtp, version: "2.7.0")
 
     %{"version" => "2.7.0", "target" => target, "url" => url}
   end

@@ -1,6 +1,7 @@
 defmodule MedFabric.Store.AcquisitionSessions do
   @moduledoc "Sole SQL owner for source-neutral admission, attempt reservations, durable facts and finalization. Every operation takes an explicit database or transaction."
   alias MedEx.{CanonicalJSON, Closed, ContractRules, Receipt, Serialization}
+  alias MedEx.Storage.RootAuthority
   alias MedFabric.Store.{DeviceCommands, MeasurementEvents, Postgres}
 
   @profiles ["paired_exam", "plx_spot_check", "browser_microphone"]
@@ -1380,7 +1381,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defp promote_locked(tx, session, id, proof, deadline) do
     writable!(tx)
 
-    unless MedEx.Storage.RootAuthority.check(proof.root_owner, proof.root, %{
+    unless RootAuthority.check(proof.root_owner, proof.root, %{
              root: proof.root,
              token: proof.root_token
            }) == :ok,

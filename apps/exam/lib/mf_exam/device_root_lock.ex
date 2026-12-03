@@ -2,7 +2,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
   @moduledoc "Exclusive service-owned root, immutable deployment identity and local effect gates. Lock loss is fail-stop."
   use GenServer, shutdown: 35_000
   import Bitwise
-  alias MedEx.Storage.EffectiveUID
+  alias MedEx.Storage.{EffectiveUID, RootAuthority}
+  alias MedFabric.Exam.LogPrivacy
   alias MedFabric.Store.AcquisitionSessions
 
   def start_link(opts) do
@@ -263,44 +264,20 @@ defmodule MedFabric.Exam.DeviceRootLock do
         s
       ) do
     assert_root_trusted!(s)
-    active = Enum.filter(s.resources, fn {_, r} -> r.active end)
 
-    retained =
-      Enum.reduce(s.resources, {0, 0}, fn {_, r}, {b, e} -> {b + r.bytes, e + r.entries} end)
+    request = %{
+      id: id,
+      fence: fence,
+      bytes: bytes,
+      entries: entries,
+      token: token,
+      epoch: epoch,
+      disk_bytes: disk_bytes,
+      disk_entries: disk_entries,
+      purpose: purpose
+    }
 
-    eligible =
-      token == s.token and epoch == s.allocation_epoch and
-        AcquisitionSessions.identifier?(id) and AcquisitionSessions.identifier?(fence) and
-        is_integer(bytes) and bytes > 0 and is_integer(entries) and entries > 0 and
-        length(active) < 2 and Enum.all?(active, fn {_, r} -> r.id == id end) and
-        not Map.has_key?(s.resources, fence) and settlement_owner?(s, owner, id, purpose)
-
-    disk_fits =
-      disk_bytes + elem(retained, 0) + bytes + map_size(s.jobs) * 201_326_592 <=
-        s.quotas.bytes and
-        disk_entries + elem(retained, 1) + entries + map_size(s.jobs) * 8 <= s.quotas.entries
-
-    memory_fits = memory_fits?(s, :capture, map_size(s.playbacks))
-
-    cond do
-      eligible and disk_fits and memory_fits ->
-        value = %{
-          id: id,
-          owner: owner,
-          ref: Process.monitor(owner),
-          bytes: bytes,
-          entries: entries,
-          active: true
-        }
-
-        {:reply, :ok, put_in(s.resources[fence], value)}
-
-      eligible and disk_fits and purpose != :capture and memory_fits?(s, :capture, 0) ->
-        {:reply, {:error, :verification_busy}, s}
-
-      true ->
-        {:reply, {:error, :root_resource_capacity}, s}
-    end
+    reply_reserve_resources(s, owner, request)
   end
 
   def handle_call({:resources_quiescent, fence}, {owner, _}, s) do
@@ -588,6 +565,60 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
+  defp reply_reserve_resources(s, owner, r) do
+    eligible = reserve_eligible?(s, owner, r)
+    disk_fits = reserve_disk_fits?(s, r)
+    memory_fits = memory_fits?(s, :capture, map_size(s.playbacks))
+
+    cond do
+      eligible and disk_fits and memory_fits ->
+        value = %{
+          id: r.id,
+          owner: owner,
+          ref: Process.monitor(owner),
+          bytes: r.bytes,
+          entries: r.entries,
+          active: true
+        }
+
+        {:reply, :ok, put_in(s.resources[r.fence], value)}
+
+      eligible and disk_fits and r.purpose != :capture and memory_fits?(s, :capture, 0) ->
+        {:reply, {:error, :verification_busy}, s}
+
+      true ->
+        {:reply, {:error, :root_resource_capacity}, s}
+    end
+  end
+
+  defp reserve_eligible?(s, owner, r) do
+    reserve_request_valid?(s, r) and reserve_capacity_open?(s, r) and
+      settlement_owner?(s, owner, r.id, r.purpose)
+  end
+
+  defp reserve_request_valid?(s, r) do
+    r.token == s.token and r.epoch == s.allocation_epoch and
+      AcquisitionSessions.identifier?(r.id) and AcquisitionSessions.identifier?(r.fence) and
+      is_integer(r.bytes) and r.bytes > 0 and is_integer(r.entries) and r.entries > 0
+  end
+
+  defp reserve_capacity_open?(s, r) do
+    active = Enum.filter(s.resources, fn {_, res} -> res.active end)
+
+    length(active) < 2 and Enum.all?(active, fn {_, res} -> res.id == r.id end) and
+      not Map.has_key?(s.resources, r.fence)
+  end
+
+  defp reserve_disk_fits?(s, r) do
+    {retained_bytes, retained_entries} =
+      Enum.reduce(s.resources, {0, 0}, fn {_, res}, {b, e} ->
+        {b + res.bytes, e + res.entries}
+      end)
+
+    r.disk_bytes + retained_bytes + r.bytes + map_size(s.jobs) * 201_326_592 <= s.quotas.bytes and
+      r.disk_entries + retained_entries + r.entries + map_size(s.jobs) * 8 <= s.quotas.entries
+  end
+
   defp settlement_owner?(_, _, _, :capture), do: true
 
   defp settlement_owner?(s, owner, id, {:settlement, name}) do
@@ -716,7 +747,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def return_control(pid, token) do
     result = GenServer.call(pid, {:control_returned, token}, 1_000)
-    if result != :ok, do: MedFabric.Exam.LogPrivacy.failure("control_cleanup", :unknown)
+    if result != :ok, do: LogPrivacy.failure("control_cleanup", :unknown)
     result
   end
 
@@ -919,16 +950,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   defp await_physical_shutdown(s, deadline) do
     consumers = Map.delete(s.consumers, s.creator)
-
-    metadata_owners =
-      Enum.map(s.gates, fn {_, v} -> v.owner end) ++
-        Enum.map(s.resources, fn {_, v} -> v.owner end) ++
-        Enum.map(s.jobs, fn {_, v} -> v.owner end) ++
-        Enum.map(s.permits, fn {_, v} -> v.owner end) ++
-        Enum.map(s.sessions, fn {_, v} -> v.owner end) ++
-        if(s.preview, do: [s.preview.owner], else: [])
-
-    active = Enum.any?(metadata_owners, &(&1 != s.creator and Process.alive?(&1)))
+    active = active_metadata_owners?(s)
     remaining = deadline - System.monotonic_time(:millisecond)
 
     cond do
@@ -942,17 +964,33 @@ defmodule MedFabric.Exam.DeviceRootLock do
         false
 
       true ->
-        receive do
-          {:DOWN, ref, :process, pid, reason} ->
-            if ref == s.guardian_ref, do: System.halt(1)
-            next = s |> consumer_down(ref, pid, reason) |> playback_down(ref, pid)
-            await_physical_shutdown(next, deadline)
+        wait_shutdown_message(s, deadline, remaining)
+    end
+  end
 
-          {:release_playback, owner, token} ->
-            await_physical_shutdown(release_playback(s, owner, token), deadline)
-        after
-          min(remaining, 100) -> await_physical_shutdown(s, deadline)
-        end
+  defp active_metadata_owners?(s) do
+    metadata_owners =
+      Enum.map(s.gates, fn {_, v} -> v.owner end) ++
+        Enum.map(s.resources, fn {_, v} -> v.owner end) ++
+        Enum.map(s.jobs, fn {_, v} -> v.owner end) ++
+        Enum.map(s.permits, fn {_, v} -> v.owner end) ++
+        Enum.map(s.sessions, fn {_, v} -> v.owner end) ++
+        if(s.preview, do: [s.preview.owner], else: [])
+
+    Enum.any?(metadata_owners, &(&1 != s.creator and Process.alive?(&1)))
+  end
+
+  defp wait_shutdown_message(s, deadline, remaining) do
+    receive do
+      {:DOWN, ref, :process, pid, reason} ->
+        if ref == s.guardian_ref, do: System.halt(1)
+        next = s |> consumer_down(ref, pid, reason) |> playback_down(ref, pid)
+        await_physical_shutdown(next, deadline)
+
+      {:release_playback, owner, token} ->
+        await_physical_shutdown(release_playback(s, owner, token), deadline)
+    after
+      min(remaining, 100) -> await_physical_shutdown(s, deadline)
     end
   end
 
@@ -1090,7 +1128,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
     role = if p == path, do: :private, else: :ancestor
 
     case File.lstat(p) do
-      {:ok, stat} -> MedEx.Storage.RootAuthority.trusted_directory_stat?(stat, uid, role)
+      {:ok, stat} -> RootAuthority.trusted_directory_stat?(stat, uid, role)
       _ -> false
     end
   end

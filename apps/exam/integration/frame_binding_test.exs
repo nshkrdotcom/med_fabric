@@ -3,7 +3,7 @@ Code.require_file("support/fixtures.exs", __DIR__)
 defmodule MedFabric.Exam.FrameBindingIntegrationTest do
   use ExUnit.Case, async: false
   alias MedEx.Wire.FrameV1
-  alias MedFabric.Exam.{AcquisitionIngress, IntegrationFixtures, Context}
+  alias MedFabric.Exam.{AcquisitionIngress, Context, IntegrationFixtures}
   alias MedFabric.Store.AcquisitionSessions, as: S
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
