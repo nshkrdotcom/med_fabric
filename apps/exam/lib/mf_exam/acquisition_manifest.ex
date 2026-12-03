@@ -827,6 +827,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
              :verification_busy,
              :verification_resource_capacity,
              :root_resource_capacity,
+             :resource_measurement_changed,
              :settlement_reservation_unconfirmed,
              :settlement_snapshot_changed,
              :finalization_not_pending,

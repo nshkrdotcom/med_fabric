@@ -85,6 +85,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   defp verification_result(_db, _id, {:error, reason})
        when reason in [
               :verification_busy,
+              :resource_measurement_changed,
               :settlement_reservation_unconfirmed,
               :settlement_snapshot_changed
             ],

@@ -19,6 +19,23 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     %{root: root}
   end
 
+  test "a concurrent retirement invalidates a disk measurement without exhausting capacity", %{
+    root: root
+  } do
+    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
+    assert :ok = DeviceRootLock.reserve_attempt(owner, "paired", "old", 1, 1)
+    assert {:ok, ^root, token, epoch} = GenServer.call(owner, :allocation_context)
+    assert :ok = DeviceRootLock.attempt_quiescent(owner, "old")
+
+    assert {:error, :resource_measurement_changed} =
+             GenServer.call(
+               owner,
+               {:reserve_resources, "paired", "new", 1, 1, token, epoch, 0, 0, :capture}
+             )
+
+    assert :ok = DeviceRootLock.reserve_attempt(owner, "paired", "new", 1, 1)
+  end
+
   test "try-only permits reserve ordinary and urgent control independently", %{root: root} do
     owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
 

@@ -587,6 +587,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
       eligible and disk_fits and r.purpose != :capture and memory_fits?(s, :capture, 0) ->
         {:reply, {:error, :verification_busy}, s}
 
+      r.token == s.token and r.epoch != s.allocation_epoch ->
+        {:reply, {:error, :resource_measurement_changed}, s}
+
       true ->
         {:reply, {:error, :root_resource_capacity}, s}
     end

@@ -244,6 +244,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       when reason in [
              :control_busy,
              :prior_effect_not_quiescent,
+             :resource_measurement_changed,
              :ingress_outcome_unknown,
              :readmission_required,
              :effect_in_flight
