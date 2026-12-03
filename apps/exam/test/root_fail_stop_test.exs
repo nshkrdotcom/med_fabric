@@ -35,6 +35,7 @@ defmodule MedFabric.Exam.RootFailStopTest do
       {:connected,guardian}=Port.info(state.port,:connected)
       true=guardian==state.guardian and guardian != owner
       Process.unlink(owner)
+      IO.puts("fault ready #{kind}")
       case #{inspect(kind)} do
         :owner_kill -> Process.exit(owner,:kill);Process.sleep(1_000);System.halt(20)
         :lock_replacement -> File.rm!(Path.join(root,"capture-service.lock"));File.write!(Path.join(root,"capture-service.lock"),"");File.chmod!(Path.join(root,"capture-service.lock"),0o600)
@@ -47,12 +48,13 @@ defmodule MedFabric.Exam.RootFailStopTest do
       System.halt(20)
       """
 
-      {_output, status} =
+      {output, status} =
         System.cmd(executable, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script],
           stderr_to_stdout: true
         )
 
-      assert status == 1
+      assert output =~ "fault ready #{kind}", output
+      assert status == 1, output
     end
   end
 
@@ -94,15 +96,17 @@ defmodule MedFabric.Exam.RootFailStopTest do
     true = Map.has_key?(state.jobs, "acquisition")
     true = Map.has_key?(state.resources, "fence")
     false = MedFabric.Exam.DeviceRootLock.verification_retired?(owner, "acquisition", worker)
+    IO.puts("admitted writer retained")
     GenServer.stop(owner, :shutdown, 35_000)
     System.halt(20)
     """
 
-    {_output, status} =
+    {output, status} =
       System.cmd(executable, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script],
         stderr_to_stdout: true
       )
 
-    assert status == 1
+    assert output =~ "admitted writer retained", output
+    assert status == 1, output
   end
 end
