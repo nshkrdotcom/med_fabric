@@ -30,7 +30,7 @@ defmodule MedFabric.Exam.MixProject do
       dialyzer: [plt_add_apps: [:mix]],
       test_ignore_filters: [
         "test/test_helper.exs",
-        ~r{^integration/support/}
+        ~r{^test/support/}
       ],
       aliases: [
         quality: [

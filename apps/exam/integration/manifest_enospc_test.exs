@@ -1,4 +1,4 @@
-Code.require_file("support/fixtures.exs", __DIR__)
+Code.require_file("../test/support/integration_fixtures.exs", __DIR__)
 
 defmodule MedFabric.Exam.ManifestENOSPCTest do
   # Owns the shared host names and fills the operator-provided ext4 fault volume.

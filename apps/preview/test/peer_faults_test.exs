@@ -1,4 +1,4 @@
-Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
+Code.require_file("../../exam/test/support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Preview.PeerFaultsTest do
   # Recompiles Peer/Feed and observes VM-wide native peers and ports.

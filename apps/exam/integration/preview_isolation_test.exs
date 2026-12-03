@@ -1,4 +1,4 @@
-Code.require_file("support/fixtures.exs", __DIR__)
+Code.require_file("../test/support/integration_fixtures.exs", __DIR__)
 
 defmodule MedFabric.Exam.PreviewIsolationTest do
   # Uses the fixture's fixed Root/Registry/Writers/PubSub process names.

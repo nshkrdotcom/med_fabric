@@ -1,5 +1,5 @@
-Code.require_file("support/fixtures.exs", __DIR__)
-Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
+Code.require_file("../test/support/integration_fixtures.exs", __DIR__)
+Code.require_file("../test/support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
   # Uses fixed host names and hot-reloads source with SourceBarrier.

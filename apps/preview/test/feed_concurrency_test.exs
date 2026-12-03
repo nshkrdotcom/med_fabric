@@ -1,4 +1,4 @@
-Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
+Code.require_file("../../exam/test/support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Preview.FeedConcurrencyTest do
   # Recompiles Feed with SourceBarrier and restarts application-owned Feed.

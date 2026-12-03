@@ -1,4 +1,4 @@
-Code.require_file("support/fixtures.exs", __DIR__)
+Code.require_file("../test/support/integration_fixtures.exs", __DIR__)
 
 defmodule MedFabric.Exam.DeviceRootLockTest do
   # Every owner and contender is a child VM using this test's private root.

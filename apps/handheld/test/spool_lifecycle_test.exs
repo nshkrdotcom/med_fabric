@@ -192,7 +192,7 @@ defmodule MedFabric.Handheld.SpoolLifecycleTest do
   defp run_child(root, body, instrumented) do
     executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
     paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
-    support = Path.expand("../../../ops/test_support/source_barrier.exs", __DIR__)
+    support = Path.expand("../../exam/test/support/source_barrier.exs", __DIR__)
     source_root = Path.expand("../../..", __DIR__)
 
     body =

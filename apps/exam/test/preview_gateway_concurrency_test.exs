@@ -1,16 +1,13 @@
-Code.require_file("../../../ops/test_support/source_barrier.exs", __DIR__)
-
 defmodule MedFabric.Exam.PreviewGatewayConcurrencyTest do
   # Recompiles PreviewGateway with SourceBarrier and owns its named ETS table.
   use ExUnit.Case, async: false
   alias MedEx.Wire.FrameV1
   alias MedFabric.Exam.PreviewGateway, as: Gateway
   alias MedFabric.SourceBarrier, as: Barrier
-  @root Path.expand("../../..", __DIR__)
 
   for disposition <- [:resume, :kill] do
     test "retired source rejects publisher after membership lookup: #{disposition}" do
-      path = Barrier.source("apps/exam/lib/mf_exam/preview_gateway.ex", @root)
+      path = Gateway.module_info(:compile) |> Keyword.fetch!(:source) |> to_string()
       needle = "    t = now()\n\n    case :ets.lookup(@slots, token) do"
 
       patched =
@@ -74,7 +71,7 @@ defmodule MedFabric.Exam.PreviewGatewayConcurrencyTest do
   end
 
   test "the sweep recovers a live slot when its publisher dies before notifying Gateway" do
-    path = Barrier.source("apps/exam/lib/mf_exam/preview_gateway.ex", @root)
+    path = Gateway.module_info(:compile) |> Keyword.fetch!(:source) |> to_string()
     wake = "send(__MODULE__, {:ready, token})"
     replacement = "MedFabric.SourceBarrier.before_call(:wake, fn -> #{wake} end)"
 

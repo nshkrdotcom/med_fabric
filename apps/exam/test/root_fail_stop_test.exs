@@ -63,7 +63,11 @@ defmodule MedFabric.Exam.RootFailStopTest do
   } do
     executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
     paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
-    fixture = Path.expand("../integration/support/fixtures.exs", __DIR__)
+
+    fixture =
+      MedFabric.Exam.IntegrationFixtures.module_info(:compile)
+      |> Keyword.fetch!(:source)
+      |> to_string()
 
     script = """
     Code.require_file(#{inspect(fixture)})
