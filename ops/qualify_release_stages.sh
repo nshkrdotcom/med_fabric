@@ -258,6 +258,12 @@ if [[ $internal == __* ]]; then
       # phase rather than running its slow cases again in ordinary source tests.
       run_at 5400 "$sdk" build_support/check_consumers.sh --optimized --evidence "$run/sdk-consumer-matrix"
       run_at 5400 "$fabric" "$sdk/build_support/qualify_sources.sh" "$sdk" "$run/fabric-source-lanes" local
+      # Earlier source checks used selector-specific dependency roots. These
+      # integration and browser checks use the committed default locks.
+      for project in apps/exam apps/preview core/store core/interop; do
+        run_at 300 "$fabric/$project" env MIX_ENV=test mix deps.get --check-locked
+      done
+      run_at 600 "$fabric/apps/preview" env MIX_ENV=test bash "$fabric/build_support/prepare_srtp_input.sh" "$fabric/apps/preview" "$run/preview-registry-srtp-test.json"
       # Evidence-gated SDK characterizations and promoted Fabric concurrency suites.
       run_at 600 "$sdk/extensions/med_ex_opus" env MIX_ENV=test elixir "$sdk/build_support/run_project_qc.exs" native_test test/characterization/port_submit.exs
       run_at 600 "$sdk/extensions/med_ex_rtc" env MIX_ENV=test elixir "$sdk/build_support/run_project_qc.exs" native_test test/characterization/lifecycle_faults.exs
@@ -609,7 +615,7 @@ if [[ ! -f "$sdk/.weld/v2/current/med_ex" ]]; then
   run_at 3600 "$sdk" build_support/prepare_qualification.sh "$run/sdk-matrix-prepared"
 fi
 # One live signed registry covers installed S9 and every final native/soak gate.
-run_at 36000 "$sdk" build_support/check_consumers.sh --registry --registry-manifest "$candidates/candidate-inputs.json" --registry-expectations "$run/expectations.json" --evidence "$run/installed-registry" -- bash "$self" __registry "$run"
+run_at 36000 "$sdk" build_support/check_consumers.sh --registry --registry-manifest "$candidates/candidate-inputs.json" --registry-expectations "$run/expectations.json" --registry-lock "$fabric/core/store/mix.lock" --registry-lock "$fabric/core/interop/mix.lock" --evidence "$run/installed-registry" -- bash "$self" __registry "$run"
 clean "$sdk"; clean "$fabric"
 if $diagnostic; then
   printf 'diagnostic\n' > "$run/outcome"
