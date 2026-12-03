@@ -1,6 +1,7 @@
 defmodule MedFabric.Exam.RootFailStopTest do
   # Each destructive fault runs in a separate child VM and private root.
   use ExUnit.Case, async: true
+  alias MedFabric.Exam.IntegrationFixtures
   @uuid "00000000-0000-4000-8000-000000000002"
 
   setup do
@@ -65,7 +66,7 @@ defmodule MedFabric.Exam.RootFailStopTest do
     paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
 
     fixture =
-      MedFabric.Exam.IntegrationFixtures.module_info(:compile)
+      IntegrationFixtures.module_info(:compile)
       |> Keyword.fetch!(:source)
       |> to_string()
 
