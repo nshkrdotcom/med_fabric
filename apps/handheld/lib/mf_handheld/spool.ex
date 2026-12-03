@@ -1700,22 +1700,16 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp read_metadata!(path, limit) do
-    with {:ok, fd} <- :file.open(String.to_charlist(path), [:read, :raw, :binary]) do
-      try do
-        with {:ok, info} <- :file.read_file_info(fd),
-             %{type: :regular, size: size} when size <= limit <- File.Stat.from_record(info),
-             {:ok, bytes} when byte_size(bytes) == size <- :file.read(fd, size + 1) do
-          Metadata.decode!(bytes, limit)
-        else
-          {:error, reason} -> raise File.Error, reason: reason, action: "read", path: path
-          _ -> raise ArgumentError, "metadata changed or invalid"
-        end
-      after
-        :file.close(fd)
+    File.open!(path, [:read, :raw, :binary], fn fd ->
+      with {:ok, info} <- :file.read_file_info(fd),
+           %{type: :regular, size: size} when size <= limit <- File.Stat.from_record(info),
+           {:ok, bytes} when byte_size(bytes) == size <- :file.read(fd, size + 1) do
+        Metadata.decode!(bytes, limit)
+      else
+        {:error, reason} -> raise File.Error, reason: reason, action: "read", path: path
+        _ -> raise ArgumentError, "metadata changed or invalid"
       end
-    else
-      {:error, reason} -> raise File.Error, reason: reason, action: "read", path: path
-    end
+    end)
   end
 
   defp verified_seal_entry?(state, file, entry, q) do
