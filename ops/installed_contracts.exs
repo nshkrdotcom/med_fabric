@@ -57,7 +57,17 @@ defmodule MedFabric.InstalledContracts do
     for package <- [:med_ex, app] do
       load_package!(package)
       root = Path.expand("deps/#{package}") <> "/"
-      Enum.each(Application.spec(package, :modules), &verify_module_source!(&1, root))
+      ebin = Path.join([Mix.Project.build_path(), "lib", Atom.to_string(package), "ebin"])
+
+      for module <- Application.spec(package, :modules) do
+        Code.ensure_loaded!(module)
+        beam = Path.join(ebin, Atom.to_string(module) <> ".beam")
+
+        unless to_string(:code.which(module)) == beam,
+          do: raise("Module loaded outside installed package: #{inspect(module)}")
+
+        verify_module_source!(module, root)
+      end
     end
   end
 
@@ -69,12 +79,18 @@ defmodule MedFabric.InstalledContracts do
   end
 
   defp verify_module_source!(module, root) do
-    Code.ensure_loaded!(module)
-
     source =
       module.module_info(:compile) |> Keyword.fetch!(:source) |> to_string() |> Path.expand()
 
-    unless String.starts_with?(source, root),
+    # Postgrex.Types.define/3 stamps its generated BEAM with the generator file.
+    valid? =
+      if module == MedFabric.Store.Postgres.Types do
+        source == Path.expand("deps/postgrex/lib/postgrex/type_module.ex")
+      else
+        String.starts_with?(source, root)
+      end
+
+    unless valid?,
       do: raise("Module compiled outside installed archive: #{inspect(module)}")
   end
 
