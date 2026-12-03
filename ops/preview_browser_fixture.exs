@@ -20,6 +20,9 @@ Application.put_env(:mf_preview, :listen,
 )
 
 {:ok, _} = Application.ensure_all_started(:mf_preview)
+# Warm ERTS's singleton :inet_gethost_native worker before recording baseline ports so
+# the first TURN host lookup does not appear as a leaked media/socket port after close.
+_ = :inet.gethostbyname(~c"localhost")
 baseline_ports = MapSet.new(Port.list())
 baseline_peers = MapSet.new(ExWebRTC.PeerConnection.get_all_running())
 
