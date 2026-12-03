@@ -98,7 +98,9 @@ defmodule MedFabric.Exam.PlaybackAdmissionTest do
           send(parent, :stopped)
         end)
 
-      assert_receive {:trace, ^owner, :call, {DeviceRootLock, :terminate, [_reason, _state]}}, 2_000
+      assert_receive {:trace, ^owner, :call, {DeviceRootLock, :terminate, [_reason, _state]}},
+                     2_000
+
       send(owner, {:release_playback, owner, token})
       send(owner, {:DOWN, make_ref(), :process, reader, :normal})
       send(owner, {:release_playback, reader, token})
@@ -146,9 +148,7 @@ defmodule MedFabric.Exam.PlaybackAdmissionTest do
   end
 
   defp start_owner(root, opts \\ []) do
-    DeviceRootLock.start_link(
-      [name: nil, root: root, deployment_uuid: @uuid] ++ opts
-    )
+    DeviceRootLock.start_link([name: nil, root: root, deployment_uuid: @uuid] ++ opts)
   end
 
   defp holder(owner, expected \\ :ok) do

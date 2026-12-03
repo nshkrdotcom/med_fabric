@@ -288,6 +288,7 @@ defmodule MedFabric.Handheld.Spool do
   rescue
     error in [File.Error, MatchError, ArgumentError] ->
       Diagnostics.warning("spool_batch_#{name}", error, __STACKTRACE__)
+
       {:stop, Diagnostics.shutdown_reason(:local_outcome_unknown), {:error, :outcome_unknown},
        state}
   end

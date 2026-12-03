@@ -44,30 +44,32 @@ defmodule MedFabric.Handheld.CrashPrivacyTest do
           )
 
         assert {:exit, reason} = Task.yield(caller, 2_000)
-        assert match?({:shutdown, {:handheld_failure, _}}, reason)
-        assert inspect(reason) =~ "File.Error"
+        assert {:shutdown, {:handheld_failure, {File.RenameError, :eisdir}}} = reason
         refute inspect(reason) =~ c.secret
         assert_receive {:DOWN, ^ref, :process, _, {:shutdown, {:handheld_failure, _}}}, 2_000
       end)
 
     assert log =~ "stage=spool"
-    assert log =~ "File.Error"
+    assert log =~ "File.RenameError"
     assert log =~ "Spool"
     assert_private(log, c.secret)
     assert {_, 0} = System.cmd("flock", ["-n", Path.join(c.root, "spool.lock"), "true"])
   end
 
-  test "a command ledger failure preserves unknown outcome and sanitizes dependent call exits", c do
+  test "a command ledger failure preserves unknown outcome and sanitizes dependent call exits",
+       c do
     control = start_supervised!({DeviceControl, {c.config, "boot", c.table}})
     owner_ref = Process.monitor(c.owner)
     control_ref = Process.monitor(control)
     File.mkdir!(Path.join(c.root, "monitor.json"))
+
     binding = %{
       "acquisition" => "acq",
       "profile" => "paired_exam",
       "generation" => "1",
       "connection" => "control"
     }
+
     deadline = System.monotonic_time(:millisecond) + 5_000
     :ets.insert(c.table, {:authority, binding, deadline})
 
@@ -107,7 +109,7 @@ defmodule MedFabric.Handheld.CrashPrivacyTest do
       end)
 
     assert log =~ "stage=device_control"
-    assert log =~ "File.Error"
+    assert log =~ "File.RenameError"
     assert_private(log, c.secret)
   end
 
@@ -182,12 +184,12 @@ defmodule MedFabric.Handheld.CrashPrivacyTest do
       capture_log(fn ->
         caller = Task.Supervisor.async_nolink(tasks, Session, :run, [config, "paired_exam"])
 
-        assert {:exit, {:shutdown, {:handheld_failure, JSON.DecodeError}}} =
+        assert {:exit, {:shutdown, {:handheld_failure, ArgumentError}}} =
                  Task.yield(caller, 2_000)
       end)
 
     assert log =~ "stage=session"
-    assert log =~ "JSON.DecodeError"
+    assert log =~ "Metadata.decode!"
     assert_private(log, c.secret)
     assert File.read!(Path.join(c.root, "identity.json")) == malformed
     assert Process.alive?(c.owner)

@@ -21,12 +21,12 @@ defmodule MedFabric.Handheld.SpoolLifecycleTest do
       fault = unquote(fault)
 
       script = """
-      {owner, queue, state} = open.(#{fault not in [:single_root, :metadata_root]})
-      point = #{inspect(if fault == :metadata_root, do: :metadata_install, else: :batch_install)}
+      {owner, queue, state} = open.(#{unquote(fault not in [:single_root, :metadata_root])})
+      point = #{unquote(inspect(if fault == :metadata_root, do: :metadata_install, else: :batch_install))}
       SourceBarrier.arm(point, queue)
 
       writer = Task.async(fn ->
-        if #{fault == :metadata_root},
+        if #{unquote(fault == :metadata_root)},
           do: Spool.write_metadata(owner, "result.json", "{}"),
           else: write.(queue)
       end)
@@ -191,7 +191,7 @@ defmodule MedFabric.Handheld.SpoolLifecycleTest do
 
   defp run_child(root, body, instrumented) do
     executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
-    paths = Enum.map(:code.get_path(), &List.to_string/1)
+    paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
     support = Path.expand("../../../ops/test_support/source_barrier.exs", __DIR__)
     source_root = Path.expand("../../..", __DIR__)
 
@@ -250,9 +250,7 @@ defmodule MedFabric.Handheld.SpoolLifecycleTest do
     System.halt(0)
     """
 
-    System.cmd(executable, ["--erl", "+S 2:2", "-pa"] ++ paths ++ ["-e", script],
-      stderr_to_stdout: true
-    )
+    System.cmd(executable, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
   end
 
   defp substitutions do

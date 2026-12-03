@@ -77,7 +77,10 @@ defmodule MedFabric.Exam.BackgroundWorkersTest do
     assert_receive {:DOWN, ^ref, :process, ^dead, _}
     context = %{db: dead, finalizer: nil, verification_workers: 1}
     first = start_supervised!(Supervisor.child_spec({AcquisitionFinalizer, context}, id: :first))
-    second = start_supervised!(Supervisor.child_spec({AcquisitionFinalizer, context}, id: :second))
+
+    second =
+      start_supervised!(Supervisor.child_spec({AcquisitionFinalizer, context}, id: :second))
+
     first_state = :sys.get_state(first)
     second_state = :sys.get_state(second)
 

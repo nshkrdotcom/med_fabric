@@ -100,7 +100,10 @@ defmodule MedFabric.Handheld.SpoolMetadataTest do
     assert File.read!(Path.join(root, "result.json")) == "{}"
     assert {:error, :invalid_spool_operation} = Spool.write_metadata(owner, "../escape", "{}")
     assert :ok = Spool.append_trace(owner, :binary.copy(<<0>>, 512))
-    assert {:error, :invalid_spool_operation} = Spool.append_trace(owner, :binary.copy(<<0>>, 513))
+
+    assert {:error, :invalid_spool_operation} =
+             Spool.append_trace(owner, :binary.copy(<<0>>, 513))
+
     assert File.stat!(Path.join(root, "monitor-truth.jsonl")).size == 512
   end
 

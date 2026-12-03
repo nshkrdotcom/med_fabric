@@ -79,7 +79,10 @@ defmodule MedFabric.Handheld.DeviceControlReleaseTest do
     :ok = DeviceControl.batch_committed(table, spec, [{0, raw, 1, 960}])
     ticket = elem(slot, 1)
     assert_receive {:batch_committed, ^ticket}
-    assert [{:control, ^ticket, _, _, _, :apply, %{first_sample: 0}}] = :ets.lookup(table, :control)
+
+    assert [{:control, ^ticket, _, _, _, :apply, %{first_sample: 0}}] =
+             :ets.lookup(table, :control)
+
     []
   end
 end

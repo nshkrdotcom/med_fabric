@@ -39,7 +39,8 @@ defmodule MedFabric.Handheld.StartupPrivacyTest do
       capture_log(fn ->
         assert {:error, :invalid_monitor_ledger} =
                  DeviceControl.start_link(
-                   {%{"spool" => root, "spool_owner" => self(), "source" => source}, "boot", table}
+                   {%{"spool" => root, "spool_owner" => self(), "source" => source}, "boot",
+                    table}
                  )
 
         assert {:error, :invalid_spool_options} = Spool.start_link(root: nil, secret: sentinel)

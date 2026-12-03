@@ -18,7 +18,7 @@ defmodule MedFabric.Exam.RootFailStopTest do
 
   test "trust loss stops the whole writable VM, including detached owners", %{root: root} do
     executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
-    paths = Enum.map(:code.get_path(), &List.to_string/1)
+    paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
 
     for kind <- [:chmod, :symlink, :replacement, :owner_kill, :lock_replacement, :marker_symlink] do
       target = Path.join(root, Atom.to_string(kind))
@@ -48,7 +48,7 @@ defmodule MedFabric.Exam.RootFailStopTest do
       """
 
       {_output, status} =
-        System.cmd(executable, ["--erl", "+S 2:2", "-pa"] ++ paths ++ ["-e", script],
+        System.cmd(executable, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script],
           stderr_to_stdout: true
         )
 
@@ -60,7 +60,7 @@ defmodule MedFabric.Exam.RootFailStopTest do
     root: root
   } do
     executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
-    paths = Enum.map(:code.get_path(), &List.to_string/1)
+    paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
     fixture = Path.expand("../integration/support/fixtures.exs", __DIR__)
 
     script = """
@@ -99,7 +99,7 @@ defmodule MedFabric.Exam.RootFailStopTest do
     """
 
     {_output, status} =
-      System.cmd(executable, ["--erl", "+S 2:2", "-pa"] ++ paths ++ ["-e", script],
+      System.cmd(executable, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script],
         stderr_to_stdout: true
       )
 

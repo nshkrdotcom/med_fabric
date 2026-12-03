@@ -49,6 +49,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   defp initialize(opts) do
     root = Path.expand(Keyword.fetch!(opts, :root))
     uuid = Keyword.fetch!(opts, :deployment_uuid)
+
     with {:ok, budgets} <- quotas(opts),
          {:ok, uid} <- EffectiveUID.resolve(),
          existed = File.exists?(root),
