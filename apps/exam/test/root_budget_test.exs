@@ -1,7 +1,6 @@
 defmodule MedFabric.Exam.RootBudgetTest do
   use ExUnit.Case, async: true
   alias MedFabric.Exam.DeviceRootLock
-  @moduletag :tmp_dir
   @uuid "00000000-0000-0000-0000-000000000044"
 
   for {key, value} <- [
@@ -16,8 +15,10 @@ defmodule MedFabric.Exam.RootBudgetTest do
         memory_bytes: 536_870_911,
         memory_bytes: "2147483648"
       ] do
-    test "refuses #{key}=#{inspect(value)} before acquiring root ownership", %{tmp_dir: dir} do
-      root = Path.join(dir, "uncreated-root")
+    test "refuses #{key}=#{inspect(value)} before acquiring root ownership" do
+      suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+      root = Path.join(System.tmp_dir!(), "mf-budget-" <> suffix)
+      on_exit(fn -> File.rm_rf!(root) end)
 
       opts = [
         {unquote(key), unquote(value)},
