@@ -272,16 +272,18 @@ defmodule MedFabric.HandheldAcceptance do
       failure_location: format_location(location)
     })
 
-    if File.dir?(Path.join(directory, "logs")) do
-      failure = Path.join(directory, "logs/native-failure.log")
+    # A prerequisite may fail before Demo.prepare!/1 creates the private lab.
+    logs = Path.join(directory, "logs")
+    failure = Path.join(logs, "native-failure.log")
 
-      with :ok <- File.write(failure, Exception.format(:error, error, stacktrace)),
-           :ok <- File.chmod(failure, 0o600) do
-        :ok
-      else
-        {:error, reason} ->
-          IO.puts(:stderr, "Could not save private failure log: #{reason}")
-      end
+    with :ok <- File.mkdir_p(directory),
+         :ok <- File.chmod(directory, 0o700),
+         :ok <- File.mkdir_p(logs),
+         :ok <- File.write(failure, Exception.format(:error, error, stacktrace), [:exclusive]),
+         :ok <- File.chmod(failure, 0o600) do
+      :ok
+    else
+      {:error, reason} -> IO.puts(:stderr, "Could not save private failure log: #{reason}")
     end
 
     IO.puts(
@@ -513,7 +515,7 @@ defmodule MedFabric.HandheldAcceptance do
            stderr_to_stdout: true
          ) do
       {out, 0} -> String.trim(out)
-      {_, code} -> raise("#{command} exited #{code}")
+      {output, code} -> raise("#{command} exited #{code}: #{String.trim(output)}")
     end
   end
 
