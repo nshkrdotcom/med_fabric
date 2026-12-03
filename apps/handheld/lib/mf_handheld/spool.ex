@@ -1386,16 +1386,19 @@ defmodule MedFabric.Handheld.Spool do
   defp stage!(path, bytes) do
     File.mkdir_p!(Path.dirname(path))
     tmp = path <> ".tmp." <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
-    {:ok, fd} = :file.open(String.to_charlist(tmp), [:write, :raw, :binary, :exclusive])
 
-    try do
+    File.open!(tmp, [:write, :raw, :binary, :exclusive], fn fd ->
       File.chmod!(tmp, 0o600)
-      :ok = :file.write(fd, bytes)
-      :ok = :file.sync(fd)
-      tmp
-    after
-      :file.close(fd)
-    end
+
+      with :ok <- :file.write(fd, bytes),
+           :ok <- :file.sync(fd) do
+        tmp
+      else
+        {:error, reason} ->
+          File.rm(tmp)
+          raise File.Error, reason: reason, action: "stage spool record", path: tmp
+      end
+    end)
   end
 
   defp sync_dir!(dir) do
