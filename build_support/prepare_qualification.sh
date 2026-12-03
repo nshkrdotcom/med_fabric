@@ -25,6 +25,20 @@ manifest="$root/build_support/weld.exs"
 mix weld setup --manifest "$manifest"
 mix weld plan --manifest "$manifest" --artifact mf_exam --format json > "$evidence/plan.json"
 mix weld project --manifest "$manifest" --artifact mf_exam --kind live
-mix weld prepare --manifest "$manifest" --artifact mf_exam "${@:2}"
+# Weld resolves dependencies in a fresh Hex home. Forward the signed loopback
+# repository selected by the candidate builder into that isolated resolver.
+registry_args=()
+registry=$(mix hex.repo show hexpm --url)
+if [[ $registry == http://127.0.0.1:* ]]; then
+  key="$evidence/registry-public.pem"
+  elixir -e '
+    [config, url, path] = System.argv()
+    {:ok, terms} = :file.consult(String.to_charlist(config))
+    %{url: ^url, public_key: pem} = terms[:"$repos"]["hexpm"]
+    File.write!(path, pem, [:exclusive])
+  ' "${HEX_HOME:?Candidate registry requires its configured Hex home}/hex.config" "$registry" "$key"
+  registry_args=(--registry-url "$registry" --registry-public-key "$key")
+fi
+mix weld prepare "${registry_args[@]}" --manifest "$manifest" --artifact mf_exam "${@:2}"
 mix weld path --manifest "$manifest" --artifact mf_exam --kind bundle > "$evidence/bundle-path"
 test -z "$(git -C "$root" status --porcelain)"
