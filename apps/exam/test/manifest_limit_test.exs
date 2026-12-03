@@ -1,9 +1,13 @@
 defmodule MedFabric.Exam.ManifestLimitTest do
   use ExUnit.Case, async: true
   alias MedFabric.Exam.AcquisitionManifest
-  @moduletag :tmp_dir
 
-  test "an oversized manifest is refused before opening it for evidence reads", %{tmp_dir: root} do
+  test "an oversized manifest is refused before opening it for evidence reads" do
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+    root = Path.join(System.tmp_dir!(), "mf-exam-manifest-" <> suffix)
+    File.mkdir!(root)
+    on_exit(fn -> File.rm_rf!(root) end)
+
     context = %{artifact_dir: root}
     path = AcquisitionManifest.manifest_path(context, "acq", String.duplicate("0", 64))
     File.mkdir_p!(Path.dirname(path))
