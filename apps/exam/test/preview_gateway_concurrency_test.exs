@@ -7,7 +7,7 @@ defmodule MedFabric.Exam.PreviewGatewayConcurrencyTest do
 
   for disposition <- [:resume, :kill] do
     test "retired source rejects publisher after membership lookup: #{disposition}" do
-      path = Gateway.module_info(:compile) |> Keyword.fetch!(:source) |> to_string()
+      path = gateway_source()
       needle = "    t = now()\n\n    case :ets.lookup(@slots, token) do"
 
       patched =
@@ -71,7 +71,7 @@ defmodule MedFabric.Exam.PreviewGatewayConcurrencyTest do
   end
 
   test "the sweep recovers a live slot when its publisher dies before notifying Gateway" do
-    path = Gateway.module_info(:compile) |> Keyword.fetch!(:source) |> to_string()
+    path = gateway_source()
     wake = "send(__MODULE__, {:ready, token})"
     replacement = "MedFabric.SourceBarrier.before_call(:wake, fn -> #{wake} end)"
 
@@ -188,6 +188,13 @@ defmodule MedFabric.Exam.PreviewGatewayConcurrencyTest do
 
     stop_supervised!(Gateway)
     refute Process.alive?(worker)
+  end
+
+  defp gateway_source do
+    case System.get_env("MF_FAULT_SOURCE_ROOT") do
+      nil -> Gateway.module_info(:compile) |> Keyword.fetch!(:source) |> to_string()
+      root -> Path.join(root, "apps/exam/lib/mf_exam/preview_gateway.ex")
+    end
   end
 
   defp finish_publisher(:resume, publisher, token), do: send(publisher, {:media_continue, token})
