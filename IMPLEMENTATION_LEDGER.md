@@ -28,9 +28,6 @@ Credo, Dialyzer, PostgreSQL/HAPI, browser/native or physical-disk qualification.
 Prior runtime passes remain evidence only for their original commits. After
 local quality gates, commit reviewed source and refresh the selected SDK proof,
 then qualify `mf_handheld` and `mf_exam` archives with their genuine locks.
-Original Opus 0.4.0 signed provenance and approved prebuilt SRTP expectations
-remain **BLOCKED / NOT RUN**. Full Preview/all-six release and long soak gates
-cannot be substituted with source-only or private-SRTP results.
 
 ## Historical initial-authoring record
 

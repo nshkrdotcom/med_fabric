@@ -300,36 +300,43 @@ time.sleep(60)
             self.assertEqual(result["private_source_route"], expected)
             self.assertEqual(result["required_modes"], ["private-source", "default-installed"])
 
-    def test_frozen_prebuilt_input_is_checked_without_staging_or_target_invention(self):
+    def test_prebuilt_input_accepts_only_the_repository_pin_and_never_downloads_at_preflight(self):
         archive, _ = self.archive("libsrtp", [("payload/lib/libsrtp2.so.1", "file", b"OFFLINE FIXTURE"),
                                                ("payload/lib/libsrtp2.so", "symlink", "libsrtp2.so.1")])
-        proof = {"schema": "medex.srtp_payload.v1", "version": "2.7.0",
-                 "target": {"architecture": "fixture", "vendor": "unknown", "os": "linux", "abi": "gnu"},
-                 "url": "https://example.invalid/frozen-fixture.tar.gz", "archive": archive.name,
-                 "sha256": H.sha(archive)}
-        path = self.root / "proof.json"; path.write_text(json.dumps(proof))
-        before = set(self.root.iterdir())
-        with mock.patch.dict(os.environ, MED_EX_SRTP_PREBUILT_EXPECTATIONS=str(path)), \
+        with mock.patch.dict(os.environ, MED_EX_SRTP_PREBUILT_TARBALL=str(archive)), \
              mock.patch.object(H.urllib.request, "urlopen") as download:
-            result = H.srtp_prebuilt_identity()
-            self.assertEqual(result["archive"]["sha256"], proof["sha256"])
-            self.assertEqual(result["declared_target"], proof["target"])
-            self.assertFalse(result["actual_bundlex_target_verified"])
-            self.assertFalse(result["qualification_receipt"])
-            self.assertEqual(result["archive_entries"], 2)
-            self.assertEqual(set(self.root.iterdir()), before)
-            download.assert_not_called()
-            for mutation in ({"sha256": "0" * 64}, {"version": "2.6.0"}, {"extra": True},
-                             {"target": {"architecture": "invented"}}, {"url": "http://example.invalid/x"},
-                             {"url": "https://user:secret@example.invalid/x"}):
-                path.write_text(json.dumps({**proof, **mutation}))
-                with self.assertRaises(H.InputError): H.srtp_prebuilt_identity()
+            with self.assertRaisesRegex(H.InputError, "checksum mismatch"):
+                H.srtp_prebuilt_identity()
+            pin = {**H.PINS["srtp-prebuilt"], "sha256": H.sha(archive)}
+            with mock.patch.dict(H.PINS, {"srtp-prebuilt": pin}):
+                result = H.srtp_prebuilt_identity()
+                self.assertEqual(result["archive"]["sha256"], pin["sha256"])
+                self.assertEqual(result["declared_target"], pin["target"])
+                self.assertEqual(result["url"], pin["urls"][0])
+                self.assertFalse(result["actual_bundlex_target_verified"])
+                self.assertFalse(result["qualification_receipt"])
+                self.assertEqual(result["archive_entries"], 2)
             bad, _ = self.archive("libsrtp", [("payload/lib/link", "symlink", "../../outside")])
-            path.write_text(json.dumps({**proof, "sha256": H.sha(bad)}))
-            with self.assertRaisesRegex(H.InputError, "Escaping"): H.srtp_prebuilt_identity()
-        for invalid in ("", "relative.json", str(self.root / "missing")):
-            with mock.patch.dict(os.environ, MED_EX_SRTP_PREBUILT_EXPECTATIONS=invalid):
-                with self.assertRaises((H.InputError, OSError)): H.srtp_prebuilt_identity()
+            with mock.patch.dict(H.PINS, {"srtp-prebuilt": {**pin, "sha256": H.sha(bad)}}):
+                with self.assertRaisesRegex(H.InputError, "Escaping"): H.srtp_prebuilt_identity()
+            download.assert_not_called()
+
+    def test_prepare_prebuilt_populates_verified_cache_for_offline_reuse(self):
+        archive, _ = self.archive("libsrtp", [("payload/lib/libsrtp2.so", "file", b"OFFLINE FIXTURE")])
+        with mock.patch.dict(os.environ):
+            os.environ.pop("MED_EX_SRTP_PREBUILT_TARBALL", None)
+            with mock.patch.object(H.urllib.request, "urlopen") as download:
+                with self.assertRaisesRegex(H.InputError, "Missing verified"):
+                    H.srtp_prebuilt_identity()
+                download.assert_not_called()
+                pin = {**H.PINS["srtp-prebuilt"], "sha256": H.sha(archive)}
+                with mock.patch.dict(H.PINS, {"srtp-prebuilt": pin}):
+                    download.return_value = io.BytesIO(archive.read_bytes())
+                    settings = H.prepare("srtp-prebuilt")
+                    cached = H.srtp_prebuilt_identity()["archive"]
+                    self.assertEqual(settings, {pin["override"]: cached["path"]})
+                    self.assertEqual(cached["sha256"], pin["sha256"])
+                    download.assert_called_once_with(pin["urls"][0], timeout=30)
 
 
 RELAY_SCRIPT = r'''#!/usr/bin/env python3

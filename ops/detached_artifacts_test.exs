@@ -439,7 +439,7 @@ defmodule MedFabric.DetachedArtifactsTest do
     end
   end
 
-  test "released Opus retains its authenticated original archive beside newer candidates", c do
+  test "released Opus retains its original archive and source beside newer candidates", c do
     {path, expected} = selected(c, "mf_preview", ~w(med_ex med_ex_opus med_ex_rtc mf_preview))
     expected = released_opus(c, path, expected)
     result = verify(c, path, expected)
@@ -459,32 +459,32 @@ defmodule MedFabric.DetachedArtifactsTest do
 
     File.write!(path, JSON.encode!(original))
 
-    for {field, reason} <- [
-          {"lock_sha256", ~r/Released lock differs/},
-          {"release_evidence_sha256", ~r/Released source evidence differs/},
-          {"trusted_key_sha256", ~r/trust root differs/}
+    wrong =
+      put_in(expected, ["packages", "med_ex_opus", "lock_sha256"], String.duplicate("f", 64))
+
+    assert_raise RuntimeError, ~r/Released lock differs/, fn -> verify(c, path, wrong) end
+
+    lock_path = original["packages"]["med_ex_opus"]["released_lock"]
+    entry = original["packages"]["med_ex_opus"]
+
+    for {repo, version, digest, reason} <- [
+          {"local", entry["version"], entry["sha256"], ~r/official Hex lock/},
+          {"hexpm", "0.0.0", entry["sha256"], ~r/does not match official lock/},
+          {"hexpm", entry["version"], String.duplicate("0", 64), ~r/does not match official lock/}
         ] do
-      wrong = put_in(expected, ["packages", "med_ex_opus", field], String.duplicate("f", 64))
+      write_opus_lock!(lock_path, repo, version, digest)
+
+      wrong =
+        put_in(expected, ["packages", "med_ex_opus", "lock_sha256"], sha(File.read!(lock_path)))
+
       assert_raise RuntimeError, reason, fn -> verify(c, path, wrong) end
-    end
-
-    File.write!(expected["packages"]["med_ex_opus"]["signature"], "not a signature")
-
-    assert_raise RuntimeError, ~r/Unauthenticated released source evidence/, fn ->
-      verify(c, path, expected)
     end
   end
 
-  test "released expectation CLI makes trust paths independent of output location", c do
+  test "released expectation CLI preserves original archive and lock digests", c do
     {path, expected} = selected(c, "med_ex_opus", ["med_ex_opus"])
     expected = released_opus(c, path, expected)
     approved = expected["packages"]["med_ex_opus"]
-
-    approved =
-      Enum.reduce(~w(public_key signature), approved, fn key, acc ->
-        Map.update!(acc, key, &Path.relative_to(&1, c.root))
-      end)
-
     bundle = Path.join(c.root, "released-inputs.json")
     File.write!(bundle, JSON.encode!(%{"expectations" => %{"med_ex_opus" => approved}}))
     plan = Path.join(c.root, "plan.json")
@@ -570,72 +570,36 @@ defmodule MedFabric.DetachedArtifactsTest do
     Artifacts.inputs!(@matrix, path, work, expected)
   end
 
-  # This is signed test provenance for generated fixture archives, never a
-  # release receipt or a substitute for an actual published Hex lock.
   defp released_opus(c, path, expected) do
     document = read(path)
     entry = document["packages"]["med_ex_opus"]
-    revision = String.duplicate("c", 40)
     lock = Path.join(c.root, "released-opus.lock")
-
-    File.write!(
-      lock,
-      inspect(%{
-        med_ex_opus:
-          {:hex, :med_ex_opus, entry["version"], String.duplicate("d", 64), [:mix], [], "hexpm",
-           entry["sha256"]}
-      })
-    )
-
-    receipt = Path.join(c.root, "released-opus.json")
-
-    File.write!(
-      receipt,
-      JSON.encode!(%{
-        "package" => "med_ex_opus",
-        "version" => entry["version"],
-        "archive_sha256" => entry["sha256"],
-        "source_revision" => revision
-      })
-    )
-
-    private_key = Path.join(c.root, "test-private.pem")
-    public_key = Path.join(c.root, "test-public.pem")
-    signature = Path.join(c.root, "test-signature")
-
-    {_, 0} =
-      System.cmd(
-        "openssl",
-        ["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", private_key],
-        stderr_to_stdout: true
-      )
-
-    {_, 0} = System.cmd("openssl", ["pkey", "-in", private_key, "-pubout", "-out", public_key])
-
-    {_, 0} =
-      System.cmd("openssl", ["dgst", "-sha256", "-sign", private_key, "-out", signature, receipt])
+    write_opus_lock!(lock, "hexpm", entry["version"], entry["sha256"])
 
     entry =
       Map.merge(entry, %{
         "origin" => "released",
-        "source_revision" => revision,
-        "released_lock" => lock,
-        "release_evidence" => receipt
+        "source_revision" => String.duplicate("c", 40),
+        "released_lock" => lock
       })
 
     File.write!(path, JSON.encode!(put_in(document, ["packages", "med_ex_opus"], entry)))
 
     approved =
       Map.take(entry, ~w(origin source_revision sha256))
-      |> Map.merge(%{
-        "lock_sha256" => sha(File.read!(lock)),
-        "release_evidence_sha256" => sha(File.read!(receipt)),
-        "public_key" => public_key,
-        "signature" => signature,
-        "trusted_key_sha256" => sha(File.read!(public_key))
-      })
+      |> Map.put("lock_sha256", sha(File.read!(lock)))
 
     put_in(expected, ["packages", "med_ex_opus"], approved)
+  end
+
+  defp write_opus_lock!(lock, repo, version, digest) do
+    File.write!(
+      lock,
+      inspect(%{
+        med_ex_opus:
+          {:hex, :med_ex_opus, version, String.duplicate("d", 64), [:mix], [], repo, digest}
+      })
+    )
   end
 
   defp read(path), do: path |> File.read!() |> JSON.decode!()

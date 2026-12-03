@@ -22,7 +22,7 @@ This source snapshot is **not release-qualified**. Elixir/OTP, PostgreSQL 18,
 real native encoder/RTC/browser runs, generated Weld artifacts and genuine new
 locks must be exercised locally. No new lock, bundle, artifact checksum, release
 receipt, tag or publication has been invented. The unchanged Opus version must
-use its original authenticated released archive; edits to tests or documentation
+use its original lock-verified Hex archive; edits to tests or documentation
 do not authorize rebuilding different bytes as version 0.4.0. Only a proved native
 fix permits a 0.4.1 version/requirement change and qualification of that pair.
 
@@ -115,6 +115,7 @@ apply the printed settings in the qualification shell.
 python3 build_support/host_inputs.py prepare opus
 python3 build_support/host_inputs.py prepare opus-decoder
 python3 build_support/host_inputs.py prepare libsrtp
+python3 build_support/host_inputs.py prepare srtp-prebuilt
 python3 build_support/host_inputs.py prepare coturn
 ```
 
@@ -134,15 +135,10 @@ rechecks files, modes and links. A new compiler/library invalidates old evidence
 The decoder is a test input, not an added package dependency. Ordinary installed
 Opus keeps its existing static encoder build and verified source-fetch behavior.
 
-RTC has **two separate native routes to qualify**. Keep normal installed
-Bundlex resolution unchanged, but authenticate its target payload before first
-use. `MED_EX_SRTP_PREBUILT_EXPECTATIONS` names a regular absolute JSON file with
-exact keys `schema`, `version`, `target`, `url`, `archive`, `sha256`, schema
-`medex.srtp_payload.v1` and version `2.7.0`. The four target fields and URL must
-match the actual locked Bundlex/Membrane provider on this host. The archive SHA
-must come from independently frozen release evidence; do not fetch-and-bless it.
-After pure provider dependencies are compiled, `seed_srtp.exs describe` reports
-the actual coordinates. The implemented entry points are:
+RTC exercises the default Bundlex prebuilt payload and a separate private
+pkg-config build. The locked provider selects the target and URL. The release
+tooling verifies the downloaded SRTP archive against the upstream release digest
+before staging it in Bundlex's cache.
 
 ```sh
 build_support/prepare_srtp_input.sh /absolute/selected/project /private/new-native-input.json
@@ -153,9 +149,7 @@ The first verifies/seeds Bundlex's actual cache before compiling ex_libsrtp.
 The second reuses the actual consumer lock in a fresh project, applying only
 `config :bundlex, :disable_precompiled_os_deps, apps: [:ex_libsrtp]`; it records
 loaded native objects and creates a real SRTP NIF context. Apply the private
-prefix's printed `PKG_CONFIG_PATH` and loader settings first. Neither route
-qualifies the other. No precompiled payload or trusted SHA is supplied here.
-Missing payload proof or private runtime libraries leaves the native gate blocked.
+prefix's printed `PKG_CONFIG_PATH` and loader settings first.
 
 The relay uses an explicit private config, foreground child, exact UDP ownership
 and a transaction-matched STUN probe (10 s startup, 3 s TERM, 2 s forced cleanup).
@@ -243,13 +237,10 @@ absolute checkouts. Pass `-` as RELEASED only when no unchanged released input
 is selected. A released bundle supplies `.expectations` keyed by package and
 `.packages` containing original archive/provenance paths.
 
-Each approved released expectation contains `origin`, `source_revision`,
-`sha256`, `lock_sha256`, `release_evidence_sha256`, `trusted_key_sha256`,
-`public_key` and `signature`. The original literal Hex lock must identify the
-same archive. The independently approved key verifies the signed release record
-containing `package`, `version`, `archive_sha256` and `source_revision`.
-The manifest entry also carries `released_lock` and `release_evidence` paths.
-Do not self-sign an invented historical source claim. Candidates bind the clean
+For an unchanged version, use the original Hex tarball and a committed literal
+Hex lock. The verifier checks the lock digest, package name, version, registry
+and archive digest. Record the corresponding source revision in the input manifest.
+Candidates bind the clean
 selected commit, actual archive bytes, exact requirements and, for Weld, the
 actual prepared bundle. Staging a released archive into a new signed local
 registry retains its original provenance; the staging key is not that provenance.

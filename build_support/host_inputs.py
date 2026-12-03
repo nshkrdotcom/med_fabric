@@ -33,11 +33,12 @@ import tarfile
 import tempfile
 import time
 import urllib.request
-import urllib.parse
 
 ROOT = Path(__file__).resolve().parent.parent
 FAMILY = ("med_ex", "med_ex_opus", "med_ex_rtc", "mf_exam", "mf_handheld", "mf_preview")
 PINS = {
+    "srtp-prebuilt": json.loads((ROOT / "build_support/release_matrix.json").read_text())
+                    ["qualification_host"]["inputs"]["srtp"]["prebuilt"],
     "opus": {
         "root": "opus-1.5.2", "version": "1.5.2",
         "sha256": "65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1",
@@ -236,9 +237,9 @@ def verified_archive(name, fetch=False):
     pin = PINS[name]
     path = archive_path(name)
     if path.exists() or path.is_symlink():
-        require(sha(regular(path)) == pin["sha256"], f"{name} source checksum mismatch")
+        require(sha(regular(path)) == pin["sha256"], f"{name} archive checksum mismatch")
         return path
-    require(fetch and pin["override"] not in os.environ, f"Missing verified {name} source; run prepare {name}")
+    require(fetch and pin["override"] not in os.environ, f"Missing verified {name} archive; run prepare {name}")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(not path.parent.is_symlink() and path.parent.stat().st_uid == os.geteuid(), "Untrusted archive cache")
     errors = []
@@ -251,9 +252,9 @@ def verified_archive(name, fetch=False):
                     count = 0
                     while block := source.read(1024 * 1024):
                         count += len(block)
-                        require(count <= 256 * 1024 * 1024, "Source archive exceeds download bound")
+                        require(count <= 256 * 1024 * 1024, "Archive exceeds download bound")
                         target.write(block)
-            require(sha(tmp) == pin["sha256"], f"{name} source checksum mismatch")
+            require(sha(tmp) == pin["sha256"], f"{name} archive checksum mismatch")
             os.replace(tmp, path)
             return path
         except (OSError, InputError) as error:
@@ -358,8 +359,8 @@ def prepare(name):
     with (cache / (source_name + ".lock")).open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         archive = verified_archive(source_name, fetch=True)
-        if name == "opus":
-            return {"MED_EX_OPUS_TARBALL": str(archive)}
+        if name in ("opus", "srtp-prebuilt"):
+            return {PINS[name]["override"]: str(archive)}
         cc = executable(os.environ.get("CC", "cc"))
         pkg = executable("pkg-config")
         modules = {"coturn": ["openssl", "libevent_core", "libevent_extra", "libevent_pthreads", "libevent_openssl"],
@@ -583,30 +584,8 @@ def compile_probe(module, source):
 
 def srtp_prebuilt_identity():
     """Inspect a frozen input only. Bundlex checks its actual target in its lane."""
-    value = os.environ.get("MED_EX_SRTP_PREBUILT_EXPECTATIONS")
-    require(value is not None and Path(value).is_absolute(),
-            "Missing absolute MED_EX_SRTP_PREBUILT_EXPECTATIONS for the default SRTP route")
-    proof_path = regular(value)
-    require(1 <= proof_path.stat().st_size <= 65_536, "Invalid SRTP proof size")
-    proof = json.loads(proof_path.read_text())
-    require(isinstance(proof, dict) and
-            set(proof) == {"schema", "version", "target", "url", "archive", "sha256"} and
-            proof["schema"] == "medex.srtp_payload.v1" and proof["version"] == "2.7.0",
-            "SRTP frozen proof schema/version mismatch")
-    target = proof["target"]
-    require(isinstance(target, dict) and set(target) == {"architecture", "vendor", "os", "abi"} and
-            all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", v) for v in target.values()),
-            "Invalid SRTP frozen target fields")
-    require(isinstance(proof["url"], str) and len(proof["url"]) <= 4096, "Invalid SRTP URL")
-    url = urllib.parse.urlsplit(proof["url"])
-    require(url.scheme == "https" and url.hostname and url.username is None and
-            url.password is None and not url.fragment and not url.query,
-            "SRTP frozen URL must be public HTTPS without credentials")
-    require(isinstance(proof["archive"], str) and proof["archive"] and
-            isinstance(proof["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", proof["sha256"]),
-            "Invalid SRTP archive identity")
-    archive = regular(proof_path.parent / proof["archive"])
-    require(sha(archive) == proof["sha256"], "SRTP frozen payload checksum mismatch")
+    pin = PINS["srtp-prebuilt"]
+    archive = verified_archive("srtp-prebuilt")
     entries = {}
     prefix = None
     total = 0
@@ -650,8 +629,9 @@ def srtp_prebuilt_identity():
         require(kind != "directory" or entries[name][0] != "link", "SRTP directory links refused")
     require(any(name.startswith("lib/") and kind in ("file", "link")
                 for name, (kind, _) in entries.items()), "SRTP payload has no native library")
-    return {"proof": binary_identity(proof_path), "archive": binary_identity(archive),
-            "declared_target": proof["target"], "url": proof["url"], "version": "2.7.0",
+    return {"proof": binary_identity(ROOT / "build_support/release_matrix.json"),
+            "archive": {"path": str(archive.resolve()), "sha256": pin["sha256"]},
+            "declared_target": pin["target"], "url": pin["urls"][0], "version": pin["version"],
             "archive_entries": len(entries), "uncompressed_bytes": total,
             "actual_bundlex_target_verified": False, "qualification_receipt": False}
 
@@ -867,7 +847,8 @@ def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    prep = commands.add_parser("prepare"); prep.add_argument("input", choices=("coturn", "opus", "opus-decoder", "libsrtp"))
+    prep = commands.add_parser("prepare"); prep.add_argument("input", choices=("coturn", "opus", "opus-decoder", "libsrtp", "srtp-prebuilt"))
+    commands.add_parser("srtp-input")
     for verb in ("preflight", "plan"):
         cmd = commands.add_parser(verb)
         cmd.add_argument("--root", default=str(ROOT)); cmd.add_argument("--repo", choices=("med_ex", "med_fabric"), required=True)
@@ -888,6 +869,9 @@ def main(argv=None):
         if args.command == "prepare":
             for key, value in prepare(args.input).items():
                 print(f"{key} {shlex.quote(value)}" if key.startswith("--") else f"export {key}={shlex.quote(value)}")
+            return 0
+        if args.command == "srtp-input":
+            print(json.dumps(srtp_prebuilt_identity()))
             return 0
         if args.command == "plan":
             print(json.dumps(selection(load_matrix(Path(args.root)), args.repo, args.package, args.all), indent=2))

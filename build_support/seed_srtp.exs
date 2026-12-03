@@ -7,18 +7,19 @@ defmodule MedEx.Build.SRTPInput do
     IO.puts(JSON.encode!(coordinates!()))
   end
 
-  def main(["seed", proof_path, output]) do
-    bytes = File.read!(proof_path)
-    proof = JSON.decode!(bytes)
+  def main(["seed", output]) do
+    {identity, 0} = System.cmd("python3", [Path.join(__DIR__, "host_inputs.py"), "srtp-input"])
+    proof = JSON.decode!(identity)
     actual = coordinates!()
 
-    unless Enum.sort(Map.keys(proof)) == Enum.sort(~w(schema version target url archive sha256)) and
-             Map.take(proof, ~w(version target url)) == actual and
-             proof["schema"] == "medex.srtp_payload.v1" and
-             is_binary(proof["sha256"]) and Regex.match?(~r/\A[0-9a-f]{64}\z/, proof["sha256"]),
-           do: raise("Frozen SRTP payload does not match this actual Bundlex target and URL")
+    unless actual == %{
+             "version" => proof["version"],
+             "target" => proof["declared_target"],
+             "url" => proof["url"]
+           },
+           do: raise("Pinned SRTP payload does not match this actual Bundlex target and URL")
 
-    archive = Path.expand(proof["archive"], Path.dirname(Path.expand(proof_path)))
+    %{"path" => archive, "sha256" => expected} = proof["archive"]
     toolchain = Bundlex.Toolchain
     zarex = Zarex
     cache = toolchain.bundlex_shared_path()
@@ -28,7 +29,7 @@ defmodule MedEx.Build.SRTPInput do
     {result, 0} =
       System.cmd(
         "python3",
-        [Path.join(__DIR__, "stage_srtp_payload.py"), archive, proof["sha256"], destination],
+        [Path.join(__DIR__, "stage_srtp_payload.py"), archive, expected, destination],
         stderr_to_stdout: true
       )
 
@@ -37,7 +38,7 @@ defmodule MedEx.Build.SRTPInput do
     report =
       Map.merge(actual, %{
         "schema" => "medex.srtp_native_input.v1",
-        "proof_sha256" => sha(bytes),
+        "proof_sha256" => proof["proof"]["sha256"],
         "staged" => staged,
         "qualification_receipt" => false
       })
@@ -81,7 +82,7 @@ defmodule MedEx.Build.SRTPInput do
   end
 
   def main(_),
-    do: raise("Use describe, seed INDEPENDENT_EXPECTATIONS OUTPUT or source-check OUTPUT")
+    do: raise("Use describe, seed OUTPUT or source-check OUTPUT")
 
   defp coordinates! do
     # These are the actual locked provider APIs, reviewed in their SHA-verified

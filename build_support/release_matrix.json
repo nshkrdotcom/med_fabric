@@ -357,12 +357,20 @@
         "remediation": "Install OpenSSL development headers and pkg-config metadata."
       },
       "srtp": {
-        "expected": "libSRTP 2.7.0 private pkg-config route or independently pinned precompiled payload",
+        "expected": "libSRTP 2.7.0 private pkg-config route and pinned Membrane precompiled payload",
         "requires": [
           "build",
           "openssl"
         ],
-        "remediation": "Supply absolute MED_EX_SRTP_PREBUILT_EXPECTATIONS with independently frozen target archive proof, and run python3 build_support/host_inputs.py prepare libsrtp for the separate private route; see the release guide."
+        "prebuilt": {
+          "root": "srtp_linux_x86",
+          "version": "2.7.0",
+          "target": {"architecture": "x86_64", "vendor": "pc", "os": "linux", "abi": "gnu"},
+          "sha256": "53470adc38e70df6648cfef37538889c1eebf7d414541a7d6cec4500aa29b347",
+          "override": "MED_EX_SRTP_PREBUILT_TARBALL",
+          "urls": ["https://github.com/membraneframework-precompiled/precompiled_srtp/releases/download/v2.7.0/srtp_linux_x86.tar.gz"]
+        },
+        "remediation": "Run python3 build_support/host_inputs.py prepare srtp-prebuilt and prepare libsrtp, then apply the private source prefix settings from the latter."
       },
       "opus-source": {
         "expected": "Verified opus-1.5.2 source archive",

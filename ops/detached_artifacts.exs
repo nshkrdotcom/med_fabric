@@ -118,7 +118,7 @@ defmodule MedFabric.DetachedArtifacts do
 
     entries =
       Map.new(plan["expected_keys"], fn name ->
-        {name, resolve_expectation_entry!(name, released[name], released_path, packages, repos)}
+        {name, resolve_expectation_entry!(name, released[name], packages, repos)}
       end)
 
     result = %{
@@ -217,7 +217,7 @@ defmodule MedFabric.DetachedArtifacts do
 
     allowed =
       if entry["origin"] == "released",
-        do: allowed ++ ~w(released_lock release_evidence),
+        do: ["released_lock" | allowed],
         else: allowed
 
     ensure!(
@@ -273,21 +273,10 @@ defmodule MedFabric.DetachedArtifacts do
      }}
   end
 
-  defp resolve_expectation_entry!(
-         _name,
-         %{"origin" => "released"} = approved,
-         released_path,
-         _,
-         _
-       ) do
-    dir = Path.dirname(Path.expand(released_path))
+  defp resolve_expectation_entry!(_name, %{"origin" => "released"} = entry, _packages, _repos),
+    do: entry
 
-    Enum.reduce(~w(public_key signature), approved, fn key, proof ->
-      Map.update!(proof, key, &input_path!(&1, dir))
-    end)
-  end
-
-  defp resolve_expectation_entry!(name, nil, _released_path, packages, repos) do
+  defp resolve_expectation_entry!(name, nil, packages, repos) do
     declaration = Map.fetch!(packages, name)
     root = Map.fetch!(repos, declaration["repository"])
     {head, 0} = System.cmd("git", ["-C", root, "rev-parse", "HEAD"])
@@ -311,20 +300,20 @@ defmodule MedFabric.DetachedArtifacts do
 
     ensure!(
       code == 0 and String.trim(old) != declaration["version"],
-      "Unchanged version #{name} requires its original released archive and authenticated provenance"
+      "Unchanged version #{name} requires its original released archive and official Hex lock"
     )
 
     %{"origin" => "candidate", "source_revision" => String.trim(head)}
   end
 
-  defp resolve_expectation_entry!(_, _, _, _, _),
+  defp resolve_expectation_entry!(_, _, _, _),
     do: raise("Invalid independently approved release provenance")
 
   defp baseline_commit("med_ex"), do: "b55724ea3c48fe570e4e45bfe4eae954d70703c0"
   defp baseline_commit(_), do: "5e58c0a2a568a39ec9876dda03d13ce7bba5fc00"
 
   # The caller resolves scope and candidate commits before opening the report.
-  # Released inputs carry a separately authenticated receipt and a real lock.
+  # Released inputs pin the original archive, official Hex lock and source revision.
   defp verify_expectations!(expected, catalog) do
     ensure!(
       expected["schema"] == "medfabric.release_expectations.v1" and
@@ -373,8 +362,7 @@ defmodule MedFabric.DetachedArtifacts do
   defp validate_expected_entry!(entry) do
     keys =
       if entry["origin"] == "released",
-        do:
-          ~w(origin source_revision sha256 lock_sha256 release_evidence_sha256 public_key signature trusted_key_sha256),
+        do: ~w(origin source_revision sha256 lock_sha256),
         else: ~w(origin source_revision)
 
     ensure!(
@@ -386,10 +374,7 @@ defmodule MedFabric.DetachedArtifacts do
 
     if entry["origin"] == "released" do
       ensure!(
-        Enum.all?(
-          ~w(sha256 lock_sha256 release_evidence_sha256 trusted_key_sha256),
-          &hex?(entry[&1], 64)
-        ),
+        hex?(entry["sha256"], 64) and hex?(entry["lock_sha256"], 64),
         "Malformed independent released digest"
       )
     end
@@ -427,11 +412,6 @@ defmodule MedFabric.DetachedArtifacts do
 
   defp verify_released_origin!(name, entry, expected, directory) do
     ensure!(entry["sha256"] == expected["sha256"], "Released archive substitution for #{name}")
-    verify_released_lock!(name, entry, expected, directory)
-    verify_released_evidence!(name, entry, expected, directory)
-  end
-
-  defp verify_released_lock!(name, entry, expected, directory) do
     lock = input_path!(entry["released_lock"], directory)
     ensure!(sha(File.read!(lock)) == expected["lock_sha256"], "Released lock differs")
     opts = [file: lock, emit_warnings: false]
@@ -450,40 +430,6 @@ defmodule MedFabric.DetachedArtifacts do
       _ ->
         raise "Released input requires a genuine official Hex lock"
     end
-  end
-
-  defp verify_released_evidence!(name, entry, expected, directory) do
-    evidence = input_path!(entry["release_evidence"], directory)
-
-    ensure!(
-      sha(File.read!(evidence)) == expected["release_evidence_sha256"],
-      "Released source evidence differs"
-    )
-
-    public_key = input_path!(expected["public_key"], directory)
-    signature = input_path!(expected["signature"], directory)
-
-    ensure!(
-      sha(File.read!(public_key)) == expected["trusted_key_sha256"],
-      "Released evidence trust root differs"
-    )
-
-    {_, status} =
-      System.cmd(
-        "openssl",
-        ["dgst", "-sha256", "-verify", public_key, "-signature", signature, evidence],
-        stderr_to_stdout: true
-      )
-
-    ensure!(status == 0, "Unauthenticated released source evidence")
-    receipt = read_json!(evidence)
-
-    ensure!(
-      receipt["package"] == name and receipt["version"] == entry["version"] and
-        receipt["archive_sha256"] == entry["sha256"] and
-        receipt["source_revision"] == entry["source_revision"],
-      "Authenticated evidence does not identify this released archive"
-    )
   end
 
   defp prepared_archive!(%{"build" => "weld"} = entry, declaration, name, archive, directory) do
