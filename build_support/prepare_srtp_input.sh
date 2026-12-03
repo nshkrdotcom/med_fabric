@@ -11,4 +11,15 @@ cd "$project"
 # These providers are pure Elixir. Seed and verify the real scoped cache before
 # compiling ex_libsrtp, which otherwise downloads an unchecked prebuilt payload.
 mix deps.compile --include-children bundlex membrane_precompiled_dependency_provider
-mix run --no-compile --no-deps-check --no-start "$tool/seed_srtp.exs" seed "$output"
+# Load only build dependencies. Preview's runtime configuration belongs to its
+# service and is unnecessary for resolving the Bundlex cache location.
+elixir -e '
+  [script | args] = System.argv()
+  System.argv(args)
+  Mix.start()
+
+  Mix.Project.in_project(:srtp_input, File.cwd!(), fn _ ->
+    Mix.Task.run("deps.loadpaths", ["--no-deps-check", "--no-compile"])
+    Code.require_file(script)
+  end)
+' -- "$tool/seed_srtp.exs" seed "$output"

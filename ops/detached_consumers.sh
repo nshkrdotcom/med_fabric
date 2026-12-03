@@ -99,7 +99,6 @@ CONFIG
                 # Preserve its entire installed config tree for both mix run
                 # and the assembled release's runtime.exs location.
                 cp -R -- "deps/mf_$app/config" config/config_sources
-                printf 'import Config\nCode.eval_file(Path.expand("config_sources/runtime.exs", __DIR__))\n' > config/runtime.exs
             fi
         )
         printf 'Resolved and verified detached %s consumer (%ss)\n' "$app" "$((SECONDS-started))"
@@ -113,6 +112,10 @@ CONFIG
     run_detached_roles "$fabric" compile "$destination" "$destination" "${roles[@]}"
     for app in "${roles[@]}"; do
         (cd "$destination/$app" && MIX_ENV=prod mix run --no-start "$fabric/ops/installed_contracts.exs" "$app")
+        if [[ $app != handheld ]]; then
+            # Attach runtime configuration after the build-only API and origin check.
+            printf 'import Config\nCode.eval_file(Path.expand("config_sources/runtime.exs", __DIR__))\n' > "$destination/$app/config/runtime.exs"
+        fi
     done
 }
 
