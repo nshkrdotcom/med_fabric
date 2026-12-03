@@ -603,6 +603,11 @@ fi
 
 check_candidate_revisions
 if ((start > 4)); then phase_end; fi
+# Retained archives do not materialize the prepared and tracked SDK source
+# transports in this run's fresh worktree.
+if [[ ! -f "$sdk/.weld/v2/current/med_ex" ]]; then
+  run_at 3600 "$sdk" build_support/prepare_qualification.sh "$run/sdk-matrix-prepared"
+fi
 # One live signed registry covers installed S9 and every final native/soak gate.
 run_at 36000 "$sdk" build_support/check_consumers.sh --registry --registry-manifest "$candidates/candidate-inputs.json" --registry-expectations "$run/expectations.json" --evidence "$run/installed-registry" -- bash "$self" __registry "$run"
 clean "$sdk"; clean "$fabric"
