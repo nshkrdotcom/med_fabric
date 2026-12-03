@@ -15,6 +15,7 @@ defmodule MedFabric.Interop.MixProject do
       source_url: @source_url,
       homepage_url: @source_url,
       dialyzer: [plt_add_apps: [:mix]],
+      test_ignore_filters: ["test/test_helper.exs", ~r{^integration/support/}],
       aliases: [
         quality: [
           "format --check-formatted",
