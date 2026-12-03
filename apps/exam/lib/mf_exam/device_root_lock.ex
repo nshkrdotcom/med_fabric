@@ -566,6 +566,14 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
+  defp reply_reserve_resources(
+         %{token: token, allocation_epoch: epoch} = s,
+         _owner,
+         %{token: token, epoch: measured_epoch}
+       )
+       when measured_epoch != epoch,
+       do: {:reply, {:error, :resource_measurement_changed}, s}
+
   defp reply_reserve_resources(s, owner, r) do
     eligible = reserve_eligible?(s, owner, r)
     disk_fits = reserve_disk_fits?(s, r)
@@ -586,9 +594,6 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
       eligible and disk_fits and r.purpose != :capture and memory_fits?(s, :capture, 0) ->
         {:reply, {:error, :verification_busy}, s}
-
-      r.token == s.token and r.epoch != s.allocation_epoch ->
-        {:reply, {:error, :resource_measurement_changed}, s}
 
       true ->
         {:reply, {:error, :root_resource_capacity}, s}
