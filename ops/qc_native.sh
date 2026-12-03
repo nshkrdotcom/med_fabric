@@ -2,10 +2,11 @@
 set -euo pipefail
 umask 077
 usage() {
-  echo 'Usage: ops/qc_native.sh [--suite all|paired|soak] [--preview off|isolated] [--evidence NEW_DIR]'
+  echo 'Usage: ops/qc_native.sh [--suite all|paired|paired-restart|paired-baseline|paired-faults|checkpoint-recovery|command-recovery|fault|soak] [--preview off|isolated] [--evidence NEW_DIR]'
   echo '       [--volume EXISTING_EXT4_DIR] [--artifacts MANIFEST.json --expectations EXPECTATIONS.json] [--seconds N] [--keep-failure]'
   echo '       [--med-ex-project PROJECT_OR_V2_BUNDLE_OR_CURRENT] (short source diagnostics only)'
   echo '       [--preflight] (check exact release inputs/tools without starting services)'
+  echo '       [--reconnect-at 400|1700] [--fault SEAM] (full installed qualification)'
   echo 'Soak defaults to 29 minutes. Use --suite soak --seconds 60 for a short diagnostic.'
   echo 'Default runs use locked Hex packages; candidate projects require --med-ex-project.'
 }
@@ -17,6 +18,8 @@ candidate=
 artifacts=
 expectations=${MF_RELEASE_EXPECTATIONS:-}
 preview_mode=
+reconnect_at=
+fault=
 evidence=
 options=()
 keep=0
@@ -25,7 +28,7 @@ while (( $# )); do
     --help) usage; exit 0 ;;
     --preflight) preflight=true; shift ;;
     --keep-failure) options=(--keep-failure); keep=1; shift ;;
-    --evidence|--suite|--volume|--med-ex-project|--seconds|--preview|--artifacts|--expectations)
+    --evidence|--suite|--volume|--med-ex-project|--seconds|--preview|--artifacts|--expectations|--reconnect-at|--fault)
       [[ $# -ge 2 && -n "$2" ]] || { usage >&2; exit 2; }
       case "$1" in
         --evidence) evidence=$(realpath -m -- "$2") ;;
@@ -36,13 +39,15 @@ while (( $# )); do
         --expectations) expectations=$(realpath -e -- "$2") ;;
         --seconds) seconds=$2 ;;
         --preview) preview_mode=$2 ;;
+        --reconnect-at) reconnect_at=$2 ;;
+        --fault) fault=$2 ;;
       esac
       shift 2 ;;
     *) usage >&2; exit 2 ;;
   esac
 done
 [[ -z "$preview_mode" || "$preview_mode" == off || "$preview_mode" == isolated ]] || { usage >&2; exit 2; }
-[[ "$suite" =~ ^(all|paired|soak)$ ]] || { usage >&2; exit 2; }
+[[ "$suite" =~ ^(all|paired|paired-restart|paired-baseline|paired-faults|checkpoint-recovery|command-recovery|fault|soak)$ ]] || { usage >&2; exit 2; }
 if [[ "$suite" == soak ]]; then
   seconds=${seconds:-1740}
   [[ "$seconds" =~ ^[1-9][0-9]{0,3}$ ]] && (( seconds >= 3 && seconds <= 1740 )) ||
@@ -51,6 +56,16 @@ elif [[ -n "$seconds" ]]; then
   echo '--seconds applies only to the soak suite.' >&2
   exit 2
 fi
+if [[ -n $reconnect_at ]]; then
+  [[ $suite == soak && $seconds == 1740 && $reconnect_at =~ ^(400|1700)$ && -n $artifacts ]] || {
+    echo '--reconnect-at requires an installed 1740-second soak at 400 or 1700 seconds.' >&2; exit 2;
+  }
+fi
+if [[ $suite == fault ]]; then
+  [[ $fault =~ ^(staged_before_checkpoint|durable_before_projection|journal_sync|chunk_append|chunk_preamble_sync|chunk_directory_sync)\.audio$ || $fault =~ ^(manifest_install|db_completion)\.all$ ]] || {
+    echo '--suite fault requires one declared v4 storage/projection --fault seam.' >&2; exit 2;
+  }
+elif [[ -n $fault ]]; then echo '--fault requires --suite fault.' >&2; exit 2; fi
 if [[ "$suite" == all && -n "$candidate" ]]; then
   echo 'The full release gate requires six exact Hex archives. Use paired or a short soak for source diagnostics.' >&2
   exit 2
@@ -116,7 +131,7 @@ if [[ -n "$volume" ]]; then
   lab=$(mktemp -d -- "$volume/fabric-$suite.XXXXXXXX")
   args+=(--run-dir "$lab")
   printf 'Private lab: %s\n' "$lab"
-  findmnt -T "$lab" -no FSTYPE,OPTIONS > "$evidence/filesystem.txt"
+  findmnt -T "$lab" -no SOURCE,FSTYPE,OPTIONS,MAJ:MIN > "$evidence/filesystem.txt"
   if [[ "$suite" == soak && "$(findmnt -T "$lab" -no FSTYPE)" != ext4 ]]; then
     echo 'Soak qualification requires an actual ext4 filesystem; choose --volume on ext4.' >&2
     exit 2
@@ -169,6 +184,8 @@ if [[ "$suite" != all ]]; then
     preview=isolated
   fi
   if [[ "$suite" == soak ]]; then args+=(--seconds "$seconds"); fi
+  [[ -z $reconnect_at ]] || args+=(--reconnect-at "$reconnect_at")
+  [[ -z $fault ]] || args+=(--fault "$fault")
 
   if [[ -z "$artifacts" ]]; then
     for app in "${apps[@]}"; do
@@ -207,8 +224,11 @@ if [[ "$suite" != all ]]; then
   [[ -f $verified_report_inputs ]] || verified_report_inputs=/dev/null
   if [[ "$suite" == paired ]]; then
     jq -e --slurpfile expected "${verified_report_inputs:-/dev/null}" --arg suite paired -f ops/verify_native_report.jq "$evidence/native.json"
-  elif [[ "$seconds" == 1740 ]]; then
-    jq -e --slurpfile expected "$evidence/installed/artifacts.json" --arg preview "$preview" -f ops/verify_soak_report.jq "$evidence/native.json"
+  elif [[ "$suite" == soak && "$seconds" == 1740 ]]; then
+    jq -e --slurpfile expected "$evidence/installed/artifacts.json" --arg preview "$preview" --arg reconnect "${reconnect_at:-0}" -f ops/verify_soak_report.jq "$evidence/native.json"
+  fi
+  if [[ "$suite" != paired && "$suite" != soak ]]; then
+    jq -e --arg suite "$suite" --arg fault "$fault" -f ops/verify_leaf_report.jq "$evidence/native.json"
   fi
   printf 'Qualification evidence: %s\n' "$evidence"
   exit 0

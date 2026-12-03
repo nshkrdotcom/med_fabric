@@ -8,7 +8,7 @@ verified-read contracts; Handheld and Preview are independent packages.
 ## Effect admission
 
 The root guard holds a trusted service UID/path/inode identity, immutable
-`deployment-v3.json`, an exclusive OS lock and a fresh process incarnation.
+`deployment-v4.json`, an exclusive OS lock and a fresh process incarnation.
 An independent guardian owns the lock helper before admission and monitors the
 root coordinator. Coordinator death cannot release the lock while detached
 filesystem workers remain alive. The coordinator monitors the guardian in turn.
@@ -30,9 +30,12 @@ admission start is captured before checkout and lock acquisition. Under the
 locked current principal, encounter, grant/session, generation and lease, Exam
 computes the one cutoff from the earliest remaining database authority and the
 short admission budget. It passes that original `admit_by`, plus a separate
-bounded `wait_until`, to the SDK. The transaction remains open while the admitted group settles and its exact
-receipt is projected. Later groups require new
-authorization. A SQL rollback cannot undo physical journal progress.
+bounded `wait_until`, to the SDK. Authorization ends before a transaction-free
+effect-pool responsiveness probe and before storage work. After a conclusive
+physical result, a second short transaction locks acquisition, session and exact
+attempt in canonical order and projects the receipt. No SQL lock spans open,
+checkpoint, terminal or recovery I/O. Later groups require fresh authorization;
+SQL rollback cannot undo physical journal progress.
 
 Recovery retires actual writer ownership and takes the SDK attempt lock before
 interpreting storage. A timed-out worker or dead coordinator does not prove
@@ -140,3 +143,26 @@ It refuses unexplained namespace entries and post-cutpoint effects. A valid
 orphan manifest must match the one known frozen input and exact actual evidence;
 it is never publication authority by itself. Restoring an older database cannot
 erase later native, source or remote effects.
+
+## Revision-4 storage and functional policies
+
+The root shell retains one flock/guardian lifecycle and serialized monitors.
+Pure `DeviceRootLock.Gate`, `.Ledger` and `.Control` implement ownership/retirement,
+capacity and stale-measurement decisions, and ordinary/urgent permit policy.
+Both writer and verifier reservations remeasure a stale root-token/ledger-epoch
+snapshot at most twice; a capacity refusal never masquerades as that race.
+
+Each admitted checkpoint appends native bytes and their authenticated metadata
+to the current bounded `.mec4` chunk. Index segment ranges name fence, chunk,
+offset and size. Verified playback resolves those ranges under the trusted
+root and checks their exact digest before producing WAV or ECG views.
+Successor attempts refer to the exact immutable predecessor record boundary.
+Warm retirement shares its maintained verified prefix only within the same
+root incarnation and unchanged chunk stamps. Cold startup verifies the complete
+chain and exact known receipts before permitting admission.
+
+Startup reconciliation enables bounded automatic maintenance. Active writers,
+readers, every SQL receipt, sealed index, predecessor, frozen input and promoted
+manifest are pins. Files absent from an older SQL snapshot remain investigation
+evidence. Only known quiescent receiptless unpublished directories may be
+removed; uncertainty retains the maintenance claim and excludes new allocation.

@@ -7,10 +7,10 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-> **Release stability.** Med Fabric 0.5.0 consolidates the revision-3
-> acquisition, SQL, manifest, receipt, spool, and ownership architecture into a
-> stable foundation. Major breaking changes across these packages are expected
-> to be significantly less frequent going forward.
+> **Current contracts.** Package versions stay at 0.5.0. Capture storage,
+> stream indexes, root markers and acquisition manifests use revision 4.
+> Acquisition wire, receipts, SQL and immutable source spool remain revision 3.
+> Fresh capture roots are required; no earlier storage reader is retained.
 
 Med Fabric 0.5.0 is an Elixir reference host for examination acquisition, clinical
 review and delivery of accepted observations. It uses [MedEx](https://github.com/nshkrdotcom/med_ex)
@@ -35,10 +35,11 @@ packages. Exactly two Weld artifacts and four direct Mix packages span both repo
 
 Exam authenticates devices and patients at the transport boundary and
 authorizes each immutable checkpoint group under `medfabric.acquisition.v3`.
-Staging requires no SQL or filesystem mutation. Only a durable receipt projected
-under current authority can acknowledge waveform data. Separate control and
-protected-effect pools, with root-owned permits before checkout, reserve
-capacity for control operations. Unknown filesystem or database outcomes retire
+Staging requires no SQL or filesystem mutation. A short transaction authorizes
+one exact effect, storage commits after every SQL lock is released, and a second
+short transaction projects the durable receipt. Current authority and connection
+incarnation are checked again before acknowledgment. Separate control and effect
+pools, with root-owned permits before checkout, reserve control capacity. Unknown filesystem or database outcomes retire
 the writer; recovery requires proof that outstanding effects have stopped.
 Browser buffers are confined to the current page, with no offline continuity
 claim after page loss.
@@ -139,7 +140,7 @@ requirements. Do not fabricate candidate lock checksums. See the
 
 ## Operations
 
-Provision fresh revision-3 DB, evidence and spool namespaces. Bind immutable
+Provision fresh revision-3 SQL/spool namespaces and a revision-4 evidence root. Bind immutable
 deployment UUID to DB and root, enforce exclusive local service ownership and
 verify installed SQL/assets before listener activation. Preserve prior evidence
 in approved checksummed offline archives. Restoring an older backup requires
@@ -151,3 +152,21 @@ calibration or clinical readiness. The package READMEs describe their respective
 runtime responsibilities.
 
 **License:** [MIT](LICENSE).
+
+### Capture storage and recovery
+
+Native waveform payloads live in bounded append-only `.mec4` chunks. Each
+checkpoint appends one authenticated record and synchronizes the current chunk.
+A successor references the exact verified predecessor fence, journal, chunk and
+record boundary; reconnect does not copy or hardlink historical segments.
+Live retirement hands a root-bound verified prefix to the next attempt. Warm
+confirmation reuses that proof only while every file stamp and root incarnation
+still agrees; restart or mutation takes the independent cold verification path.
+
+One root owner serializes stream takeover, effect admission, resource reservations
+and quiescent maintenance. Its pure `Gate`, `Ledger` and `Control` modules expose
+the policy without adding processes. Automatic maintenance starts only after
+startup reconciliation. Active writers/readers, every durable SQL receipt,
+sealed indexes, predecessor chains, frozen inputs, promoted manifests and any
+uncertain or unaccounted evidence prevent deletion. Only positively accounted,
+quiescent, receiptless unpublished preparations are reclaimed.

@@ -196,7 +196,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     assert {:ok, inventory} = inventory(c)
     assert {:ok, _} = reconcile(c, inventory.bytes, inventory.digest)
     {:ok, :ok} = Recovery.block(c.db, cut)
-    File.mkdir_p!(Path.join([root, "acquisitions-v3", String.duplicate("a", 64)]))
+    File.mkdir_p!(Path.join([root, "acquisitions-v4", String.duplicate("a", 64)]))
 
     assert {:error, :unaccounted_acquisition_artifacts} =
              reconcile(c, inventory.bytes, inventory.digest)

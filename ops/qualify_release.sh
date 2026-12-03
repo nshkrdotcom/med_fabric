@@ -10,7 +10,7 @@ Usage: bash ops/qualify_release.sh (--package NAME | --all) --evidence NEW_DIR
   [--enospc-root EXISTING_OWNED_FIXTURE]
   [--artifacts MANIFEST --expectations EXPECTATIONS] [--released PROVENANCE]
   [--sdk SDK_CHECKOUT --sdk-evidence SDK_RELEASE_EVIDENCE]
-  [--candidates RETAINED_DIR] [--from STAGE]
+  [--candidates RETAINED_DIR] [--resume] [--gate ID] [--from STAGE]
 
 Select mf_exam, mf_handheld or mf_preview; --all is the six-package integration.
 Archive-backed selected runs need no sibling SDK. Candidate SDK dependencies
@@ -19,6 +19,7 @@ packages use their original archives, real locks and authenticated provenance.
 Preflight reports every selected missing input, performs only owned probes,
 and never installs packages, downloads inputs or issues qualification receipts.
 Provision explicitly using guides/releasing_exam.md and host_inputs.py prepare.
+Integrated --resume reuses leaf receipts; --gate runs one leaf and prerequisites.
 Diagnostic --from stages: prerequisites dependencies static fast candidates slow.
 No publication, deployment or destructive reset is performed.
 HELP
@@ -26,14 +27,15 @@ HELP
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 2; }
 command -v python3 >/dev/null || fail 'Provision Python 3 for host preflight.'
 evidence= package= all=false preflight=false turn= volume= sdk= artifacts= expectations= released=
-candidates= from= enospc= sdk_evidence= stages=()
+candidates= from= enospc= sdk_evidence= gate= resume=false stages=()
 invocation=("$@")
 while (($#)); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --all) $all && fail 'Duplicate --all'; all=true; shift ;;
     --preflight) preflight=true; shift ;;
-    --package|--evidence|--turnserver|--volume|--sdk|--artifacts|--expectations|--released|--candidates|--from|--enospc-root|--sdk-evidence)
+    --resume) resume=true; shift ;;
+    --package|--evidence|--turnserver|--volume|--sdk|--artifacts|--expectations|--released|--candidates|--from|--enospc-root|--sdk-evidence|--gate)
       (($# >= 2)) && [[ -n $2 && $2 != --* ]] || fail "Missing value for $1"
       case "$1" in
         --package) [[ -z $package ]] || fail 'Duplicate --package'; package=$2 ;;
@@ -48,6 +50,7 @@ while (($#)); do
         --candidates) candidates=$2 ;;
         --from) from=$2 ;;
         --enospc-root) enospc=$2 ;;
+        --gate) gate=$2 ;;
       esac
       shift 2 ;;
     --fix-format) fail 'Release does not mutate formatting; fix and commit first.' ;;
@@ -75,6 +78,7 @@ if $all; then
 elif [[ -n $sdk_evidence ]]; then
   [[ -n $sdk && -n $artifacts && -n $expectations ]] || fail '--sdk-evidence needs --sdk, --artifacts and --expectations'
 fi
+[[ -z $gate || $all == true ]] || fail '--gate requires integrated --all'
 $preflight && [[ -z $from ]] || { ! $preflight || fail 'Preflight cannot resume a stage'; }
 # An explicitly selected source checkout is also excluded from evidence paths.
 if [[ -n $sdk ]]; then
@@ -88,7 +92,17 @@ host=("${selector[@]}" --evidence "$evidence")
 unset DATABASE_URL FHIR_BASE_URL PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGPASSWORD \
   PGPASSFILE PGSERVICE PGSERVICEFILE PGOPTIONS MF_SERVICE_STATE MF_EXAM_CONFIG MF_PREVIEW_CONFIG \
   MIX_ENV MIX_TARGET MIX_EXS MIX_BUILD_PATH MIX_BUILD_ROOT MIX_DEPS_PATH MIX_LOCKFILE
-python3 "$fabric/build_support/host_inputs.py" preflight "${host[@]}"
+if "$resume"; then
+  "$all" || fail '--resume currently requires the integrated --all lane'
+  [[ -d $evidence && -f $evidence/gates/runner-options.json ]] || fail 'Missing saved integrated runner lane'
+  refresh=$(mktemp -d "${evidence}.preflight.XXXXXXXX"); rmdir "$refresh"
+  python3 "$fabric/build_support/host_inputs.py" preflight "${selector[@]}" --evidence "$refresh" \
+    ${turn:+--turnserver "$turn"} ${volume:+--volume "$volume"} ${enospc:+--enospc-root "$enospc"}
+  cp -- "$refresh/host-preflight.json" "$evidence/host-preflight.json"
+  cp -- "$refresh/release-plan.json" "$evidence/release-plan.json"
+else
+  python3 "$fabric/build_support/host_inputs.py" preflight "${host[@]}"
+fi
 $preflight && exit 0
 run=$(realpath -e -- "$evidence")
 [[ ! -e /etc/med_fabric/exam.json && ! -L /etc/med_fabric/exam.json ]] || fail 'Use a host without production Exam configuration'
@@ -100,7 +114,7 @@ launcher="$fabric/ops/qualify_release.sh"
 if $all || [[ -n $sdk ]]; then
   sdk=$(realpath -e -- "${sdk:-$fabric/../med_ex}")
   [[ -z $(git -C "$sdk" status --porcelain) ]] || fail 'Commit reviewed SDK source and genuine locks first'
-  # Editing owner for all 13 mirrored standalone tooling pairs is med_ex;
+  # Editing owner for all 15 mirrored standalone tooling pairs is med_ex;
   # med_fabric carries exact local copies for standalone operation.
   cmp -- "$fabric/build_support/release_matrix.json" "$sdk/build_support/release_matrix.json"
   cmp -- "$fabric/build_support/host_inputs.py" "$sdk/build_support/host_inputs.py"
@@ -128,14 +142,14 @@ if [[ -n $sdk_evidence ]]; then
   "$sdk/build_support/qualify_ecosystem.sh" verify-proof --evidence "$sdk_evidence" \
     --artifacts "$artifacts" --expectations "$expectations" > "$run/sdk-proof.json"
 fi
-log="$run/qualification.log"; : > "$log"
+log="$run/qualification.log"; touch "$log"
 printf 'tail -F -- %q\n' "$log"
 {
   printf 'Invocation: '; printf '%q ' bash "$launcher" "${invocation[@]}"
   printf '\nFabric %s\n' "$fabric_commit"
   [[ -z $sdk ]] || printf 'MedEx %s\n' "$(git -C "$sdk" rev-parse HEAD)"
 } >> "$log"
-work="$run/worktrees"; mkdir -m 0700 -- "$work"
+work="$run/worktrees"; mkdir -p -m 0700 -- "$work"
 cleanup() {
   local status=$? name repo
   trap - EXIT
@@ -166,7 +180,7 @@ if [[ -n $expectations ]]; then
   $all || [[ -n $artifacts ]] || fail 'Selected --expectations requires --artifacts'
   cp -- "$(realpath -e -- "$expectations")" "$run/approved-expectations.json"
 fi
-for option in artifacts released candidates volume turnserver from; do
+for option in artifacts released candidates volume turnserver from gate; do
   case "$option" in turnserver) value=$turn;; *) value=${!option};; esac
   [[ -z $value ]] || stages+=("--$option" "$value")
 done

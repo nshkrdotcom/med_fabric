@@ -20,6 +20,7 @@ defmodule MedFabric.Exam.AcquisitionExpiry do
         :ok
     end
 
+    DeviceRootLock.maintain(context)
     Process.send_after(self(), :sweep, 2_000)
     {:noreply, context}
   end

@@ -5,6 +5,45 @@ import subprocess
 import unittest
 
 VERIFIER = Path(__file__).with_name('verify_soak_report.jq')
+REQUIRED_STAGES = (
+    'checkpoint', 'writer_checkpoint', 'authorization', 'submission',
+    'physical_commit', 'projection', 'successor_open', 'first_durable',
+)
+
+
+def preview_report():
+    observations = []
+    for second in range(1702):
+        verdict = dict(status='startup') if second == 0 else dict(
+            status='progress', intervalMs=1000, packets=50, bytes=10000,
+            samples=48000, concealed=0)
+        observations.append(dict(
+            connected=True, trackId='selected-track', ssrc='42',
+            elapsedMs=second * 1000, packets=(second + 1) * 50,
+            bytes=(second + 1) * 10000, decodedSamples=(second + 1) * 48000,
+            concealedSamples=0, content=dict(rms=0.3, correlation=0.95),
+            verdict=verdict))
+    return dict(stopped=True, elapsedMs=1710000, observations=observations,
+                status='complete', firstFailure=None, stopReason='source_complete')
+
+
+def reconnect_report(at=1700):
+    phases = {phase: {} for phase in ('before', 'during', 'after')}
+    for stream, rate in (('audio', 48000), ('ecg', 250)):
+        baseline = at * rate
+        for phase, delta, observed, generation in (
+                ('before', -rate, False, 1), ('during', rate, True, 1),
+                ('after', 5 * rate, False, 2)):
+            wire = baseline - rate if phase != 'after' else baseline + 5 * rate
+            phases[phase][stream] = dict(
+                produced_watermark=baseline + delta,
+                local_spooled_lower_bound=baseline + delta if observed else wire,
+                local_spool_observed=observed, server_durable=wire,
+                confirmed_wire=wire, generation=generation)
+    return dict(at_seconds=at, capture_ms=at * 1000, outage_ms=1100,
+                settled_capture_ms=(at + 6) * 1000, status='complete',
+                mechanism='owned_tls_proxy_disconnect', executable_kind='installed-candidate',
+                source_continued=True, **phases)
 
 
 def report():
@@ -24,7 +63,8 @@ def report():
                       lock_sha256='f'*64) for role, names in roles.items()]
     return dict(installed_artifacts=installed, artifact_manifest_sha256='9'*64,
                 registry='candidate', registry_origin=dict(kind='candidate', url='https://candidate.example.test'),
-                schema='medfabric.acceptance.v2' , runner='elixir-native', passed=True,
+                schema='medfabric.acceptance.v2', storage_revision=4,
+                runner='elixir-native', passed=True,
                 required_suites=['soak'], skipped_required=[], bounds_respected=True,
                 configured_limits=limits, measured_maxima=dict(limits),
                 scenarios=dict(soak=dict(requested_seconds=1740, stage='complete',
@@ -33,10 +73,13 @@ def report():
                     raw_payload_digests=dict(audio='a'*64, ecg='b'*64),
                     oracle_payload_digests=dict(audio='a'*64, ecg='b'*64),
                     performance=dict(failures=[], sustained_lag_check_possible=True,
+                        collector=dict(schema='medfabric.timings.v1', status='complete',
+                            dropped_events=0, pending_events=0, written_events=100000,
+                            capacity=4096),
                         policy=dict(sample_interval_ms=5000, warmup_ms=10000, startup_budget_ms=15000,
                                     lag_budget_ms=2000, consecutive_limit=2),
                         sampled_timings=[dict(timing, stream=stream, stage=stage)
-                            for stream in ("audio", "ecg") for stage in ("checkpoint", "writer_checkpoint")]),
+                            for stream in ("audio", "ecg") for stage in REQUIRED_STAGES]),
                     reclamation=dict(source_records=104400, visits=34800, max_visits=208800,
                         streams=dict(audio=dict(source_records=87000, visits=17400, remaining_bytes=0),
                                      ecg=dict(source_records=17400, visits=17400, remaining_bytes=0))),
@@ -44,11 +87,12 @@ def report():
 
 
 class SoakReportTest(unittest.TestCase):
-    def check(self, value, accepted, preview='off', approved=None):
+    def check(self, value, accepted, preview='off', approved=None, reconnect=0):
         pristine = report() if approved is None else approved
         packages = {k:v for role in pristine['installed_artifacts'] for k,v in role['packages'].items()}
         expected = [dict(schema='medfabric.detached_verified.v3', expected_keys=sorted(packages), packages=packages, manifest_sha256=pristine['artifact_manifest_sha256'])]
-        result = subprocess.run(['jq', '-e', '--argjson', 'expected', json.dumps(expected), '--arg', 'preview', preview,
+        result = subprocess.run(['jq', '-e', '--argjson', 'expected', json.dumps(expected),
+                                 '--arg', 'preview', preview, '--arg', 'reconnect', str(reconnect),
                                  '-f', str(VERIFIER)], input=json.dumps(value),
                                 text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode == 0, accepted, result.stdout+result.stderr)
@@ -58,12 +102,140 @@ class SoakReportTest(unittest.TestCase):
         self.check(value, True)
         self.check(value, False, 'isolated')
         value['preview_role_isolation_verified'] = True
-        value['scenarios']['soak']['preview'] = dict(stopped=True, elapsedMs=1710000,
-            observations=[dict(connected=True, decodedSamples=1000, elapsedMs=0),
-                          dict(connected=True, decodedSamples=49000, elapsedMs=1000)])
+        value['scenarios']['soak']['preview'] = preview_report()
         self.check(value, True, 'isolated')
         value['scenarios']['soak']['preview']['observations'][1]['decodedSamples'] = 1000
         self.check(value, False, 'isolated')
+
+    def test_collector_loss_drops_and_missing_terminal_drain_refuse(self):
+        for field, bad in [('status', 'incomplete'), ('status', 'failed'),
+                           ('dropped_events', 1), ('pending_events', 1),
+                           ('written_events', 0), ('written_events', 250001),
+                           ('capacity', 0), ('capacity', 4097)]:
+            with self.subTest(field=field, value=bad):
+                changed = report()
+                changed['scenarios']['soak']['performance']['collector'][field] = bad
+                self.check(changed, False)
+        changed = report()
+        del changed['scenarios']['soak']['performance']['collector']
+        self.check(changed, False)
+
+    def test_every_required_phase_and_stream_must_be_measured(self):
+        for stream in ('audio', 'ecg'):
+            for stage in REQUIRED_STAGES:
+                with self.subTest(stream=stream, stage=stage):
+                    changed = report()
+                    timings = changed['scenarios']['soak']['performance']['sampled_timings']
+                    changed['scenarios']['soak']['performance']['sampled_timings'] = [
+                        point for point in timings
+                        if (point['stream'], point['stage']) != (stream, stage)]
+                    self.check(changed, False)
+        for invalid in ([], None):
+            changed = report()
+            changed['scenarios']['soak']['performance']['sampled_timings'] = invalid
+            self.check(changed, False)
+
+    def test_declared_reconnect_requires_retire_and_confirm_measurements(self):
+        changed = report()
+        soak = changed['scenarios']['soak']
+        soak['forced_reconnect'] = reconnect_report()
+        self.check(changed, False, reconnect=1700)
+        timing = dict(count=1, p50_us=10, p95_us=20, p99_us=20, max_us=20)
+        soak['performance']['sampled_timings'].extend(
+            dict(timing, stream=stream, stage=stage)
+            for stream in ('audio', 'ecg')
+            for stage in ('retirement', 'prefix_confirmation'))
+        self.check(changed, True, reconnect=1700)
+        self.check(changed, False, reconnect=400)
+        self.check(changed, False)
+
+    def test_controlled_reconnect_requires_actual_custody_progress_and_bounded_settlement(self):
+        for at in (400, 1700):
+            changed = report()
+            soak = changed['scenarios']['soak']
+            soak['forced_reconnect'] = reconnect_report(at)
+            timing = dict(count=1, p50_us=10, p95_us=20, p99_us=20, max_us=20)
+            soak['performance']['sampled_timings'].extend(
+                dict(timing, stream=stream, stage=stage)
+                for stream in ('audio', 'ecg')
+                for stage in ('retirement', 'prefix_confirmation'))
+            self.check(changed, True, reconnect=at)
+            for mutation in ('late', 'pending', 'source_stopped', 'same_generation',
+                             'unobserved_local', 'unreplayed_local', 'invented_confirmation'):
+                with self.subTest(at=at, mutation=mutation):
+                    invalid = json.loads(json.dumps(changed))
+                    fault = invalid['scenarios']['soak']['forced_reconnect']
+                    if mutation == 'late':
+                        fault['settled_capture_ms'] = fault['capture_ms'] + 20001
+                    elif mutation == 'pending':
+                        fault['status'] = 'pending'
+                    elif mutation == 'source_stopped':
+                        fault['during']['audio']['produced_watermark'] = (
+                            fault['before']['audio']['produced_watermark'])
+                    elif mutation == 'same_generation':
+                        fault['after']['ecg']['generation'] = 1
+                    elif mutation == 'unobserved_local':
+                        fault['during']['audio']['local_spool_observed'] = False
+                    elif mutation == 'unreplayed_local':
+                        fault['after']['audio']['confirmed_wire'] = (
+                            fault['during']['audio']['local_spooled_lower_bound'] - 1)
+                    else:
+                        fault['during']['audio']['confirmed_wire'] = (
+                            fault['during']['audio']['server_durable'] + 1)
+                    self.check(invalid, False, reconnect=at)
+
+        self.check(report(), False, reconnect=1700)
+
+    def test_selected_media_requires_real_packets_bytes_and_content(self):
+        for field, bad in [('packets', 50), ('bytes', 10000),
+                           ('decodedSamples', 48000), ('concealedSamples', 48000),
+                           ('trackId', ''), ('ssrc', ''), ('connected', False),
+                           ('content', dict(rms=0, correlation=0)),
+                           ('content', dict(rms=0.3, correlation=0.1))]:
+            with self.subTest(field=field):
+                changed = report()
+                changed['preview_role_isolation_verified'] = True
+                preview = preview_report()
+                preview['observations'][1][field] = bad
+                changed['scenarios']['soak']['preview'] = preview
+                self.check(changed, False, 'isolated')
+
+    def test_failure_is_preserved_even_if_capture_passed_and_counters_recover(self):
+        changed = report()
+        changed['preview_role_isolation_verified'] = True
+        preview = preview_report()
+        changed['scenarios']['soak']['preview'] = preview
+        preview['firstFailure'] = dict(status='media_failed', cause='rtp_stalled')
+        self.check(changed, False, 'isolated')
+        del preview['firstFailure']
+        self.check(changed, False, 'isolated')
+        preview['firstFailure'] = None
+        preview['observations'][50]['verdict'] = dict(status='media_failed', cause='rtp_stalled')
+        self.check(changed, False, 'isolated')
+
+    def test_short_preview_sparse_samples_and_upstream_inactivity_are_not_full_proof(self):
+        for mutation in ('short', 'sparse', 'inactive', 'incomplete'):
+            with self.subTest(mutation=mutation):
+                changed = report()
+                changed['preview_role_isolation_verified'] = True
+                preview = preview_report()
+                changed['scenarios']['soak']['preview'] = preview
+                if mutation == 'short':
+                    preview['elapsedMs'] = 60000
+                elif mutation == 'sparse':
+                    preview['observations'] = preview['observations'][::20]
+                elif mutation == 'incomplete':
+                    preview['status'] = 'incomplete'
+                else:
+                    for point in preview['observations']:
+                        point['verdict'] = dict(status='upstream_inactive')
+                self.check(changed, False, 'isolated')
+
+    def test_storage_revision_is_required_and_current(self):
+        for invalid in (None, 3, '4'):
+            changed = report()
+            changed['storage_revision'] = invalid
+            self.check(changed, False)
 
     def test_short_duration_and_weakened_performance_policy_are_not_full_gates(self):
         for key, value in [('requested_seconds', 60), ('client_exit', 1)]:

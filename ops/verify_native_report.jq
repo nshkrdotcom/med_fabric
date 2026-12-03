@@ -42,7 +42,7 @@ def exact_coverage:
 
 (if $ARGS.named.suite == "paired" then
   (.installed_artifacts == null or installed_evidence) else installed_evidence end) and
-.schema == "medfabric.acceptance.v2" and
+.schema == "medfabric.acceptance.v2" and .storage_revision == 4 and
 .runner == "elixir-native" and .passed == true and .diagnostic_only != true and .skipped_required == [] and
 (.required_suites | sort) ==
   (if $ARGS.named.suite == "paired" then ["paired"] else ["browser-microphone", "paired", "spot-check"] end) and
@@ -77,7 +77,7 @@ def exact_coverage:
 (.configured_limits as $limit | [.measured_maxima | to_entries[] | .value <= $limit[.key]] | all) and
 (.scenarios as $cases |
   ["baseline", "local-monitor-startup", "local-monitor-stall", "local-monitor-kill", "local-monitor-stop", "source-gap", "multi-sequence-gap", "rational-s24", "staged_before_checkpoint", "durable_before_projection",
-   "journal_sync", "after_object_install", "manifest_install", "db_completion", "spool-capacity",
+   "journal_sync", "chunk_append", "chunk_preamble_sync", "chunk_directory_sync", "manifest_install", "db_completion", "spool-capacity",
    "source-reset", "handheld-restart", "command-recovery"] |
   map($cases[.] | .raw_payload_digests == .oracle_payload_digests and
       .duplicate_logical_frames == 0 and ([.coverage[] | exact_coverage] | all)) | all) and

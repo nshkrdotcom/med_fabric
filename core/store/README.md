@@ -35,10 +35,14 @@ permit.
 | `Deliveries` | Pinned mapping/destination, claims, dispatch, confirmation and unresolved remote effects |
 | `Recovery` | Bounded authoritative inventory, checksums and exact restore reconciliation |
 
-Staging never enters Store. A checkpoint uses one current locked authority scope
-and one original monotonic `admit_by`; its exact physical result is projected
-before commit. Historical synced bytes may outlive SQL rollback and require
-actual SDK recovery. Receipt rows contain exactly the durable nine-field value.
+Staging never enters Store. `authorize_effect/6` checks one immutable operation
+and prior receipt under a short locked authority snapshot. Its transaction ends
+before the transaction-free `Postgres.effect_probe/2` and SDK submission. The
+original monotonic cutoff includes checkout, lock and probe time. A later short
+`project_effect/4` transaction records conclusive durable evidence, including
+historical evidence after authority expires when settlement rules permit it.
+Every SDK open, checkpoint, terminal and recovery barrier runs outside SQL.
+Historical synchronized bytes may outlive SQL rollback and require SDK recovery. Receipt rows contain exactly the durable nine-field value.
 A recorded terminal has a receipt, status and reason but no published index.
 
 `settlement_pending` rejects new ordinary source facts. The host settles old
@@ -88,3 +92,26 @@ pass with real destination behavior. Missing required service prerequisites are
 failures in an explicitly selected qualification lane.
 
 **License:** [MIT](LICENSE).
+
+## Lock order and policy ownership
+
+The `AcquisitionSessions` facade delegates to `Authority`, `Effects`, `Attempts`
+and `Settlement`; pure `Policy` predicates interpret locked phase snapshots.
+Store remains the only SQL owner. No database schema or receipt shape changes.
+
+| Operation | Locks, acquired in order |
+| --- | --- |
+| Authorize | Encounter SHARE; acquisition SHARE; session SHARE; source grant/credential or browser session SHARE; exact attempt UPDATE |
+| Heartbeat | Encounter SHARE; acquisition SHARE; session NO KEY UPDATE; source authority SHARE |
+| Projection | Acquisition UPDATE; session SHARE with unfrozen check; exact attempt UPDATE |
+
+Read-only encounter checks never take UPDATE, and authority columns are never
+protected only by KEY SHARE. `record_receipt/4` first discovers the immutable
+parent without a row lock, then takes acquisition/session/attempt locks in the
+same order as settlement. Callers that mutate evidence enter a write or settlement
+scope; they do not upgrade a shared acquisition lock after locking an attempt.
+
+`ControlRetry` retries a conclusively rolled-back SQLSTATE 55P03 once within the
+original phase deadline. Successful renewal followed by failed command polling
+retries only the poll. Unknown commit or connection cleanup never triggers blind
+retry or releases an uncertain control permit.

@@ -14,14 +14,21 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   }
 
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.Postgres
   @manifest_bytes 67_108_864
   @index_bytes 16_777_216
   @verification_ms 300_000
 
   def root(context, id),
-    do: Path.join([context.artifact_dir, "acquisitions-v3", Serialization.sha256(id)])
+    do: Path.join([context.artifact_dir, "acquisitions-v4", Serialization.sha256(id)])
 
-  def attempt_dir(context, id, name, fence), do: Path.join([root(context, id), name, fence])
+  def attempt_dir(context, id, name, fence) when name in ["audio", "ecg"] do
+    if S.identifier?(fence),
+      do: Path.join([root(context, id), name, fence]),
+      else: raise(ArgumentError, "invalid attempt fence")
+  end
+
+  def attempt_dir(_, _, _, _), do: raise(ArgumentError, "invalid stream namespace")
 
   def manifest_path(context, id, digest),
     do: Path.join(root(context, id), digest <> ".manifest.mej1")
@@ -356,75 +363,38 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   end
 
   defp settlement_terminal(context, id, attempt, opts, deadline) do
-    started = System.monotonic_time(:millisecond)
+    db = Context.effects(context)
+    key = {id, opts[:stream].stream_id}
 
     with :ok <- before_deadline(deadline),
-         {:ok, writer} <-
-           S.settlement(Context.effects(context), id, fn tx, s ->
-             settlement_authorized!(tx, s, min(deadline, started + 2_000))
-             start_settlement_writer(tx, attempt.fence, opts, started, deadline)
-           end) do
-      result = record_settlement_terminal(context, id, attempt, writer, deadline)
+         {:ok, authorization} <-
+           S.authorize_settlement(db, id, attempt.fence, :open, nil, deadline),
+         :ok <- Postgres.effect_probe(db, authorization.admit_by),
+         :ok <- DeviceRootLock.admit_effect(context.root_owner, key, authorization),
+         {:ok, writer} <- StreamWriter.start_link(opts ++ [
+           admit_by: authorization.admit_by,
+           wait_until: min(deadline, System.monotonic_time(:millisecond) + 30_000)
+         ]) do
+      result =
+        with {:ok, initial} <-
+               StreamWriter.receipt(writer, attempt.fence, remaining(deadline, 30_000)),
+             {:ok, _} <- S.project_effect(db, authorization, initial),
+             {:ok, terminal_authorization} <-
+               S.authorize_settlement(db, id, attempt.fence,
+                 {:finish, "authority_ended; trailing_loss_unknown"}, initial, deadline),
+             :ok <- Postgres.effect_probe(db, terminal_authorization.admit_by),
+             :ok <- DeviceRootLock.admit_effect(context.root_owner, key, terminal_authorization),
+             {:ok, %Closed{} = closed} <- StreamWriter.interrupt(
+               writer, attempt.fence, "authority_ended; trailing_loss_unknown",
+               %{admit_by: terminal_authorization.admit_by,
+                 wait_until: min(deadline, System.monotonic_time(:millisecond) + 30_000)}),
+             {:ok, _} <- S.project_effect(db, terminal_authorization, closed.receipt, closed),
+             do: {:ok, :ok}
 
       if StreamWriter.retire(writer, attempt.fence, 30_000) == :ok,
         do: result,
         else: {:error, :retirement_unknown}
     end
-  end
-
-  defp start_settlement_writer(tx, fence, opts, started, deadline) do
-    case StreamWriter.start_link(
-           opts ++
-             [
-               admit_by: min(deadline, started + 2_000),
-               wait_until: min(deadline, System.monotonic_time(:millisecond) + 30_000)
-             ]
-         ) do
-      {:ok, writer} ->
-        case StreamWriter.receipt(writer, fence, remaining(deadline, 30_000)) do
-          {:ok, initial} ->
-            S.record_receipt(tx, fence, initial)
-            writer
-
-          error ->
-            S.abort(tx, {:terminal_open_unknown, error})
-        end
-
-      error ->
-        S.abort(tx, {:terminal_open_unknown, error})
-    end
-  end
-
-  defp record_settlement_terminal(context, id, attempt, writer, deadline) do
-    terminal_started = System.monotonic_time(:millisecond)
-
-    S.settlement(Context.effects(context), id, fn tx, s ->
-      settlement_authorized!(tx, s, min(deadline, terminal_started + 2_000))
-
-      case StreamWriter.interrupt(
-             writer,
-             attempt.fence,
-             "authority_ended; trailing_loss_unknown",
-             %{
-               admit_by: min(deadline, terminal_started + 2_000),
-               wait_until: min(deadline, System.monotonic_time(:millisecond) + 30_000)
-             }
-           ) do
-        {:ok, %Closed{} = closed} ->
-          S.record_receipt(tx, attempt.fence, closed.receipt, closed)
-          :ok
-
-        error ->
-          S.abort(tx, {:terminal_unknown, error})
-      end
-    end)
-  end
-
-  defp settlement_authorized!(tx, s, admit_by) do
-    deadline!(tx, admit_by)
-
-    unless s.state == "settlement_pending" and is_nil(s.frozen_at),
-      do: S.abort(tx, :settlement_not_authorized)
   end
 
   def verify_inputs(context, %{value: value} = frozen, operation, deadline) do
@@ -586,7 +556,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         else: defects
 
     manifest = %{
-      "schema" => "medfabric.acquisition-manifest.v3",
+      "schema" => "medfabric.acquisition-manifest.v4",
       "freeze_id" => frozen.freeze_id,
       "frozen_digest" => frozen.digest,
       "acquisition" => s["id"],

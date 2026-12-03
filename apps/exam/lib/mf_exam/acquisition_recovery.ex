@@ -13,7 +13,9 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
          :ok <- reconcile_startup_attempts(context, catalog),
          {:ok, current} <- Recovery.artifact_catalog(context.db, :startup),
          :ok <- namespace(context, current),
-         {:ok, _} <- manifests(context, current.manifests) do
+         {:ok, _} <- manifests(context, current.manifests),
+         :ok <- DeviceRootLock.reconciled(context.root_owner) do
+      DeviceRootLock.maintain(context)
       :ok
     end
   end
@@ -145,15 +147,16 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   # This scan catches journals/manifest directories that exist after the restored
   # SQL cut point. A coherent older DB cannot make those effects disappear.
-  defp namespace(context, catalog) do
-    base = Path.join(context.artifact_dir, "acquisitions-v3")
+  @doc false
+  def namespace(context, catalog) do
+    base = Path.join(context.artifact_dir, "acquisitions-v4")
     known = Map.new(catalog.acquisitions, &{MedEx.Serialization.sha256(&1.id), &1})
 
     with {:ok, root_entries} <- File.ls(context.artifact_dir),
          true <-
            Enum.all?(
              root_entries,
-             &(&1 in ["deployment-v3.json", "capture-service.lock", "acquisitions-v3"])
+             &(&1 in ["deployment-v4.json", "capture-service.lock", "acquisitions-v4"])
            ),
          {:ok, entries} <- children(base) do
       Enum.reduce_while(entries, :ok, fn entry, :ok ->
@@ -228,7 +231,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
          {:ok, manifest} <- CanonicalJSON.decode(bytes),
          true <- CanonicalJSON.encode(manifest) == bytes,
          true <-
-           manifest["schema"] == "medfabric.acquisition-manifest.v3" and
+           manifest["schema"] == "medfabric.acquisition-manifest.v4" and
              manifest["acquisition"] == acquisition.id and
              manifest["freeze_id"] == frozen.freeze_id and
              manifest["frozen_digest"] == frozen.digest,
@@ -368,11 +371,10 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
         attempt.fence
       )
 
-    if is_nil(attempt.receipt) and
-         File.lstat(Path.join(dir, "stream.mejournal")) == {:error, :enoent} do
+    if is_nil(attempt.receipt) do
       result =
         with {:ok, spec} <- Serialization.stream_spec(attempt.descriptor),
-             {:error, :enoent} <-
+             {:error, absence} when absence in [:enoent, :missing_identity] <-
                Storage.recover(dir,
                  stream: spec,
                  fence: attempt.fence,

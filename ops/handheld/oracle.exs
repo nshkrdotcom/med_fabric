@@ -8,6 +8,11 @@ defmodule MedFabric.Acceptance.Oracle do
   def check!(_other, message), do: raise(message)
 
   def verify!(directory, cfg, root, manifest) do
+    check!(
+      manifest["schema"] == "medfabric.acquisition-manifest.v4",
+      "Unsupported acquisition manifest revision"
+    )
+
     if cfg["local_monitor_fault"] == "stop" do
       check!(
         manifest["disposition"] == "interrupted" and
@@ -34,13 +39,14 @@ defmodule MedFabric.Acceptance.Oracle do
 
   defp stream!(directory, cfg, root, name, stream) do
     index = stream["index"]
+    check!(index["schema_version"] == "4", "Unsupported StreamIndex revision")
     desc = index["stream"]
     width = Map.fetch!(%{"s16le" => 2, "s24le" => 3, "s32le" => 4}, desc["encoding"])
     channels = length(desc["channels"])
     source = if name == "audio", do: 1, else: 2
 
     {spans, raw} =
-      read_segments!(index["segments"], Path.join([root, name, index["fence"]]), channels * width)
+      read_segments!(index["segments"], Path.join(root, name), channels * width)
 
     gaps =
       for span <- index["spans"],
@@ -101,21 +107,43 @@ defmodule MedFabric.Acceptance.Oracle do
     Enum.map_reduce(segments, :crypto.hash_init(:sha256), fn seg, hash ->
       first = integer(seg["first_sample"])
       last = integer(seg["end_sample"])
-      # Fixture manifest segment keys are relative filenames; refuse traversal.
-      key = seg["key"]
+      fence = seg["fence"]
+      chunk = integer(seg["chunk"])
+      offset = integer(seg["payload_offset"])
+      size = integer(seg["byte_size"])
+      record = integer(seg["record_offset"])
 
       check!(
-        is_binary(key) and Path.type(key) == :relative and
-          not String.contains?(key, ["\\", <<0>>]) and
-          Enum.all?(String.split(key, "/"), &(&1 not in ["", ".", ".."])),
-        "Invalid segment key"
+        is_binary(fence) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, fence),
+        "Invalid segment fence"
       )
 
-      bytes = File.read!(Path.join(root, key))
+      check!(
+        chunk in 1..99_999_999 and record >= 0 and offset >= record + 84 and
+          size > 0 and size <= 262_144 and size == (last - first) * bytes_per_sample,
+        "Invalid bounded chunk range"
+      )
+
+      path = Path.join([root, fence, String.pad_leading(to_string(chunk), 8, "0") <> ".mec4"])
+
+      for directory <- [root, Path.join(root, fence)] do
+        check!(File.lstat!(directory).type == :directory, "Chunk directory must not be a link")
+      end
+
+      check!(File.lstat!(path).type == :regular, "Chunk must be a regular file")
+      {:ok, file} = :file.open(String.to_charlist(path), [:read, :binary, :raw])
+
+      bytes =
+        try do
+          {:ok, bytes} = :file.pread(file, offset, size)
+          bytes
+        after
+          :ok = :file.close(file)
+        end
 
       check!(
-        sha(bytes) == seg["sha256"] and byte_size(bytes) == (last - first) * bytes_per_sample,
-        "Segment integrity or sample length differs"
+        sha(bytes) == seg["sha256"] and byte_size(bytes) == size,
+        "Chunk payload integrity or sample length differs"
       )
 
       {{first, last}, :crypto.hash_update(hash, bytes)}

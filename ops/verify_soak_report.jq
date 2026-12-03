@@ -35,8 +35,129 @@ def installed_evidence:
   ([$installed[].packages | to_entries[]] | group_by(.key) |
     length == 6 and all(.[]; ([.[].value] | unique | length) == 1));
 
+# A full report is independently rejected if timing capture was incomplete.
+def natural: type == "number" and . >= 0 and floor == .;
+def collector_complete:
+  .schema == "medfabric.timings.v1" and .status == "complete" and
+  .dropped_events == 0 and .pending_events == 0 and
+  (.written_events | natural and . > 0 and . <= 250000) and
+  (.capacity | natural and . > 0 and . <= 4096);
+def timing_series($soak):
+  (if $soak.forced_reconnect == null then []
+   else ["retirement", "prefix_confirmation"] end) as $reconnect |
+  (["checkpoint", "writer_checkpoint", "authorization", "submission",
+    "physical_commit", "projection", "successor_open", "first_durable"] + $reconnect) as $required |
+  ($soak.performance.sampled_timings | type == "array" and length > 0) and
+  ([$soak.performance.sampled_timings[] | [.stream, .stage]] as $observed |
+    ([("audio", "ecg") as $stream | $required[] | [$stream, .]] - $observed | length) == 0) and
+  (all($soak.performance.sampled_timings[];
+    (.count | natural and . > 0) and
+    (.p50_us | natural) and (.p95_us | natural) and
+    (.p99_us | natural) and (.max_us | natural) and
+    .p95_us >= .p50_us and .p99_us >= .p95_us and .max_us >= .p99_us));
+def custody_point($maximum):
+  (.produced_watermark | natural and . <= $maximum) and
+  (.local_spooled_lower_bound | natural and . <= $maximum) and
+  (.server_durable | natural and . <= $maximum) and
+  (.confirmed_wire | natural and . <= $maximum) and
+  (.generation | natural and . > 0) and
+  (.local_spool_observed | type == "boolean");
+def reconnect_evidence:
+  (($ARGS.named.reconnect // "0") | tonumber) as $requested |
+  if $requested == 0 then .forced_reconnect == null
+  else
+    . as $soak | .forced_reconnect as $reconnect |
+    ($requested == 400 or $requested == 1700) and
+    $reconnect.at_seconds == $requested and
+    $reconnect.mechanism == "owned_tls_proxy_disconnect" and
+    $reconnect.executable_kind == "installed-candidate" and
+    $reconnect.status == "complete" and $reconnect.source_continued == true and
+    ($reconnect.capture_ms | natural and . >= ($requested * 1000)) and
+    ($reconnect.outage_ms | natural and . >= 1100) and
+    ($reconnect.settled_capture_ms | natural) and
+    ($reconnect.settled_capture_ms - $reconnect.capture_ms) >= $reconnect.outage_ms and
+    ($reconnect.settled_capture_ms - $reconnect.capture_ms) <= 20000 and
+    $reconnect.settled_capture_ms < ($soak.requested_seconds * 1000) and
+    (all(["before", "during", "after"][];
+      ($reconnect[.] | keys | sort) == ["audio", "ecg"])) and
+    (all(["audio", "ecg"][];
+      . as $role |
+      $soak.streams[$role].samples as $maximum |
+      $reconnect.before[$role] as $before |
+      $reconnect.during[$role] as $during |
+      $reconnect.after[$role] as $after |
+      ($before | custody_point($maximum)) and
+      ($during | custody_point($maximum)) and
+      ($after | custody_point($maximum)) and
+      $before.local_spool_observed == false and $after.local_spool_observed == false and
+      $before.local_spooled_lower_bound == $before.confirmed_wire and
+      $after.local_spooled_lower_bound == $after.confirmed_wire and
+      $during.local_spool_observed == true and
+      $during.confirmed_wire <= $during.server_durable and
+      $during.server_durable <= $during.local_spooled_lower_bound and
+      $during.produced_watermark <= $during.local_spooled_lower_bound and
+      $during.produced_watermark > $before.produced_watermark and
+      $during.confirmed_wire >= $before.confirmed_wire and
+      $after.produced_watermark >= $during.produced_watermark and
+      $after.confirmed_wire >= $during.local_spooled_lower_bound and
+      $after.generation > $before.generation and
+      $after.generation >= $during.generation))
+  end;
+def audio_point:
+  .connected == true and
+  (.trackId | type == "string" and length > 0) and
+  (.ssrc | type == "string" and test("^[0-9]+$")) and
+  (.packets | natural) and (.bytes | natural) and (.decodedSamples | natural) and
+  (.concealedSamples == null or (.concealedSamples | natural));
+def audio_delta($previous; $point):
+  $point.trackId == $previous.trackId and $point.ssrc == $previous.ssrc and
+  $point.packets > $previous.packets and $point.bytes > $previous.bytes and
+  $point.decodedSamples > $previous.decodedSamples and
+  (if $point.concealedSamples != null and $previous.concealedSamples != null then
+    ($point.concealedSamples >= $previous.concealedSamples) and
+    (($point.decodedSamples - $previous.decodedSamples) >
+      ($point.concealedSamples - $previous.concealedSamples))
+   else true end) and
+  (if $point.verdict.status == "silence" then
+    ($point.content.rms | type == "number" and . >= 0 and . <= 0.01)
+   else
+    ($point.content.rms | type == "number" and . > 0.01) and
+    ($point.content.correlation | type == "number" and . >= 0.55 and . <= 1.000001)
+   end);
+def preview_evidence:
+  .status == "complete" and .stopped == true and
+  has("firstFailure") and .firstFailure == null and
+  (.stopReason == "source_complete" or .stopReason == "coordinator") and
+  (.elapsedMs | type == "number" and . >= 1700000) and
+  (.observations | type == "array" and length >= 2) and
+  (reduce .observations[] as $point
+    ({previous: null, valid: true, active_ms: 0};
+     ($point.verdict.status) as $status |
+     ($point.elapsedMs - (.previous.elapsedMs // $point.elapsedMs)) as $interval |
+     .valid = (.valid and
+       ($point.elapsedMs | natural) and
+       (.previous == null or ($interval > 0 and $interval <= 5000)) and
+       (if $status == "startup" then
+          .previous == null and ($point | audio_point)
+        elif $status == "stream_changed" then
+          .previous != null and ($point | audio_point) and
+          ($point.trackId != .previous.trackId or $point.ssrc != .previous.ssrc)
+        elif $status == "upstream_inactive" then
+          true
+        elif $status == "progress" or $status == "silence" then
+          .previous != null and ($point | audio_point) and
+          audio_delta(.previous; $point) and
+          $point.verdict.intervalMs == $interval and
+          $point.verdict.packets == ($point.packets - .previous.packets) and
+          $point.verdict.bytes == ($point.bytes - .previous.bytes) and
+          $point.verdict.samples == ($point.decodedSamples - .previous.decodedSamples)
+        else false end)) |
+     .active_ms += (if $status == "progress" or $status == "silence" then $interval else 0 end) |
+     .previous = $point) |
+    .valid and .active_ms >= 1600000 and .previous.elapsedMs >= 1700000);
+
 installed_evidence and
-.schema == "medfabric.acceptance.v2" and .runner == "elixir-native" and
+.schema == "medfabric.acceptance.v2" and .storage_revision == 4 and .runner == "elixir-native" and
 .passed == true and .diagnostic_only != true and .required_suites == ["soak"] and .skipped_required == [] and
 .bounds_respected == true and
 (.measured_maxima | keys | sort) == (.configured_limits | keys | sort) and
@@ -59,11 +180,9 @@ installed_evidence and
   $soak.performance.policy.startup_budget_ms == 15000 and
   $soak.performance.policy.lag_budget_ms == 2000 and
   $soak.performance.policy.consecutive_limit == 2 and
-  ([$soak.performance.sampled_timings[] | [.stream, .stage]] as $observed |
-    ([("audio", "ecg") as $stream | ("checkpoint", "writer_checkpoint") | [$stream, .]] - $observed | length) == 0) and
-  ([$soak.performance.sampled_timings[] |
-    .count > 0 and .p50_us >= 0 and .p95_us >= .p50_us and
-    .p99_us >= .p95_us and .max_us >= .p99_us] | all) and
+  ($soak.performance.collector | collector_complete) and
+  timing_series($soak) and
+  ($soak | reconnect_evidence) and
   ($soak.reclamation as $r |
     ($r.streams | keys) == ["audio", "ecg"] and
     $r.streams.audio.source_records == 87000 and $r.streams.ecg.source_records == 17400 and
@@ -75,14 +194,5 @@ installed_evidence and
       .visits <= 2 * .source_records and .remaining_bytes == 0)) and
     $r.max_visits == ($r.source_records * 2) and $r.visits <= $r.max_visits) and
   (if $preview == "isolated" then
-    .preview_role_isolation_verified == true and $soak.preview.stopped == true and
-    $soak.preview.elapsedMs >= 1700000 and
-    ($soak.preview.observations | length) >= 2 and
-    (all($soak.preview.observations[]; .connected == true and .decodedSamples > 0)) and
-    (reduce $soak.preview.observations[] as $point
-      ({previous: null, valid: true};
-       .valid = (.valid and (.previous == null or
-         ($point.elapsedMs > .previous.elapsedMs and
-          $point.decodedSamples > .previous.decodedSamples))) |
-       .previous = $point) | .valid)
+    .preview_role_isolation_verified == true and ($soak.preview | preview_evidence)
    else $preview == "off" and $soak.preview.enabled == false end))

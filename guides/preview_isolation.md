@@ -86,3 +86,14 @@ pinned codec and receiver, direct and relay-only media, plus the full monitor-on
 1,740-second ext4 run. Package smoke or mocked native build tests do not prove
 these gates. Record PASS/FAIL/BLOCKED/NOT RUN and exact artifacts without treating
 missing prerequisites as success.
+
+## Capture revision and deadline isolation
+
+Revision-4 raw capture changes neither Preview's authority nor its ephemeral
+payload contract. Slow chunk fsync and predecessor confirmation hold root stream
+custody without SQL transactions, so Preview's bounded read lane and mandatory
+control can remain independent. A queued or expired Handheld optional monitor
+open shares the session owner's original local open cutoff; it cannot start a
+private retry loop, extend capture authority or activate a retired generation.
+Run monitor churn and stale-response cases after focused capture regressions,
+and retain per-stream production/ACK timing and drop counts in qualification.

@@ -92,3 +92,12 @@ drives real `getUserMedia`/AudioWorklet, compares independently observed MEX1 PC
 with all verified stored segments, restarts the host, rechecks playback, reviews
 native evidence and checks remote delivery. Required browser/service absence is
 not a passing result.
+
+## Current storage boundary
+
+The browser wire and MEX1 payload framing stay unchanged. Exam persists native
+payloads in authenticated revision-4 `.mec4` records and promotes revision-4
+indexes/manifests. A short authorization transaction precedes SQL-free storage
+I/O; a second short transaction projects the durable receipt. Reply-time
+current-connection checks prevent a superseded page from regaining credit.
+Verified playback reads exact chunk ranges and never treats a path as evidence.

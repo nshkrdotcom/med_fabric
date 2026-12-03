@@ -13,8 +13,12 @@
 
 There are six public packages, two Weld artifacts and four direct packages.
 The private projects and the Fabric coordinator are not published packages.
-SDK API revision, acquisition, SQL, manifest, journal/index, receipt and spool
-remain revision 3. MEX1/MEJ1 framing and Weld v2 retain their existing formats.
+Physical recording storage is revision 4: `deployment-v4.json`,
+`acquisitions-v4`, MEH4 chunk preambles, MEC4 checkpoint groups,
+`medex.journal.v4`, StreamIndex schema 4 and
+`medfabric.acquisition-manifest.v4`. SDK `api_revision` remains 3. The
+`medfabric.acquisition.v3` wire contract, SQL schema, nine-field receipt, MBQ1
+Handheld spool, MEX1/MEJ1 wire framing and Weld v2 retain their existing formats.
 There is no compatibility alias, old-format reader, automatic reset or migration.
 All existing clinical, recording, receipt, recovery and optional media roles remain.
 
@@ -308,15 +312,197 @@ qualified upstream registry context; it does not use the SDK maintainer.
 `with_registry MATRIX MANIFEST EXPECTATIONS NEW_EVIDENCE LOCKS_JSON -- COMMAND`
 on the detached verifier provides that context in a single Fabric checkout.
 
-The full Fabric driver retains prerequisites, dependencies, static, fast,
-candidates and slow stages. Slow gates include explicit characterization files,
-root/order/ENOSPC, real clinical core, installed/native/browser/direct/relay and
-both long soaks. Selected lanes retain their own source, package and host checks.
-`--from STAGE` is diagnostic and cannot issue complete qualification; release
-mode rejects `--fix-format`. Fix, inspect and commit formatting first. Worktree
-cleanup retains actual changes for review and never silently commits them.
-Resume inputs include selected scope and independently verified identities;
-changed source, native input, lock or artifact bytes invalidate affected proof.
+## Focused gates, full qualification and resume
+
+The SDK runner is the only dependency scheduler and receipt owner. Fabric's
+integrated launcher prepares clean private worktrees and genuine candidates,
+then invokes that runner. `ops/qualification_leaf.sh` runs one declared Fabric
+leaf; it does not invent dependencies, decide receipt reuse or issue a complete
+release verdict. The matrix records each gate's source pathspecs, package and
+host inputs, prerequisites, actual command, required outputs, mode, fixtures
+and deadline. `command-plan.json` records the fully expanded graph and commands.
+The selected diagnostic plan is retained separately as `active-command-plan.json`.
+
+Run cheap offline checks and focused failure reproduction first. Independent
+focused leaves include `fabric-open-deadline`, `fabric-control-retry`,
+`fabric-root-policy`, `fabric-store-effect-lock`, `fabric-pg-observer`,
+`fabric-timing-collector`, `fabric-exam-effects`, `fabric-exam-enospc` and
+`fabric-handheld-enospc`. Root policy includes owner death, fail-stop poisoning,
+root budget and pinned chunk reclamation. Effect isolation includes real
+blocked file sync, concurrent audio and ECG, short control operations and
+crash/restart reclamation. The PG regression uses two real sessions and the
+observer self-test holds a real row lock. No simulated result satisfies them.
+
+Every focused source leaf that consumes the SDK creates its own clean Fabric
+source context pointing at the explicitly supplied clean SDK checkout. It
+resolves that context's real lock, checks it, runs the selected test files and
+retains the active lock. `fabric-projects` uses the same selected context for
+full project setup, locked setup, formatting, strict compilation, tests, Credo,
+Dialyzer and documentation; it preserves all actual context locks. Default Hex
+source coverage is a separate explicitly declared matrix cell.
+
+For example, from Fabric, run a focused source leaf in a new private evidence
+bucket; service leaves provision only their declared owned services:
+
+```sh
+ops/qualification_leaf.sh fabric-root-policy \
+  --sdk /absolute/med_ex --evidence /private/focused-root
+ops/qualification_leaf.sh fabric-store-effect-lock \
+  --sdk /absolute/med_ex --evidence /private/focused-lock
+ops/qualification_leaf.sh fabric-exam-enospc \
+  --sdk /absolute/med_ex --evidence /private/focused-enospc
+```
+
+These direct leaves retain proof for diagnosis. The full SDK/Fabric runners
+create the authoritative receipts. A selected `--gate` runs that gate and its
+prerequisites. After the short checks, resume the same graph without `--gate`
+to complete its required closure:
+
+```sh
+# From SDK: resume preserves the saved release selection and mode.
+build_support/qualify_ecosystem.sh resume \
+  --evidence /private/new-sdk --gate sdk-source-vectors
+build_support/qualify_ecosystem.sh resume --evidence /private/new-sdk
+
+# From Fabric: retain the same candidate and independent expectation inputs.
+ops/qualify_release.sh --all --sdk /absolute/med_ex \
+  --candidates /private/candidates --expectations /private/expectations.json \
+  --volume /private/owned-ext4 --evidence /private/new-integration \
+  --gate fabric-projects
+ops/qualify_release.sh --all --sdk /absolute/med_ex \
+  --candidates /private/candidates --expectations /private/expectations.json \
+  --volume /private/owned-ext4 --evidence /private/new-integration \
+  --resume
+```
+
+A release resume never changes into the unrelated `full` diagnostic mode.
+`--from STAGE` is a diagnostic entry and cannot issue complete
+qualification; use named gates and `--resume` for the integrated graph. Release
+mode rejects `--fix-format`. Worktree cleanup retains actual changes for review
+and never silently commits them.
+
+Leaf reuse is bound to declared relevant source bytes, actual consumed package
+archives, genuine locks and prepared inputs, measured host/tool inputs, command
+and dependency receipts. A reporting-only commit can reuse unrelated expensive
+leaves, while a changed Exam archive invalidates every actual consumer of those
+bytes. Missing or changed required outputs invalidate a receipt. Concrete mandatory proofs are
+declared per leaf and their recorded SHA-256 values are verified before a new
+receipt is written. Existing logs,
+failed child status, argv/cwd and attempt evidence are retained. Replaced
+artifact or fixture input paths preserve the saved package selection and archive
+prior plans; only consumers of changed inputs rerun. The SDK and
+Fabric real-entry regression tests exercise two-commit resume; candidate tests
+also execute the actual archive reconciliation and rebuild functions.
+
+Before and after final reporting, the runner recomputes every prerequisite's
+current input and verifies all required output bytes. Candidate manifests must
+still match clean current source HEADs. Final preflight is fresh and exact for
+the selected source, package closure and matrix; a reusable leaf's narrower
+input identity cannot satisfy this final provenance check. Only then is the
+pending verdict promoted to `release-verdict.json` or `ecosystem-verdict.json`.
+Partial, diagnostic, failed, interrupted or unknown-cleanup runs cannot produce
+a new complete verdict.
+
+The source matrix has eighteen independently resumable leaves:
+`fabric-source-{default,direct,live,full,prepared,registry}-{exam,handheld,preview}`.
+A failed Preview cell does not discard successful Exam or Handheld cells.
+Each selected context is isolated; no process rewrites a shared selector while
+another source variant runs. Registry contexts use the same signed registry
+implementation and exact archive provenance checks as installed qualification.
+
+The full installed graph covers `fabric-installed-{exam,handheld,preview}`,
+`fabric-browser`, `fabric-browser-relay`, `fabric-preview-{direct,relay,private}`,
+paired open/restart/fault cases, command recovery and each physical fault seam.
+`fabric-native` runs the complete native acceptance suites. Long leaves are
+`fabric-soak-off`, `fabric-soak-isolated`, `fabric-reconnect-400` and
+`fabric-reconnect-1700`; all capture 1,740 seconds, with controlled reconnects
+at the declared 400- or 1,700-second point. Full selected source quality is a
+prerequisite of these long leaves. External Weld CI/minimum-toolchain and remote
+publication smoke nodes are separately selected; they are not hidden extra
+repositories in the Med full graph. Artifact assembly uses each repository's
+actual locked maintainer.
+
+## Short installed diagnosis and observed performance
+
+`fabric-soak-diagnostic` is an explicit 60-second installed candidate leaf. It
+uses the same signed registry, native executable, media observer and async
+collector as long runs, but is excluded from their required dependency closure.
+It cannot satisfy a 1,740-second baseline or controlled reconnect gate:
+
+```sh
+ops/qualification_leaf.sh fabric-soak-diagnostic \
+  --sdk /absolute/med_ex --artifacts /private/candidates/candidate-inputs.json \
+  --expectations /private/expectations.json --volume /private/owned-ext4 \
+  --evidence /private/short-installed
+```
+
+The bounded async timing collector does no JSON encoding or filesystem I/O in
+production telemetry emitters. Its durable sidecar begins incomplete, records
+capacity, pending/written/dropped events, and becomes complete only after drain,
+flush and sync. Killing its owner cannot erase that initial evidence. The
+`fabric-timing-collector` leaf tests overflow and abrupt loss and measures
+unattached versus attached emission cost on the exact selected Exam BEAM and
+active lock. Those timings are measurements, not portable hardware thresholds.
+Production spans retain operation, connection and attempt correlation and a
+bounded failure cause without clinical values.
+
+Owned PostgreSQL 18 instances enable lock-wait logging and a 150 ms deadlock
+threshold with PID/transaction log fields. `fabric-pg-observer` qualifies the
+persistent bounded observer against an actual held lock. Reports distinguish
+real waiter/blocker relationships and `pg_locks.waitstart` from activity/query
+age; dropped, unobserved or incomplete observations are not evidence of no wait.
+
+Optional syscall and off-CPU evidence can wrap a real command with:
+
+```sh
+python3 ops/trace_capture.py --output /private/new-trace --perf -- COMMAND ARG
+```
+
+The observer probes capabilities before executing the command exactly once. It
+retains actual backing mount/device, wall/monotonic alignment, bounded trace
+summary, loss counts and explicit unavailable status when ptrace or perf cannot
+run. A missing observer never invents a syscall count or proves a fast sync.
+
+Use the same reconnect driver from this candidate checkout against separate
+clean baseline and candidate checkouts, with new independent evidence and build
+contexts for each. The target supplies all storage code; no old storage reader
+is included in the driver:
+
+```sh
+elixir qualification/benchmark_reconnect.exs --checkout /absolute/baseline \
+  --evidence /private/baseline-reconnect --groups 1671,7300
+elixir qualification/benchmark_reconnect.exs --checkout /absolute/candidate \
+  --evidence /private/candidate-reconnect --groups 1671,7300
+```
+
+Reports record target HEAD, exact driver/worker/lock/toolchain identities,
+checkpoint distributions, retirement, confirmation, prepare, successor open and
+first durable ACK phases, actual file API counts/bytes, and writer/observer
+heap/mailbox peaks. Warm qualification requires zero historical reads, links
+and syncs across retirement through first ACK. The fresh-parser cold measurement
+explicitly retains the host page cache. Kernel syscall/off-CPU observations,
+when available, remain separately identified. Children stream original logs to
+private evidence and are bounded by the shared owner-bound process supervisor.
+
+A controlled reconnect report records produced, locally spooled, server-durable
+and confirmed wire positions before, during and after the actual TLS disconnect,
+plus a new generation and replay-settled time. The source must continue while
+transport is quiescent, replay must settle within 20 seconds, and near-end
+capture must finish before its guardrail. Isolated Preview must continuously
+prove the selected RTP audio stream's packet, byte, decoded-sample and fixture
+content progress, distinguish silence and concealment, and preserve its first
+failure even if the clinical recording later passes.
+
+## Physical power-loss boundary
+
+The software verdict explicitly records physical power-loss coverage as
+`NOT RUN`. The separately selected `sdk-power-loss` gate uses the implemented
+disposable QEMU guest fixture, source-boundary workload, unclean disk images and
+independent v4 audit. Missing image, sealed guest manifest, SSH key or hypervisor
+capabilities produce retained blocked evidence and exit 77, not a pass or a
+simulated fallback. See the SDK `guides/power_loss_qualification.md` for exact
+image provenance and the real command. A capability probe alone is never a
+power-loss qualification result.
 
 Final tracking, tags, official publication and deployment require separate owner
 authorization after successful qualification. Inspect actual installed Weld help

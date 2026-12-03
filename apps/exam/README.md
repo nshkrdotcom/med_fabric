@@ -9,10 +9,9 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/exam/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-> **Release stability.** `mf_exam` 0.5.0 consolidates the revision-3
-> acquisition, SQL, manifest, receipt, and ownership architecture into a stable
-> foundation. Major breaking changes are expected to be significantly less
-> frequent going forward.
+> **Current contracts.** `mf_exam` remains 0.5.0. Physical capture, stream indexes,
+> root markers and manifests use revision 4. Acquisition wire, receipt, SQL and
+> source spool contracts remain revision 3; no earlier storage reader is shipped.
 
 `mf_exam` 0.5.0 is the Phoenix/LiveView application for authenticated examination
 acquisition, evidence verification, clinical review and delivery of accepted
@@ -25,7 +24,7 @@ def deps, do: [{:mf_exam, "~> 0.5.0"}]
 
 Exam requires Elixir `~> 1.20`, the qualified OTP toolchain, PostgreSQL,
 `med_ex ~> 0.6.0`, an immutable deployment UUID and a dedicated service-owned
-artifact root. Only the fresh revision-3 SQL/artifact namespace is supported.
+artifact root. Use fresh revision-3 SQL and revision-4 artifact namespaces.
 Startup refuses an incompatible schema, deployment identity or unexplained
 artifact inventory. It performs no destructive reset or migration.
 
@@ -40,8 +39,9 @@ artifact inventory. It performs no destructive reset or migration.
 
 Exam stages validated frames without SQL or filesystem work. For each protected
 checkpoint, it authorizes one immutable group, submits it under the original
-admission cutoff and waits separately for the bounded outcome while retaining
-authority locks. Only the
+admission cutoff after releasing all SQL locks, then projects the conclusive
+result in a second short transaction. The root stream gate retains physical
+custody throughout. Only the
 nine-field durable receipt can acknowledge source evidence. A stream terminal
 records that same receipt plus its disposition; final index verification occurs
 later in a bounded worker.

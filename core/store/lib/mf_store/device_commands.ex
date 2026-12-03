@@ -10,7 +10,7 @@ defmodule MedFabric.Store.DeviceCommands do
       db,
       fn tx ->
         S.writable!(tx)
-        s = S.snapshot!(tx, id, :share)
+        s = S.snapshot!(tx, id, :update)
 
         authorize_request!(tx, s, enc, id, actor)
 
@@ -110,7 +110,7 @@ defmodule MedFabric.Store.DeviceCommands do
         [] ->
           base
       end
-    end)
+    end, :update)
   end
 
   defp poll_command(tx, s, base, [id, fp, request, state, command_ms, timed_out]) do
@@ -205,7 +205,7 @@ defmodule MedFabric.Store.DeviceCommands do
         _ ->
           S.abort(tx, :command_conflict)
       end
-    end)
+    end, :update)
   end
 
   def result(_, _, _), do: {:error, :invalid_result}

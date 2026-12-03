@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-  echo 'Usage: ops/qc_services.sh run [--keep-failure] -- COMMAND [ARGS...]'
+  echo 'Usage: ops/qc_services.sh run [--keep-failure] [--postgres-only] -- COMMAND [ARGS...]'
   echo '       ops/qc_services.sh status|cleanup PRIVATE_SERVICE_DIR'
   echo 'Runs one command with a fresh loopback PostgreSQL 18 cluster and digest-pinned HAPI R4.'
 }
@@ -68,12 +68,17 @@ fi
 [[ ${1:-} == run ]] || { usage >&2; exit 2; }
 shift
 keep_failure=false
-if [[ ${1:-} == --keep-failure ]]; then keep_failure=true; shift; fi
+postgres_only=false
+while [[ ${1:-} == --keep-failure || ${1:-} == --postgres-only ]]; do
+  case $1 in --keep-failure) keep_failure=true ;; --postgres-only) postgres_only=true ;; esac
+  shift
+done
 [[ ${1:-} == -- && $# -ge 2 ]] || { usage >&2; exit 2; }
 shift
 
 image=hapiproject/hapi@sha256:4771a178e764896c83881c1b3a52bd487e53d06e1acc3653ea0db0c6f6b2b8a1
-for tool in docker elixir jq curl flock openssl setsid; do command -v "$tool" >/dev/null; done
+for tool in elixir jq curl flock openssl setsid; do command -v "$tool" >/dev/null; done
+if ! "$postgres_only"; then command -v docker >/dev/null; fi
 export PATH="${MED_FABRIC_PG_BINDIR:-$(pg_config --bindir)}:$PATH"
 unset DATABASE_URL FHIR_BASE_URL PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGPASSWORD PGPASSFILE PGSERVICE PGSERVICEFILE PGOPTIONS
 unset MF_SERVICE_STATE MF_POSTGRES_PORT MF_HAPI_PORT
@@ -145,7 +150,14 @@ source "$state/postgres.env"
 rm "$state/postgres.env"
 [[ "$(psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -c 'SHOW data_directory')" == "$MF_SERVICE_STATE/pgdata" ]]
 [[ "$(psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -c 'SELECT 1')" == 1 ]]
+psql "$DATABASE_URL" -Xq -v ON_ERROR_STOP=1 <<'SQL'
+ALTER SYSTEM SET log_lock_waits = on;
+ALTER SYSTEM SET deadlock_timeout = '150ms';
+ALTER SYSTEM SET log_line_prefix = '%m [%p] xid=%x ';
+SELECT pg_reload_conf();
+SQL
 
+if ! "$postgres_only"; then
 # Create first so cleanup has the exact owned container ID even when start fails.
 cid=$(docker create --name "$name" --label "medfabric.qc.owner=$name" -p 127.0.0.1::8080 "$image")
 printf '%s\n' "$cid" > "$state/container"
@@ -165,6 +177,10 @@ for ((i=0; i<120; i++)); do
 done
 "$ready" || { echo 'Owned HAPI did not reach R4 readiness.' >&2; exit 1; }
 printf 'Owned PostgreSQL 18 and pinned HAPI R4 ready.\n' >&2
+
+else
+  printf 'Owned PostgreSQL 18 ready.\n' >&2
+fi
 
 (
   exec {lifetime_lock}>&-

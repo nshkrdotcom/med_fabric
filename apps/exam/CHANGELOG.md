@@ -2,6 +2,23 @@
 
 ## [0.5.0] - 2026-12-03
 
+- Replace physical capture with revision-4 inline chunks, exact predecessor
+  references and authenticated range playback; keep SQL, wire, receipt and spool
+  revision 3 and package versions unchanged.
+- Separate short authorization/projection transactions from every storage
+  barrier; enforce canonical acquisition/session/attempt lock order and an
+  explicit heartbeat NO KEY UPDATE mode. Retry completed 55P03 only once in the
+  failed phase's original budget.
+- Serialize open takeover and single-use effect authorization under the root
+  gate, preserve local deadlines through owner DOWN, and suppress late replies.
+- Extract pure root gate/ledger/control policies and cohesive Store authority,
+  effects, attempts and settlement helpers. Add reconciled automatic maintenance
+  with explicit durable receipt/predecessor/reader/frozen/unknown evidence pins.
+- Add actual chunk-fsync endpoint isolation, two-connection SQL ordering,
+  reclamation/restored-snapshot/cleanup-VM-crash regressions and production
+  per-operation timings. Runtime and installed qualification remain separate.
+
+
 - Require MedEx ~> 0.6.0 and use shared frame, planner and root/UID contracts.
 - Inject control admission, use managed read pools, add request-owned playback
   reservations and bounded FD verification for playback and restore.

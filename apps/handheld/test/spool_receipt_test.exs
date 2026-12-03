@@ -162,6 +162,40 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     assert :absent = Spool.get(c.spool, "audio", {0, 0})
   end
 
+  test "late open reply never activates or deletes retained batches", c do
+    initial = reply(receipt(c.spec, 0, 0, 1), 1, "initial-stream")
+    assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, initial)
+    put(c, 0, 0)
+    ack_path = Path.join([c.root, "audio", "ack.json"])
+    before = File.read!(ack_path)
+    batch = Spool.get(c.spool, "audio", {0, 0})
+    hub = :ets.new(:late_open_authority, [:set])
+    binding = %{
+      "acquisition" => "acq",
+      "profile" => "paired_exam",
+      "generation" => "1",
+      "connection" => "control"
+    }
+
+    now = System.monotonic_time(:millisecond)
+    :ets.insert(hub, {:authority, binding, now + 30_000})
+    control = %{hub: hub, control_binding: binding}
+    late = reply(receipt(c.spec, 1, 1, 2), 1, "late-stream")
+
+    assert {:error, :open_deadline_elapsed} =
+             Paired.activate_open(c.spool, "audio", c.spec, late, control, now - 1)
+
+    # A heartbeat renewal cannot extend the original open operation's cutoff.
+    :ets.insert(hub, {:authority, binding, now + 60_000})
+
+    assert {:error, :open_deadline_elapsed} =
+             Paired.activate_open(c.spool, "audio", c.spec, late, control, now - 1)
+
+    assert File.read!(ack_path) == before
+    assert Spool.get(c.spool, "audio", {0, 0}) == batch
+    :ets.delete(hub)
+  end
+
   test "sample-only gap and following frame share sequence without sharing storage key", c do
     gap =
       MedEx.CanonicalJSON.encode(%{

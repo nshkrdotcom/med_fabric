@@ -263,3 +263,37 @@ application recovery boundary during a `rest_for_one` database restart and
 verifies schema/recovery precede Endpoint/background readiness.
 `integration/explicit_root_expiry_test.exs` exercises the mandatory explicit-root
 cleanup and stale monitor/token fencing.
+
+## Revision-4 focused regression order
+
+Run the fast root policy and reclamation pin tests, Store control-retry tests,
+then the two-connection `core/store/integration/effect_lock_order_test.exs` before
+any long workload. Run Exam `integration/effect_isolation_test.exs` next: it
+pauses the actual chunk fsync and requires heartbeat, audio and independent
+control to finish while the barrier remains closed. Its late revoked endpoint
+reply is denied although the historical durable receipt is projected.
+
+`integration/chunk_reclamation_test.exs` covers physical quota release for
+receiptless abandoned preparations, reachable predecessor survival,
+disconnected SQL receipt survival before reconnect, older restored SQL beside
+newer files, and actual cleanup-VM death between unlink and directory sync.
+The fresh VM must reconcile and finish cleanup while pinned bytes and SQL
+receipts remain exact. These source-instrumented tests report their identities
+and do not qualify unchanged installed release artifacts.
+
+After focused failures are resolved, run installed cold paired open/restart and
+the required external-fault lanes. Observe PostgreSQL locks from a separate
+connection: idle control remains responsive while the disk owner holds no SQL
+transaction. Record queue and service durations, per-stream ACK distribution,
+maxima, timeout cause, retained bytes/inodes and root custody. Collector mode
+and source/environment/backend identity must accompany every report; an
+attached observer cannot be relabeled a lightweight clean baseline.
+
+Run the reconnect benchmark against isolated detached baseline and candidate
+checkouts at 1,671 and 7,300 groups. Prepare logical history outside timing.
+Warm candidate confirmation with the same unconfirmed tail must show zero
+historical segment links, zero historical segment syncs and zero confirmed
+payload rereads. Measure cold validation separately, including read/byte counts;
+cold verification may scale with history. Zero operation-count evidence is a
+required gate, not an inference from elapsed time. Finish native gates and each
+1,740-second clean ext4 soak only after the targeted regressions pass.

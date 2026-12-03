@@ -1,8 +1,15 @@
 defmodule MedFabric.Handheld.Transport do
-  @moduledoc "Verified TLS and bounded revision-3 messages. Authentication never implies continuing acquisition authority."
+  @moduledoc """
+  Verified TLS and bounded revision-3 messages.
+  Authentication never implies continuing acquisition authority.
+  """
   alias MedFabric.Handheld.{Diagnostics, Wire}
 
-  @replies ~w(admitted durable stream_closed monitor_credit heartbeat_reply command state_query result_saved probe recorded sealed settlement_pending finalizing verification_blocked integrity_blocked inventory_pending refused error)
+  @replies ~w(
+    admitted durable stream_closed monitor_credit heartbeat_reply command state_query
+    result_saved probe recorded sealed settlement_pending finalizing verification_blocked
+    integrity_blocked inventory_pending refused error
+  )
 
   def validate_config(config) when is_map(config) do
     with value when is_binary(value) <- config["server"],
@@ -27,8 +34,10 @@ defmodule MedFabric.Handheld.Transport do
 
   def validate_config(_), do: {:error, :invalid_transport_configuration}
 
-  def connect(config, route) when route in ["control", "stream", "monitor"] do
-    with {:ok, uri} <- validate_config(config),
+  def connect(config, route, deadline)
+      when route in ["control", "stream", "monitor"] and is_integer(deadline) do
+    with {:ok, _} <- remaining(deadline),
+         {:ok, uri} <- validate_config(config),
          {:ok, bytes} <- File.read(config["credential_file"]),
          credential = String.trim(bytes),
          true <- byte_size(credential) in 16..4096 do
@@ -43,15 +52,12 @@ defmodule MedFabric.Handheld.Transport do
           do: [cacertfile: String.to_charlist(config["ca_file"])],
           else: [cacerts: :public_key.cacerts_get()]
 
-      case :gun.open(String.to_charlist(uri.host), uri.port || 443, %{
-             transport: :tls,
-             tls_opts: tls ++ trust,
-             protocols: [:http],
-             retry: 0,
-             connect_timeout: 5_000
-           }) do
+      case open_socket(uri, tls ++ trust, deadline) do
         {:ok, pid} ->
-          upgrade(pid, uri, route, credential)
+          upgrade(pid, uri, route, credential, deadline)
+
+        {:error, :timeout} ->
+          {:error, :timeout}
 
         failure ->
           Diagnostics.warning("connect_#{route}", failure)
@@ -67,21 +73,40 @@ defmodule MedFabric.Handheld.Transport do
       {:error, :disconnected}
   end
 
-  def connect(_, _), do: {:error, :invalid_route}
+  def connect(_, _, _), do: {:error, :invalid_route}
 
-  defp upgrade(pid, uri, route, credential) do
+  defp open_socket(uri, tls, deadline) do
+    with {:ok, wait} <- remaining(deadline) do
+      :gun.open(String.to_charlist(uri.host), uri.port || 443, %{
+        transport: :tls,
+        tls_opts: tls,
+        protocols: [:http],
+        retry: 0,
+        connect_timeout: min(5_000, wait)
+      })
+    end
+  end
+
+  defp upgrade(pid, uri, route, credential, deadline) do
     result =
       try do
-        with {:ok, :http} <- :gun.await_up(pid, 5_000),
+        with {:ok, wait} <- remaining(deadline),
+             {:ok, :http} <- :gun.await_up(pid, min(5_000, wait)),
+             {:ok, _} <- remaining(deadline),
              ref =
                :gun.ws_upgrade(
                  pid,
                  String.trim_trailing(uri.path || "", "/") <> "/api/device/v1/" <> route,
                  [{"authorization", "Bearer " <> credential}]
                ),
-             {:upgrade, ["websocket"], _} <- :gun.await(pid, ref, 5_000) do
+             {:ok, wait} <- remaining(deadline),
+             {:upgrade, ["websocket"], _} <- :gun.await(pid, ref, min(5_000, wait)),
+             {:ok, _} <- remaining(deadline) do
           {:ok, {pid, ref}}
         else
+          {:error, :timeout} ->
+            {:error, :timeout}
+
           {:response, _, status, _} when is_integer(status) and status in 100..599 ->
             Diagnostics.warning("upgrade_http_#{status}", :upgrade_failed)
             {:error, :upgrade_failed}
@@ -179,12 +204,17 @@ defmodule MedFabric.Handheld.Transport do
   def recv_nowait(socket), do: recv(socket, 0)
 
   def request(socket, type, body \\ %{}, timeout \\ 6_000) do
+    request_until(socket, type, body, now() + timeout)
+  end
+
+  @doc "Use the caller's original local cutoff for send, receive and reply acceptance."
+  def request_until(socket, type, body, deadline) when is_integer(deadline) do
     operation = Map.get(body, "operation_id", operation_id())
     fields = Map.put(body, "operation_id", operation)
 
-    with :ok <- send_json(socket, type, fields),
-         {:ok, reply} <-
-           correlated_reply(socket, operation, System.monotonic_time(:millisecond) + timeout) do
+    with {:ok, _} <- remaining(deadline),
+         :ok <- send_json(socket, type, fields),
+         {:ok, reply} <- correlated_reply(socket, operation, deadline) do
       {:ok, reply}
     else
       error ->
@@ -194,6 +224,14 @@ defmodule MedFabric.Handheld.Transport do
     end
   end
 
+  @doc false
+  def remaining(deadline, current \\ System.monotonic_time(:millisecond))
+      when is_integer(deadline) and is_integer(current) do
+    if current < deadline, do: {:ok, deadline - current}, else: {:error, :timeout}
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
+
   defp correlated_reply(socket, operation, deadline) do
     remaining = deadline - System.monotonic_time(:millisecond)
 
@@ -202,7 +240,7 @@ defmodule MedFabric.Handheld.Transport do
     else
       case recv(socket, remaining) do
         {:ok, %{"operation_id" => ^operation} = reply} ->
-          {:ok, reply}
+          with {:ok, _} <- remaining(deadline), do: {:ok, reply}
 
         {:ok, %{"type" => "durable"} = reply} when not is_map_key(reply, "operation_id") ->
           correlated_reply(socket, operation, deadline)

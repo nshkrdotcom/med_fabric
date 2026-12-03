@@ -22,7 +22,14 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
       call = barrier_call(point)
       replacement = "MedFabric.SourceBarrier.before(#{inspect(point)}, fn -> #{call} end)"
 
-      SourceBarrier.with_source(MedEx.Storage.Objects, [{call, replacement}], fn ->
+      prefix =
+        if point == :open,
+          do: ":ok <- hook.(:after_initial_lstat),\n         {:ok, fd} <- ",
+          else: ""
+
+      patches = [{prefix <> call, prefix <> replacement}]
+
+      SourceBarrier.with_source(MedEx.Storage.Objects, patches, fn ->
         parent = self()
 
         {reader, monitor} =

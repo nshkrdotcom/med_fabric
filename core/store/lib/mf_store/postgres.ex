@@ -43,6 +43,31 @@ defmodule MedFabric.Store.Postgres do
     end
   end
 
+  @doc "Transaction-free responsiveness probe on the effect pool within the original cutoff."
+  def effect_probe(db, cutoff) do
+    remaining = cutoff - System.monotonic_time(:millisecond)
+
+    if remaining <= 0 do
+      {:error, :admission_expired}
+    else
+      options = [queue: false, timeout: min(remaining, 2_000)]
+
+      case Postgrex.query(pool(db), "SELECT 1", [], options) do
+        {:ok, %{rows: [[1]]}} ->
+          if System.monotonic_time(:millisecond) < cutoff,
+            do: :ok,
+            else: {:error, :admission_expired}
+
+        _ ->
+          {:error, :backend_unavailable}
+      end
+    end
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :backend_unavailable}
+  catch
+    :exit, _ -> {:error, :backend_unavailable}
+  end
+
   defp permit(%__MODULE__{lane: :control, admission: {acquire, release}}, ids, class)
        when is_function(acquire, 2) and is_function(release, 1), do: acquire.(ids, class)
 

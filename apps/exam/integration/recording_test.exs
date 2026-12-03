@@ -85,7 +85,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
         S.manifest_body_limit()
       )
 
-    assert manifest["schema"] == "medfabric.acquisition-manifest.v3"
+    assert manifest["schema"] == "medfabric.acquisition-manifest.v4"
     [segment] = manifest["streams"]["audio"]["index"]["segments"]
 
     read_segment = fn actor ->
@@ -107,13 +107,18 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     assert {:ok, {^spec, _, <<1::little-16, -2::little-signed-16>>}} = read_segment.("clinician")
     assert {:error, _} = read_segment.("patient")
 
-    File.write!(
+    chunk_path =
       Path.join(
-        AcquisitionManifest.attempt_dir(c, bind.id, "audio", terminal.fence),
-        segment["key"]
-      ),
-      <<0, 0, 0, 0>>
-    )
+        AcquisitionManifest.attempt_dir(c, bind.id, "audio", segment["fence"]),
+        MedEx.Storage.File.chunk_name(String.to_integer(segment["chunk"]))
+      )
+
+    original_size = File.stat!(chunk_path).size
+    {:ok, chunk} = :file.open(String.to_charlist(chunk_path), [:raw, :binary, :read, :write])
+    assert :ok = :file.pwrite(chunk, String.to_integer(segment["payload_offset"]), <<0, 0, 0, 0>>)
+    assert :ok = :file.sync(chunk)
+    assert :ok = :file.close(chunk)
+    assert File.stat!(chunk_path).size == original_size
 
     assert {:error, _} = read_segment.("clinician")
   end

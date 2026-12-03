@@ -11,20 +11,36 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 : "${MF_CORE_ENCOUNTER_REF:?Existing synthetic Encounter reference required}"
 [[ $MF_CORE_DATABASE_URL_A != "$MF_CORE_DATABASE_URL_B" ]]
 [[ $MF_CORE_DEPLOYMENT_UUID_A != "$MF_CORE_DEPLOYMENT_UUID_B" ]]
-work=$(mktemp -d "${TMPDIR:-/tmp}/mf-core-consumer.XXXXXXXX")
+if [[ -n ${MF_CORE_QUALIFICATION_EVIDENCE:-} ]]; then
+  [[ $MF_CORE_QUALIFICATION_EVIDENCE == /* && ! -e $MF_CORE_QUALIFICATION_EVIDENCE ]]
+  mkdir -m 0700 "$MF_CORE_QUALIFICATION_EVIDENCE"
+  work=$MF_CORE_QUALIFICATION_EVIDENCE
+else
+  work=$(mktemp -d "${TMPDIR:-/tmp}/mf-core-consumer.XXXXXXXX")
+fi
 trap 'status=$?; printf "Core host evidence: %s (exit %s)\n" "$work" "$status"; exit "$status"' EXIT
 mkdir -p "$work/core" "$work/examples"
 for component in domain store interop; do
   mkdir -p "$work/core/$component"
-  tar -C "core/$component" --exclude=_build --exclude=deps --exclude=.elixir_ls \
+  tar -C "core/$component" --exclude=./_build --exclude=./deps --exclude=./.elixir_ls \
     --exclude='*.tar' -cf - . | tar -C "$work/core/$component" -xf -
 done
 cp -a examples/clinical_core "$work/examples/"
+if [[ -f .mix_sources.json ]]; then
+  mkdir -p "$work/config"
+  cp config/sources.exs "$work/config/sources.exs"
+  cp .mix_sources.json "$work/.mix_sources.json"
+fi
 cd "$work/examples/clinical_core"
-# Dependency selection is the bounded published requirement from each copied
-# core project. An operator-configured authenticated candidate registry may be
-# used before release. No Exam source, socket or process is present.
+# The private copied context retains explicit SDK selection when supplied.
+# Default use keeps the bounded published requirement. No Exam participates.
 mix deps.get
+mix deps.get --check-locked
 mix deps.tree > "$work/dependency-tree.txt"
 mix compile --warnings-as-errors
 mix test --warnings-as-errors | tee "$work/test.log"
+
+mix run --no-start -e '
+  lock = Path.expand(Mix.Project.config()[:lockfile] || "mix.lock")
+  File.cp!(lock, "active-mix.lock")
+'

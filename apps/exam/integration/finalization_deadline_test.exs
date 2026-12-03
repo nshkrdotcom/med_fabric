@@ -8,6 +8,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
   alias MedFabric.Exam.{AcquisitionFinalizer, AcquisitionManifest, Context, IntegrationFixtures}
   alias MedFabric.SourceBarrier
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.AcquisitionSessions.Settlement
   alias MedFabric.Store.Postgres
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
@@ -27,10 +28,10 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
 
   test "expiry at the locked begin-verification gate cannot charge an attempt", %{tmp_dir: root} do
     {c, id, _} = frozen(root)
-    anchor = "      verification_deadline!(tx, deadline)\n\n      case rows("
+    anchor = "      verification_deadline!(tx, deadline)\n\n      case S.rows("
 
     SourceBarrier.with_source(
-      S,
+      Settlement,
       [{anchor, "      MedFabric.SourceBarrier.pause(:begin_attempt, :before)\n" <> anchor}],
       fn ->
         parent = self()
@@ -123,7 +124,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
       point = unquote(point)
       {needle, replacement} = promotion_barrier(point)
 
-      SourceBarrier.with_source(S, [{needle, replacement}], fn ->
+      SourceBarrier.with_source(Settlement, [{needle, replacement}], fn ->
         parent = self()
         deadline = now() + 500
 

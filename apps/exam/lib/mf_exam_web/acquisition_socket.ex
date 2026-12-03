@@ -370,19 +370,31 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   end
 
   defp dispatch("heartbeat", msg, s, _) do
-    with {:ok, status} <- S.heartbeat(s.context.db, s.bind, msg["nonce"]),
-         {:ok, command} <- command_poll(s, msg["nonce"]) do
-      type = command["type"]
+    started = System.monotonic_time(:millisecond)
+    deadline = started + 2_000
+    retry = MedFabric.Store.ControlRetry
+
+    with {:ok, status} <-
+           retry.run(:renewal, deadline, fn ->
+             S.heartbeat(s.context.db, s.bind, msg["nonce"])
+           end),
+         poll_deadline = min(deadline, started + status.remaining_ms),
+         {:ok, command} <-
+           retry.run(:command_poll, poll_deadline, fn -> command_poll(s, msg["nonce"]) end),
+         true <- System.monotonic_time(:millisecond) < poll_deadline do
+      elapsed = System.monotonic_time(:millisecond) - started
 
       reply(
-        type,
+        command["type"],
         Map.merge(Map.drop(command, ["type"]), %{
           "stop_requested" => status.stop_requested,
-          "remaining_ms" => min(status.remaining_ms, command["remaining_ms"])
+          "remaining_ms" => max(0, min(status.remaining_ms - elapsed, command["remaining_ms"]))
         }),
         s
       )
     else
+      false -> recover_connection(s, "heartbeat", :authority_ended)
+      {:error, {:control_deadline, _}} -> recover_connection(s, "heartbeat", :authority_ended)
       {:error, :control_busy} -> recover_connection(s, "heartbeat", :control_busy)
       {:error, {:database_busy, _}} = failure -> recover_connection(s, "heartbeat", failure)
       failure -> denied(s, "heartbeat", failure)
@@ -662,7 +674,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     # so its acquisition-scoped reply relies on the current database binding.
     with true <- active_stream?(scope, s),
          {:ok, :current} <-
-           sample_request(:reply_authority, s, fn -> reply_authority(scope, type, s) end) do
+           sample_request(:reply_authority, s, fn -> reply_authority(scope, type, s) end),
+         true <- active_stream?(scope, s) do
       encode_reply(type, fields, s)
     else
       {:error, :control_busy} ->

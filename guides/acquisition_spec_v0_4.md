@@ -42,14 +42,15 @@ same stream. General current-contract integers are bounded uint64; Fabric's SQL
 composition additionally refuses values its signed database representation cannot
 store. Rational clock fitting uses at most 64 probes and bounded arithmetic.
 
-MEX1 retains its 48-byte binary frame header. MEJ1 retains its length/header/hash
-chain. Their record language is current `medex.journal.v3` and current index
-schema 3; Fabric manifest is `medfabric.acquisition-manifest.v3`. Only current
-values are parsed. Wrong schemas are ordinary validation errors, not negotiation.
+MEX1 retains its 48-byte binary frame header. Physical revision-4 storage uses
+MEH4 chunk preambles and MEC4 authenticated records with inline native payloads.
+The journal language is `medex.journal.v4`; stream index and Fabric manifest
+schemas are revision 4. Receipt, SQL, wire and spool identities stay revision 3.
+Only current values are parsed. Wrong schemas are ordinary validation errors, not negotiation.
 The SDK's current format guide specifies byte domains and shared golden vectors.
 
-Fresh Fabric roots contain `deployment-v3.json` and
-`acquisitions-v3/<sha256-acquisition-id>/<stream>/<fence>/...`. Manifests are
+Fresh Fabric roots contain `deployment-v4.json` and
+`acquisitions-v4/<sha256-acquisition-id>/<stream>/<fence>/...`. Manifests are
 `<sha256-bytes>.manifest.mej1` under the acquisition directory. Visibility derives
 from the exact promoted SQL digest, never directory order or a mutable filename.
 The SQL baseline is `core/store/priv/sql/001_schema_v3.sql`. Startup requires
@@ -75,8 +76,9 @@ A gap occupies its own group and credit slot, including sample-only gaps at the
 same sequence coordinate.
 
 Exam holds one root-owned stream gate through the effect lifecycle. Fresh stage
-and stage responses use no SQL. The owner enters one protected transaction for
-one immutable group. A monotonic anchor is taken before the database query;
+and stage responses use no SQL. The owner authorizes one immutable group in a
+short transaction that ends before any physical effect. A monotonic anchor is
+taken before the database query;
 remaining grant duration is measured using the database clock after required
 locks. The cutoff is the minimum of that original anchor plus remaining duration,
 the original anchor plus admission budget, and any earlier bound. Query/checkout
@@ -84,23 +86,33 @@ latency consumes this budget. No later duration addition extends it.
 
 The writer independently checks actual admission before `admit_by`. Once admitted,
 filesystem work can settle after that cutoff; `wait_until` is a separate absolute
-outcome deadline. Known backend loss before submission forbids submission. A
+outcome deadline. A bounded transaction-free effect-pool probe immediately before submission
+establishes backend responsiveness. Known backend loss forbids submission. A
 racing unknown outcome preserves the gate and cannot authorize another group.
 Revoke prevents new authorization; the single group already authorized can enter
 before its original cutoff and settle. This is not an atomic network revoke.
 
-On barrier success, the transaction projects the exact durable receipt. The host
-checks current authority before replying. Receipt history remains evidence but
+On barrier success, a second short transaction projects the exact durable
+receipt. It locks acquisition UPDATE, session SHARE and then exact attempt
+UPDATE, never the reverse order. Authority authorization uses SHARE locks on
+encounter, acquisition, session and source rows before attempt UPDATE. Heartbeat
+uses the distinct session NO KEY UPDATE mode and never upgrades the acquisition
+lock. The host checks current authority and connection incarnation immediately
+before replying. Receipt history remains evidence but
 does not renew a lease. Unknown SQL or filesystem outcomes suppress a durable
 ACK, retire the writer, prove actual OS/resource quiescence and reconcile the
 surviving prefix. No caller kills a writer to pretend a synchronous I/O stopped.
 A successor always has a distinct fence and imports the exact confirmed prefix.
 
-Large predecessor verification/copying occurs through explicit
-`Storage.File.prepare_successor/2` outside protected SQL. The prepared immutable
-files are bound to exact target, descriptor, old receipt and root incarnation.
-They are not visible evidence until the identity effect is admitted. A failed
-unpublished preparation is retained and classified without source credit.
+`Storage.File.prepare_successor/2` runs outside SQL and creates a bounded empty
+target without copying or hardlinking historical payload. Its exact predecessor
+reference binds fence, journal ID, chunk ordinal, record end offset and receipt.
+A root-bound verified prefix from actual writer retirement permits warm
+confirmation without historical payload reads or syncs when all pinned file
+stamps remain unchanged. Missing proof, restart or mutation requires cold
+verification. No confirmation invents visibility: only the admitted identity
+record can publish the successor receipt. An unpublished preparation never
+provides evidence or source credit.
 
 ## 4. Reserved database and root resources
 
@@ -321,3 +333,32 @@ not clinical loss limits. Physical power-loss, named-device calibration, deploym
 security/privacy/retention, workflow safety and clinical validation need their
 respective owners and actual evidence. There is no clinical reliance claim,
 autonomous offline exam, writable failover or therapy/actuation guarantee.
+
+## 13. Open ownership and automatic maintenance
+
+The root `Gate` decision binds the incoming connection, generation, caller and
+incumbent before marking retirement. A monitor is installed before waiting.
+Normal owner DOWN can wake one bounded readmission attempt using the original
+local open deadline; timeout or unknown work cannot reset that budget. Gate
+recovery must prove SDK attempt-lock quiescence before the replacement submits.
+Authorizations contain exact operation/receipt identity and an owner-bound
+monotonic single-use sequence, consumed by the root immediately before SDK
+admission. Old or concurrent opens cannot reactivate a retiring incarnation.
+
+Handheld and Exam each derive local open deadlines from their own authority
+and request budget. No duration field is added to `medfabric.acquisition.v3`,
+and no monotonic timestamp crosses machines. A late open reply cannot activate
+a spool attempt, persist an ACK witness or return source credit.
+
+Automatic chunk maintenance runs at a bounded, quiescent boundary after startup
+reconciliation, at most once per 30 seconds. The root excludes all writers,
+playback and verification readers while the worker validates the SQL catalog
+and namespace outside the GenServer. Every non-null durable SQL receipt and
+sealed index pins its attempt, including disconnected streams; verified
+predecessor chains, frozen inputs and promoted manifests add pins. Unknown or
+unaccounted files, incomplete recovery and uncertain writes are retained.
+A pass removes at most 64 positively quiescent, receiptless unpublished attempt
+directories. Each unlink/rmdir is followed by directory synchronization; partial
+cleanup is idempotent on reconciled restart. Completed clinical evidence is
+never eligible. Metadata/envelope and raw-payload budgets remain distinct even
+though their bytes occupy the same chunk files.

@@ -2,7 +2,15 @@ defmodule MedFabric.Handheld.Paired do
   @moduledoc "Reference peripheral acquisition runs independently of server connectivity."
   alias MedEx.{Receipt, Serialization, StreamCursor, StreamSpec}
   alias MedEx.Wire.{Credit, FrameV1}
-  alias MedFabric.Handheld.{DeviceControl, Monitor, ReferencePeripheral, Spool, Transport, Wire}
+  alias MedFabric.Handheld.{
+    DeviceControl,
+    Monitor,
+    ReferencePeripheral,
+    Session,
+    Spool,
+    Transport,
+    Wire
+  }
   alias MedFabric.Handheld.Spool.Plan
 
   def sources(c) do
@@ -213,7 +221,12 @@ defmodule MedFabric.Handheld.Paired do
     batch = Enum.reverse(pending)
 
     with :ok <-
-           Spool.put_batch_and_advance(source.spool, source.config["spool"], source.name, batch) do
+           Spool.put_batch_and_advance(
+             source.spool,
+             source.config["spool"],
+             source.name,
+             batch
+           ) do
       if source.name == "audio" do
         DeviceControl.batch_committed(source.hub, source.spec, batch)
       end
@@ -229,7 +242,8 @@ defmodule MedFabric.Handheld.Paired do
   defp wait_for_sample(c, n, first, {rn, rd}, hub) do
     delta = div(first * 1_000_000 * rd, rn)
 
-    # The fixture oscillator has an explicit origin, fixed rate perturbation and acquisition ticks.
+    # The fixture oscillator has an explicit origin, fixed rate perturbation
+    # and acquisition ticks.
     planned = c["origin_mono_us"] + div(delta * (1_000_000 + ppm(n)), 1_000_000)
     delay = planned - System.monotonic_time(:microsecond)
 
@@ -326,7 +340,10 @@ defmodule MedFabric.Handheld.Paired do
         "done" => false
       })
 
-  @doc "Retain the actual verified local tail; a restarted physical source cannot establish continuous capture."
+  @doc """
+  Retain the actual verified local tail. A restarted physical source cannot
+  establish continuous capture.
+  """
   def interrupt_after_restart(_config, spool, name, spec) do
     with :ok <- Spool.register(spool, spec),
          %{"sequence" => sequence, "sample" => sample, "done" => done} <-
@@ -335,37 +352,28 @@ defmodule MedFabric.Handheld.Paired do
     end
   end
 
-  def upload(config, spool, admission, name, spec, attempt \\ 1) do
+  def upload(config, spool, admission, name, spec, open_deadline) do
     control = %{hub: config["hub"], control_binding: admission["binding"]}
 
     with :ok <- authority(control),
-         {:ok, socket} <- Transport.connect(config, "stream") do
-      result =
-        try do
-          with :ok <- authority(control),
-               {:ok, reply} <- open_stream(socket, admission, name, spec),
-               :ok <- authority(control) do
-            open_and_stream(socket, config, spool, admission, name, spec, reply)
-          end
-        after
-          Transport.close(socket)
+         {:ok, _} <- Transport.remaining(open_deadline),
+         {:ok, socket} <- Transport.connect(config, "stream", open_deadline) do
+      try do
+        with :ok <- authority(control),
+             {:ok, reply} <- open_stream(socket, admission, name, spec, open_deadline) do
+          open_and_stream(socket, config, spool, admission, name, spec, reply, open_deadline)
+        else
+          {:error, reason} -> {:error, {:stream_open, reason}}
         end
-
-      case result do
-        {:open_failed, reason} when reason in [:disconnected, :timeout] and attempt < 4 ->
-          Process.sleep(25 * attempt)
-          upload(config, spool, admission, name, spec, attempt + 1)
-
-        {:open_failed, reason} ->
-          {:error, reason}
-
-        result ->
-          result
+      after
+        Transport.close(socket)
       end
+    else
+      {:error, reason} -> {:error, {:stream_open, reason}}
     end
   end
 
-  defp open_stream(socket, admission, name, spec) do
+  defp open_stream(socket, admission, name, spec, deadline) do
     fields = %{
       "binding" => admission["binding"],
       "lease" => admission["lease"],
@@ -377,17 +385,26 @@ defmodule MedFabric.Handheld.Paired do
       "max_credit_bytes" => admission["credit_bytes"]
     }
 
-    case Transport.request(socket, "open_stream", fields) do
-      {:error, reason} -> {:open_failed, reason}
-      reply -> reply
-    end
+    Transport.request_until(socket, "open_stream", fields, deadline)
   end
 
-  defp open_and_stream(socket, config, spool, admission, name, spec, reply) do
-    with true <-
-           Map.take(reply["binding"], ~w(acquisition profile generation)) ==
-             Map.take(admission["binding"], ~w(acquisition profile generation)),
-         {:ok, receipt} <- Spool.activate(spool, name, spec, reply),
+  @doc false
+  def activate_open(spool, name, spec, reply, control, deadline) do
+    with :ok <-
+           Session.validate_open_reply(
+             control.hub,
+             control.control_binding,
+             deadline,
+             reply,
+             System.monotonic_time(:millisecond)
+           ),
+         do: Spool.activate(spool, name, spec, reply)
+  end
+
+  defp open_and_stream(socket, config, spool, admission, name, spec, reply, deadline) do
+    control = %{hub: config["hub"], control_binding: admission["binding"]}
+
+    with {:ok, receipt} <- activate_open(spool, name, spec, reply, control, deadline),
          {:ok, cursor} <- StreamCursor.new(spec) do
       ledger_binding =
         Map.merge(reply["binding"], %{
@@ -447,8 +464,7 @@ defmodule MedFabric.Handheld.Paired do
         Spool.invalidate(spool, reply["binding"])
       end
     else
-      false -> {:error, :stream_binding_mismatch}
-      error -> error
+      {:error, reason} -> {:error, {:stream_open, reason}}
     end
   end
 

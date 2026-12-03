@@ -222,3 +222,40 @@ An event ACK binds exact event ID/fingerprint. Before deletion, synchronize the
 complete authenticated final inventory in `events/seal.json` and verify all
 surviving bodies. A crash resumes against the identical inventory, including
 an event whose individual ACK was lost. Waveform receipts never acknowledge events.
+
+## Local open deadlines and late replies
+
+The existing Session owner chooses each waveform and optional monitor open
+cutoff before starting its worker. It is the minimum of the original remaining
+local authority, the session deadline, and a 6,000 ms request allowance.
+`Transport.connect/3` carries that same cutoff through TLS connection and
+WebSocket upgrade. `Transport.request_until/4` checks it before sending and after
+receiving the correlated reply. These local monotonic values never enter
+`medfabric.acquisition.v3`; Exam independently caps its own open/prepare work.
+
+`Paired.activate_open/6` checks the original cutoff and the current exact control
+connection before `Spool.activate/4` may persist W or reclaim any covered batch.
+A heartbeat can renew session authority but cannot extend an in-flight open.
+A late or superseded reply returns `:open_deadline_elapsed` or
+`:stale_open_reply`, retaining the original watermark and all replayable bytes.
+Paired workers return typed `{:stream_open, reason}` failures to Session; they do
+not run a private retry loop. Session owns reconnect, generation and cancellation.
+The control, audio, ECG and optional monitor connections remain separate.
+
+The server can still be settling admitted storage work after this local request
+expires. Client timeout does not cancel the server's write or authorize another
+writer. A later Session reconnect obtains a fresh fence only after Exam proves
+quiescence and reconciles the durable prefix. Authenticated W is persisted before
+whole covered MBQ1 batches are removed; a straddling batch remains replayable.
+
+Focused local checks from `apps/handheld`:
+
+```sh
+MIX_ENV=test elixir ../../build_support/run_project_qc.exs native_test \
+  test/open_deadline_test.exs test/spool_receipt_test.exs \
+  test/session_cleanup_test.exs test/wire_test.exs
+```
+
+These ExUnit checks require the pinned Elixir/OTP toolchain and real locked
+project dependencies. Offline source and vector checks do not establish a runtime
+pass.

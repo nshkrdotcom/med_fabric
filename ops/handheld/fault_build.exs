@@ -79,14 +79,10 @@ defmodule MedFabric.Qualification.FaultBuild do
 
   defp rewrite({{:., _, [{:__aliases__, _, [:StreamWriter]}, :checkpoint]}, _, args}, counts) do
     [writer, fence, deadlines] = args
-    tx = Macro.var(:tx, nil)
-    state = Macro.var(:s, nil)
 
     tree =
       quote do
         unquote(__MODULE__).checkpoint(
-          unquote(tx),
-          unquote(state),
           unquote(writer),
           unquote(fence),
           unquote(deadlines)
@@ -195,36 +191,35 @@ defmodule MedFabric.Qualification.FaultBuild do
     stream = opts[:stream].stream_id
     fence = opts[:fence]
     hook = fn point -> storage(point, stream, fence) end
-    MedEx.StreamWriter.start_link_internal(opts, MedEx.Storage.File, hook)
-  end
-
-  def checkpoint(tx, state, writer, fence, deadlines) do
-    %{rows: [[backend]]} = Postgrex.query!(tx, "SELECT pg_backend_pid()", [])
-    :ets.insert(@table, {{:backend, fence}, backend})
-    result = MedEx.StreamWriter.checkpoint(writer, fence, deadlines)
-
-    if match?({:ok, %MedEx.Receipt{}}, result),
-      do: hit("durable_before_projection", elem(state.key, 1))
-
+    result = MedEx.StreamWriter.start_link_internal(opts, MedEx.Storage.File, hook)
+    if match?({:ok, _}, result), do: :ets.insert(@table, {{:stream, fence}, stream})
     result
   end
 
-  defp storage(:after_journal_sync, stream, fence) do
-    # The identity record is a real effect but is not the checkpoint under test.
-    generation = Process.get({__MODULE__, :generation}, 0) + 1
-    Process.put({__MODULE__, :generation}, generation)
+  def checkpoint(writer, fence, deadlines) do
+    [{_, stream}] = :ets.lookup(@table, {:stream, fence})
+    :ets.insert(@table, {{:checkpoint, fence}, true})
 
-    if generation > 1 do
-      case :ets.lookup(@table, {:backend, fence}) do
-        [{_, backend}] -> hit("journal_sync", stream, Integer.to_string(backend))
-        [] -> :ok
-      end
+    try do
+      result = MedEx.StreamWriter.checkpoint(writer, fence, deadlines)
+      if match?({:ok, %MedEx.Receipt{}}, result), do: hit("durable_before_projection", stream)
+      result
+    after
+      :ets.delete(@table, {:checkpoint, fence})
+    end
+  end
+
+  defp storage(point, stream, fence) when point in [:after_journal_append, :after_journal_sync] do
+    if :ets.member(@table, {:checkpoint, fence}) do
+      name = if point == :after_journal_sync, do: "journal_sync", else: "chunk_append"
+      hit(name, stream)
     end
 
     :ok
   end
 
-  defp storage(:after_object_install, stream, _), do: hit("after_object_install", stream)
+  defp storage(:after_chunk_preamble_sync, stream, _), do: hit("chunk_preamble_sync", stream)
+  defp storage(:after_chunk_directory_sync, stream, _), do: hit("chunk_directory_sync", stream)
   defp storage(_, _, _), do: :ok
 
   # Refuse one actual applied result before SQL, forcing the normal recoverable

@@ -354,7 +354,7 @@ echo 'Starting detached Handheld acquisition'
 )
 
 artifact_name=$(printf '%s' "$acquisition" | openssl dgst -sha256 -r)
-artifact="$(jq -er .artifact_dir "$cfg")/acquisitions-v3/${artifact_name%% *}"
+artifact="$(jq -er .artifact_dir "$cfg")/acquisitions-v4/${artifact_name%% *}"
 
 client_digest=$(jq -er .manifest_digest \
     "$lab/spool/$acquisition/result.json")

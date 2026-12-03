@@ -25,6 +25,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   }
 
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.Postgres
   @wait 30_000
 
   def start_link({context, key}),
@@ -54,17 +55,27 @@ defmodule MedFabric.Exam.AcquisitionIngress do
        timer: nil,
        staged: nil,
        latest: nil,
-       preview_token: nil
+       preview_token: nil,
+       first_durable: true,
+       operation_id: nil,
+       opened_at_us: nil
      }}
   end
 
   def open(context, bind, name, digest) when name in ["audio", "ecg"] do
+    with {:ok, deadline} <- S.open_deadline(Context.effects(context), bind),
+         do: open_until(context, bind, name, digest, deadline)
+  end
+
+  def open(_, _, _, _), do: {:error, :unknown_stream}
+
+  defp open_until(context, bind, name, digest, deadline, retries \\ 1) do
     case DynamicSupervisor.start_child(context.writers, {__MODULE__, {context, {bind.id, name}}}) do
       {:ok, pid} ->
-        open_call(pid, bind, name, digest)
+        open_call(context, pid, bind, name, digest, deadline, retries)
 
       {:error, {:already_started, pid}} ->
-        open_call(pid, bind, name, digest)
+        open_call(context, pid, bind, name, digest, deadline, retries)
 
       failure ->
         LogPrivacy.failure("ingress_start_#{name}", failure)
@@ -72,27 +83,68 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     end
   end
 
-  def open(_, _, _, _), do: {:error, :unknown_stream}
+  defp open_call(context, pid, bind, name, digest, deadline, retries) do
+    # Monitor before joining the gate. Owner exit wakes this wait even when an
+    # old GenServer cannot service an open queued behind retiring disk work.
+    ref = Process.monitor(pid)
 
-  defp open_call(pid, bind, name, digest) do
-    case GenServer.call(pid, {:open, bind, name, digest}, 40_000) do
-      {:ok, result} -> {:ok, pid, result}
-      error -> error
+    try do
+      with :ok <- DeviceRootLock.begin_open(context.root_owner, {bind.id, name}, pid, bind),
+           :ok <- before_open_deadline(deadline) do
+        message = {:open, bind, name, digest, deadline}
+
+        case GenServer.call(pid, message, max(1, deadline - now())) do
+          {:ok, result} ->
+            with :ok <- before_open_deadline(deadline), do: {:ok, pid, result}
+
+          error -> error
+        end
+      end
+    catch
+      :exit, {reason, {GenServer, :call, _}} when reason in [:normal, :noproc] ->
+        receive do
+          {:DOWN, ^ref, :process, ^pid, _} ->
+            with true <- retries > 0,
+                 :ok <- before_open_deadline(deadline),
+                 :ok <-
+                   DeviceRootLock.retry_open(context.root_owner, {bind.id, name}, pid, bind) do
+              open_until(context, bind, name, digest, deadline, retries - 1)
+            else
+              _ -> {:error, :ingress_outcome_unknown}
+            end
+        after
+          max(0, deadline - now()) -> {:error, :admission_expired}
+        end
+
+      :exit, reason ->
+        LogPrivacy.failure("ingress_open_#{name}", reason, __STACKTRACE__)
+        {:error, :ingress_outcome_unknown}
+    after
+      Process.demonitor(ref, [:flush])
     end
-  catch
-    :exit, reason ->
-      LogPrivacy.failure("ingress_open_#{name}", reason, __STACKTRACE__)
-      {:error, :ingress_outcome_unknown}
+  end
+
+  defp before_open_deadline(deadline) do
+    if now() < deadline, do: :ok, else: {:error, :admission_expired}
   end
 
   def call(pid, operation), do: GenServer.call(pid, operation, 40_000)
 
-  def handle_call({:open, bind, name, digest}, {socket, _}, s) do
-    with :ok <- acquire_gate(s.context, bind.id, name),
-         :ok <- retire_writer(s),
+  def handle_call({:open, bind, name, digest, deadline}, {socket, _}, s) do
+    s = %{s | operation_id: operation_id(), opened_at_us: System.monotonic_time(:microsecond)}
+    event = %{s | bind: bind}
+
+    with :ok <- before_open_deadline(deadline),
+         :ok <- acquire_gate(s.context, bind.id, name, deadline),
+         :ok <- timed(:retirement, event, :open, fn -> retire_writer(s) end),
          {:ok, {attempt, spec, history}} <- open_reservation(s, bind, name, digest),
-         {:ok, prior} <- recover_previous(s.context, bind.id, name, spec, history),
-         {:ok, result, writer} <- open_reserved(s.context, bind, name, attempt, spec, prior) do
+         {:ok, prior} <- timed(:prefix_confirmation, %{event | attempt: attempt}, :open, fn ->
+           recover_previous(s.context, bind.id, name, spec, history, deadline)
+         end),
+         {:ok, result, writer} <- timed(:successor_open, %{event | attempt: attempt}, :open, fn ->
+           open_reserved(s.context, bind, name, attempt, spec, prior, deadline)
+         end),
+         :ok <- before_open_deadline(deadline) do
       if s.monitor, do: Process.demonitor(s.monitor, [:flush])
       :ok = DeviceRootLock.bind_connection(s.context.root_owner, s.key, bind.connection, socket)
 
@@ -107,7 +159,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
           receipt: result.receipt,
           gate: true,
           retiring: false,
-          staged: nil
+          staged: nil,
+          first_durable: true
       }
 
       if result.terminal do
@@ -119,6 +172,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       end
     else
       {:reservation_refused, error} ->
+        operation_timing(:failure, s.opened_at_us, event, :open,
+          {:error, {:not_committed, error}})
         :ok = DeviceRootLock.release(s.context.root_owner, s.key)
         {:stop, :normal, error, %{s | gate: false, retiring: true, writer: nil}}
 
@@ -131,10 +186,13 @@ defmodule MedFabric.Exam.AcquisitionIngress do
              :closure_capacity_exhausted,
              :readmission_required
            ] ->
+        operation_timing(:failure, s.opened_at_us, event, :open,
+          {:error, {:not_committed, reason}})
         DeviceRootLock.release(s.context.root_owner, s.key)
         {:stop, :normal, error, %{s | gate: false, retiring: true}}
 
       error ->
+        operation_timing(:failure, s.opened_at_us, event, :open, error)
         {:stop, :normal, error, %{s | gate: true, retiring: true}}
     end
   end
@@ -314,88 +372,170 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   defp protected(s, operation) do
-    # No stage message can be processed while this owner submits the one checked group.
-    protected_started = System.monotonic_time(:microsecond)
+    # Authorization and projection are short transactions. This owner retains
+    # its root stream gate while the immutable group performs physical I/O.
+    started = System.monotonic_time(:microsecond)
+    s = %{s | operation_id: operation_id()}
+    db = Context.effects(s.context)
 
-    result =
-      S.effect(Context.effects(s.context), s.bind, fn tx, _current, admit_by ->
-        commit_writer_effect(tx, s, operation, admit_by)
-      end)
+    try do
+      admission =
+        with {:ok, authorization} <-
+               timed(:authorization, s, operation, fn ->
+                 S.authorize_effect(
+                   db, s.bind, s.attempt.fence, operation, s.receipt, now() + 2_000
+                 )
+               end),
+             :ok <- Postgres.effect_probe(db, authorization.admit_by),
+             :ok <- DeviceRootLock.admit_effect(s.context.root_owner, s.key, authorization),
+             do: {:ok, authorization}
 
-    if operation == :checkpoint, do: checkpoint_timing(:checkpoint, protected_started, s)
+      result =
+        case admission do
+          {:ok, authorization} ->
+            with {:ok, value} <- commit_writer_effect(s, operation, authorization),
+                 {:ok, _} <- timed(:projection, s, operation, fn ->
+                   S.project_effect(db, authorization, value.receipt, value[:closed])
+                 end),
+                 do: {:ok, Map.delete(value, :closed)}
 
-    case result do
-      {:ok, %{receipt: receipt} = value} ->
-        if s.latest && operation == :checkpoint,
-          do: AcquisitionWorkflow.publish(s.bind, s.spec, s.latest, s.preview_token)
+          {:error, {:not_committed, reason}} -> {:not_admitted, reason}
+          {:error, reason} -> {:not_admitted, reason}
+        end
 
-        if value.terminal and quiesce_closed(s) != :ok,
-          do: {:error, :retirement_unknown},
-          else: {:ok, value, clear_stage(%{s | receipt: receipt, latest: nil})}
+      if operation == :checkpoint, do: checkpoint_timing(:checkpoint, started, s)
 
-      failure ->
-        LogPrivacy.failure("ingress_effect_#{elem(s.key, 1)}", failure)
+      case result do
+        {:not_admitted, reason} ->
+          operation_timing(:failure, started, s, operation, {:error, {:not_committed, reason}})
+          {:refused, reason, s}
+
+        {:error, {:not_committed, reason}} ->
+          operation_timing(:failure, started, s, operation, {:error, {:not_committed, reason}})
+          {:refused, reason, s}
+        {:ok, %{receipt: receipt} = value} ->
+          if s.first_durable and operation == :checkpoint do
+            operation_timing(
+              :first_durable, s.opened_at_us || started, s, operation, {:ok, receipt}
+            )
+          end
+
+          s = if operation == :checkpoint, do: %{s | first_durable: false}, else: s
+          if s.latest && operation == :checkpoint,
+            do: AcquisitionWorkflow.publish(s.bind, s.spec, s.latest, s.preview_token)
+
+          if value.terminal and quiesce_closed(s) != :ok,
+            do: {:error, :retirement_unknown},
+            else: {:ok, value, clear_stage(%{s | receipt: receipt, latest: nil})}
+
+        failure ->
+          operation_timing(:failure, started, s, operation, failure)
+          LogPrivacy.failure("ingress_effect_#{elem(s.key, 1)}", failure)
+          {:error, :outcome_unknown}
+      end
+    rescue
+      error in [DBConnection.ConnectionError, Postgrex.Error] ->
+        operation_timing(:failure, started, s, operation, {:error, :database_unavailable})
+        LogPrivacy.failure("ingress_effect", error, __STACKTRACE__)
+        {:error, :outcome_unknown}
+    catch
+      :exit, reason ->
+        operation_timing(:failure, started, s, operation, {:error, :outcome_unknown})
+        LogPrivacy.failure("ingress_effect", reason, __STACKTRACE__)
         {:error, :outcome_unknown}
     end
-  rescue
-    error in [DBConnection.ConnectionError, Postgrex.Error] ->
-      LogPrivacy.failure("ingress_effect", error, __STACKTRACE__)
-      {:error, :outcome_unknown}
-  catch
-    :exit, reason ->
-      LogPrivacy.failure("ingress_effect", reason, __STACKTRACE__)
-      {:error, :outcome_unknown}
   end
 
-  defp commit_writer_effect(tx, s, operation, admit_by) do
-    # Confirm backend still responds before submission. The original cutoff is never refreshed.
-    S.rows(tx, "SELECT 1", [])
-    if now() >= admit_by, do: S.abort(tx, :admission_expired)
-    deadlines = %{admit_by: admit_by, wait_until: now() + @wait}
-    writer_started = System.monotonic_time(:microsecond)
+  defp commit_writer_effect(s, operation, authorization) do
+    if now() >= authorization.admit_by do
+      {:error, {:not_committed, :admission_expired}}
+    else
+      deadlines = %{admit_by: authorization.admit_by, wait_until: now() + @wait}
+      started = System.monotonic_time(:microsecond)
+      operation_timing(:submission, started, s, operation, :submitted)
 
-    value =
-      case operation do
-        :checkpoint ->
-          StreamWriter.checkpoint(s.writer, s.attempt.fence, deadlines)
+      value =
+        timed(:physical_commit, s, operation, fn ->
+          case operation do
+            :checkpoint -> StreamWriter.checkpoint(s.writer, s.attempt.fence, deadlines)
+            :fail_conflict -> StreamWriter.fail_conflict(s.writer, s.attempt.fence, deadlines)
+            {:finish, nil} -> StreamWriter.finish(s.writer, s.attempt.fence, deadlines)
+            {:finish, reason} ->
+              StreamWriter.interrupt(s.writer, s.attempt.fence, reason, deadlines)
+          end
+        end)
 
-        :fail_conflict ->
-          StreamWriter.fail_conflict(s.writer, s.attempt.fence, deadlines)
-
-        {:finish, nil} ->
-          StreamWriter.finish(s.writer, s.attempt.fence, deadlines)
-
-        {:finish, reason} ->
-          StreamWriter.interrupt(s.writer, s.attempt.fence, reason, deadlines)
-      end
-
-    if operation == :checkpoint, do: checkpoint_timing(:writer_checkpoint, writer_started, s)
-
-    persist_effect_result(tx, s, operation, value)
-  end
-
-  defp persist_effect_result(tx, s, operation, value) do
-    case value do
-      {:ok, %Receipt{} = receipt} ->
-        :ok = observe!(tx, s.receipt, receipt)
-        S.record_receipt(tx, s.attempt.fence, receipt)
-        %{receipt: receipt, terminal: false, unsolicited: operation == :checkpoint}
-
-      {:ok, %Closed{} = closed} ->
-        :ok = observe!(tx, s.receipt, closed.receipt)
-        S.record_receipt(tx, s.attempt.fence, closed.receipt, closed)
-
-        %{
-          receipt: closed.receipt,
-          terminal: true,
-          terminal_kind: closed.status,
-          reason: closed.reason
-        }
-
-      error ->
-        S.abort(tx, {:effect_failed, error})
+      if operation == :checkpoint, do: checkpoint_timing(:writer_checkpoint, started, s)
+      effect_value(s.receipt, operation, value)
     end
   end
+
+  defp effect_value(previous, operation, {:ok, %Receipt{} = receipt}) do
+    with :ok <- Receipt.observe(previous, receipt),
+      do: {:ok, %{receipt: receipt, terminal: false, unsolicited: operation == :checkpoint}}
+  end
+
+  defp effect_value(previous, _operation, {:ok, %Closed{} = closed}) do
+    with :ok <- Receipt.observe(previous, closed.receipt) do
+      {:ok, %{
+        receipt: closed.receipt, terminal: true, terminal_kind: closed.status,
+        reason: closed.reason, closed: closed
+      }}
+    end
+  end
+
+  defp effect_value(_previous, _operation, error), do: error
+
+  defp timed(stage, s, operation, fun) do
+    started = System.monotonic_time(:microsecond)
+
+    try do
+      result = fun.()
+      operation_timing(stage, started, s, operation, result)
+      result
+    rescue
+      error ->
+        operation_timing(:failure, started, s, operation, {:error, :exception})
+        reraise(error, __STACKTRACE__)
+    catch
+      kind, reason ->
+        operation_timing(:failure, started, s, operation, {:error, :outcome_unknown})
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+  end
+
+  defp operation_timing(stage, started, s, operation, result) do
+    outcome = case result do
+      {:ok, _} -> :ok
+      {:ok, _, _} -> :ok
+      :ok -> :ok
+      :submitted -> :submitted
+      {:error, {:not_committed, _}} -> :refused
+      {:error, _} when stage in [:authorization, :submission] -> :refused
+      _ -> :unknown
+    end
+
+    :telemetry.execute(
+      [:mf_exam, :acquisition_ingress, :operation],
+      %{start_us: started, duration_us: System.monotonic_time(:microsecond) - started},
+      %{stage: stage, stream: elem(s.key, 1),
+        operation: if(is_tuple(operation), do: elem(operation, 0), else: operation),
+        outcome: outcome, cause: effect_cause(result), operation_id: s.operation_id,
+        connection_id: opaque(s.bind && s.bind.connection),
+        attempt_id: opaque(s.attempt && s.attempt.fence)}
+    )
+  end
+
+  defp effect_cause({:error, {:not_committed, reason}}), do: effect_cause({:error, reason})
+  defp effect_cause({:error, {:database_busy, _}}), do: :database_busy
+  defp effect_cause({:error, reason}) when is_atom(reason), do: reason
+  defp effect_cause({:error, _}), do: :unknown
+  defp effect_cause(_), do: :none
+
+  defp operation_id, do: Integer.to_string(System.unique_integer([:positive, :monotonic]))
+
+  defp opaque(nil), do: nil
+  defp opaque(value), do: binary_part(Serialization.sha256(value), 0, 16)
 
   defp checkpoint_timing(stage, started, s) do
     :telemetry.execute(
@@ -403,13 +543,6 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       %{duration_us: System.monotonic_time(:microsecond) - started},
       %{stream: elem(s.key, 1)}
     )
-  end
-
-  defp observe!(tx, old, receipt) do
-    case Receipt.observe(old, receipt) do
-      :ok -> :ok
-      _ -> S.abort(tx, :receipt_conflict)
-    end
   end
 
   def handle_info({:checkpoint_due, token}, %{retiring: false} = s) do
@@ -483,7 +616,9 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     end
   end
 
-  defp open_reserved(_context, _bind, _name, _attempt, _spec, %{terminal_recorded: true} = prior) do
+  defp open_reserved(
+         _context, _bind, _name, _attempt, _spec, %{terminal_recorded: true} = prior, _deadline
+       ) do
     {:ok,
      %{
        receipt: prior.receipt,
@@ -494,10 +629,13 @@ defmodule MedFabric.Exam.AcquisitionIngress do
      }, nil}
   end
 
-  defp open_reserved(context, bind, name, attempt, spec, prior) do
+  defp open_reserved(context, bind, name, attempt, spec, prior, deadline) do
     with true <- is_nil(prior) or prior.fence != attempt.fence,
          opts = [
            owner: self(),
+           admit_by: deadline,
+           wait_until: now() + @wait,
+           timeout: max(1, deadline - now()),
            fence: attempt.fence,
            stream: spec,
            artifact_dir: AcquisitionManifest.attempt_dir(context, bind.id, name, attempt.fence),
@@ -551,20 +689,29 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   defp open_writer(context, bind, fence, opts) do
-    S.effect(Context.effects(context), bind, fn tx, _current, admit_by ->
-      start_reserved_writer(tx, fence, opts, admit_by)
-    end)
-  end
+    db = Context.effects(context)
+    cutoff = Keyword.fetch!(opts, :admit_by)
+    event = %{key: {bind.id, opts[:stream].stream_id}, bind: bind,
+      attempt: %{fence: fence}, operation_id: operation_id()}
 
-  defp start_reserved_writer(tx, fence, opts, admit_by) do
-    case StreamWriter.start_link(opts ++ [admit_by: admit_by, wait_until: now() + @wait]) do
-      {:ok, writer} ->
-        {:ok, receipt} = StreamWriter.receipt(writer, fence, @wait)
-        S.record_receipt(tx, fence, receipt)
-        %{writer: writer, receipt: receipt}
-
-      error ->
-        S.abort(tx, {:open_unknown, error})
+    with {:ok, authorization} <- timed(:authorization, event, :open, fn ->
+           S.authorize_effect(db, bind, fence, :open, nil, cutoff)
+         end),
+         :ok <- Postgres.effect_probe(db, authorization.admit_by),
+         :ok <- DeviceRootLock.admit_effect(context.root_owner, event.key, authorization),
+         :ok <- before_open_deadline(authorization.admit_by),
+         :ok <- operation_timing(:submission, System.monotonic_time(:microsecond),
+           event, :open, :submitted),
+         {:ok, %{writer: writer, receipt: receipt}} <- timed(:physical_commit, event, :open, fn ->
+           with {:ok, writer} <- StreamWriter.start_link(Keyword.merge(opts,
+                  admit_by: authorization.admit_by, wait_until: now() + @wait)),
+                {:ok, receipt} <- StreamWriter.receipt(writer, fence, @wait),
+                do: {:ok, %{writer: writer, receipt: receipt}}
+         end),
+         {:ok, _} <- timed(:projection, event, :open, fn ->
+           S.project_effect(db, authorization, receipt)
+         end) do
+      {:ok, %{writer: writer, receipt: receipt}}
     end
   end
 
@@ -583,7 +730,12 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   defp retire_writer(%{writer: nil}), do: :ok
 
   defp retire_writer(s) do
-    if Process.alive?(s.writer), do: StreamWriter.retire(s.writer, s.attempt.fence, @wait)
+    if Process.alive?(s.writer) do
+      case StreamWriter.retire_with_prefix(s.writer, s.attempt.fence, @wait) do
+        {:ok, prefix} -> DeviceRootLock.remember_handoff(s.context.root_owner, s.key, prefix)
+        error -> throw({:retirement_unknown, error})
+      end
+    end
 
     with {:ok, _} <-
            recover_previous(s.context, s.bind.id, elem(s.key, 1), s.spec, [
@@ -596,6 +748,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       :ok
     end
   catch
+    :throw, {:retirement_unknown, _} -> {:error, :prior_effect_not_quiescent}
     :exit, reason ->
       LogPrivacy.failure("ingress_retire", reason, __STACKTRACE__)
       {:error, :prior_effect_not_quiescent}
@@ -620,18 +773,22 @@ defmodule MedFabric.Exam.AcquisitionIngress do
         {:error, :verification_deadline}
 
       is_nil(attempt.receipt) and
-          File.lstat(Path.join(dir, "stream.mejournal")) == {:error, :enoent} ->
+          File.lstat(Path.join(dir, "00000001.mec4")) == {:error, :enoent} ->
         recover_unpublished(context, id, name, spec, dir, attempt, rest, deadline)
 
       true ->
-        recover_published(context, id, dir, spec, attempt, deadline)
+        case recover_published(context, id, dir, spec, attempt, deadline) do
+          {:error, :missing_identity} when is_nil(attempt.receipt) ->
+            recover_unpublished(context, id, name, spec, dir, attempt, rest, deadline)
+          result -> result
+        end
     end
   end
 
   defp recover_unpublished(context, id, name, spec, dir, attempt, rest, deadline) do
     # A missing identity is not quiescence: an admitted preparation can still
     # own this directory. The SDK read takes its same-VM lock before :enoent.
-    with {:error, :enoent} <-
+    with {:error, absence} when absence in [:enoent, :missing_identity] <-
            Storage.recover(dir,
              stream: spec,
              fence: attempt.fence,
@@ -666,6 +823,9 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       if attempt.receipt,
         do: Keyword.put(opts, :known_receipt, elem(Receipt.parse(attempt.receipt), 1)),
         else: opts
+
+    cached = DeviceRootLock.handoff(context.root_owner, {id, spec.stream_id}, attempt.fence)
+    opts = if cached, do: Keyword.put(opts, :verified_prefix, cached), else: opts
 
     with {:ok, prefix} <- Storage.confirm_prefix(dir, opts),
          :ok <- single_authorized_progress(attempt.receipt, prefix.receipt),

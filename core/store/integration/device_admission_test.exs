@@ -236,7 +236,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
 
     record = fn ->
       assert {:ok, ^receipt} =
-               AcquisitionSessions.scoped(c.db, bind, fn tx, _ ->
+               AcquisitionSessions.settlement(c.db, bind.id, fn tx, _ ->
                  AcquisitionSessions.record_receipt(tx, attempt.fence, receipt)
                end)
 

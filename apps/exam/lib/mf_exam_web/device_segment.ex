@@ -29,8 +29,14 @@ defmodule MedFabric.ExamWeb.DeviceSegment do
     end
   end
 
-  defp respond(c, %{stream_id: "audio", sample_rate: {rate, 1}} = s, _, raw) do
-    case Wav.header(s.encoding, length(s.channels), rate, byte_size(raw)) do
+  defp respond(c, s, %MedEx.SegmentRef{byte_size: size} = seg, raw)
+       when is_binary(raw) and byte_size(raw) == size,
+       do: project(c, s, seg, raw)
+
+  defp respond(c, _, _, _), do: send_resp(c, 404, "Segment unavailable")
+
+  defp project(c, %{stream_id: "audio", sample_rate: {rate, 1}} = s, seg, raw) do
+    case Wav.header(s.encoding, length(s.channels), rate, seg.byte_size) do
       {:ok, header, pad} ->
         c |> put_resp_content_type("audio/wav") |> send_resp(200, header <> raw <> pad)
 
@@ -39,7 +45,7 @@ defmodule MedFabric.ExamWeb.DeviceSegment do
     end
   end
 
-  defp respond(c, s, seg, raw) do
+  defp project(c, s, seg, raw) do
     t = AcquisitionWorkflow.trace(s, seg.first_sample, raw)
     label = Plug.HTML.html_escape("#{s.stream_id}, #{t.label}: #{t.low} to #{t.high} #{t.unit}")
 
@@ -47,7 +53,13 @@ defmodule MedFabric.ExamWeb.DeviceSegment do
     |> put_resp_content_type("image/svg+xml")
     |> send_resp(
       200,
-      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 155'><title>Verified synthetic source segment</title><polyline points='#{t.points}' fill='none' stroke='black'/><text x='4' y='148'>#{label}; samples #{seg.first_sample}–#{seg.end_sample}, every #{t.step} rows</text></svg>"
+      """
+      <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 155'>
+      <title>Verified synthetic source segment</title>
+      <polyline points='#{t.points}' fill='none' stroke='black'/>
+      <text x='4' y='148'>#{label}; samples #{seg.first_sample}–#{seg.end_sample},
+      every #{t.step} rows</text></svg>
+      """
     )
   end
 end

@@ -124,3 +124,11 @@ All notable changes to `mf_handheld` will be documented in this file.
 [0.1.0]: https://github.com/nshkrdotcom/med_fabric/releases/tag/mf_handheld-v0.1.0
 
 [0.4.0]: https://github.com/nshkrdotcom/med_fabric/compare/mf_handheld-v0.3.0...mf_handheld-v0.4.0
+
+## Unreleased 0.5.0 capture candidate
+
+- Keep the acquisition v3 wire, MBQ1 spool and nine-field receipt unchanged.
+- Bound connection, upgrade, open and reply acceptance by one Session-owned
+  local monotonic cutoff. Reject late replies before watermark persistence.
+- Return stream-open failures to Session for reconnect and remove worker-local
+  retry loops; retain independent control and waveform transport roles.

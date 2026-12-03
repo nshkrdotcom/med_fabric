@@ -1,5 +1,8 @@
 defmodule MedFabric.Store.Recovery do
-  @moduledoc "Checksummed current-revision recovery inventory. Missing later native facts never become an operator-approved absence."
+  @moduledoc """
+  Checksummed current-revision recovery inventory. Missing later native facts never become an
+  operator-approved absence.
+  """
   alias MedEx.{CanonicalJSON, Receipt, Serialization}
   alias MedEx.Storage.RootAuthority
   alias MedFabric.Store.AcquisitionSessions, as: S
@@ -14,7 +17,9 @@ defmodule MedFabric.Store.Recovery do
 
         S.rows(
           tx,
-          "UPDATE deployment_identity SET recovery_state='blocked',restored_cut_point=$1,reconciliation_digest=NULL WHERE singleton",
+          "UPDATE deployment_identity SET " <>
+            "recovery_state='blocked',restored_cut_point=$1,reconciliation_digest=NULL WHERE " <>
+            "singleton",
           [cut_point]
         )
 
@@ -25,13 +30,17 @@ defmodule MedFabric.Store.Recovery do
     end
   end
 
-  @doc "Capture the complete quiesced authority catalog to preserve with a current DB/WAL backup; never a claim that an older backup is current."
+  @doc """
+  Capture the complete quiesced authority catalog to preserve with a current DB/WAL backup;
+  never a claim that an older backup is current.
+  """
   def inventory(db) do
     Postgres.transaction(db, fn tx ->
       [[uuid, revision, migration, state]] =
         S.rows(
           tx,
-          "SELECT deployment_uuid::text,revision,migration_sha256,recovery_state FROM deployment_identity WHERE singleton FOR UPDATE",
+          "SELECT deployment_uuid::text,revision,migration_sha256,recovery_state FROM " <>
+            "deployment_identity WHERE singleton FOR UPDATE",
           []
         )
 
@@ -76,7 +85,10 @@ defmodule MedFabric.Store.Recovery do
 
   def inspect_inventory(_, _), do: {:error, :invalid_authority_inventory}
 
-  @doc "Read the explicit artifact identities needed by the host to obtain actual recovery proofs while admissions remain blocked."
+  @doc """
+  Read the explicit artifact identities needed by the host to obtain actual recovery proofs
+  while admissions remain blocked.
+  """
   def artifact_catalog(db, mode \\ :blocked) do
     Postgres.transaction(db, fn tx ->
       require_catalog_mode!(tx, mode)
@@ -87,16 +99,22 @@ defmodule MedFabric.Store.Recovery do
         for [id, descriptors, state] <-
               S.rows(
                 tx,
-                "SELECT a.id,COALESCE(s.descriptors,'{}'::jsonb),a.state FROM acquisitions a LEFT JOIN acquisition_sessions s USING(id) ORDER BY a.id",
+                "SELECT a.id,COALESCE(s.descriptors,'{}'::jsonb),a.state FROM acquisitions a " <>
+                  "LEFT JOIN acquisition_sessions s USING(id) ORDER BY a.id",
                 []
               ),
             do: %{id: id, descriptors: descriptors, state: state}
 
       attempts =
-        for [id, stream, fence, receipt, digest, descriptor, state] <-
+        for [id, stream, fence, receipt, digest, descriptor, state, index] <-
               S.rows(
                 tx,
-                "SELECT a.acquisition_id,a.stream,a.fence,a.receipt,a.index_digest,s.descriptors->a.stream,a.attempt_state FROM stream_attempts a JOIN acquisition_sessions s ON s.id=a.acquisition_id ORDER BY a.acquisition_id,a.stream,a.generation",
+                "SELECT " <>
+                  "a.acquisition_id,a.stream,a.fence,a.receipt,a.index_digest," <>
+                  "s.descriptors->a.stream,a.attempt_state,a.sealed_index FROM " <>
+                    "stream_attempts " <>
+                  "a JOIN acquisition_sessions s ON s.id=a.acquisition_id ORDER BY " <>
+                  "a.acquisition_id,a.stream,a.generation",
                 []
               ),
             do: %{
@@ -105,6 +123,7 @@ defmodule MedFabric.Store.Recovery do
               fence: fence,
               receipt: receipt,
               index_digest: digest,
+              index: index,
               descriptor: descriptor,
               state: state
             }
@@ -113,7 +132,8 @@ defmodule MedFabric.Store.Recovery do
         for [id, digest, body] <-
               S.rows(
                 tx,
-                "SELECT acquisition_id,digest,body FROM acquisition_manifests ORDER BY acquisition_id",
+                "SELECT acquisition_id,digest,body FROM acquisition_manifests ORDER BY " <>
+                  "acquisition_id",
                 []
               ),
             do: %{acquisition: id, digest: digest, body: body}
@@ -122,7 +142,8 @@ defmodule MedFabric.Store.Recovery do
         for [id, freeze_id, digest, bytes] <-
               S.rows(
                 tx,
-                "SELECT acquisition_id,freeze_id,digest,bytes FROM acquisition_frozen_inputs ORDER BY acquisition_id",
+                "SELECT acquisition_id,freeze_id,digest,bytes FROM acquisition_frozen_inputs " <>
+                  "ORDER BY acquisition_id",
                 []
               ),
             do: %{acquisition: id, freeze_id: freeze_id, digest: digest, bytes: bytes}
@@ -141,9 +162,16 @@ defmodule MedFabric.Store.Recovery do
     require_quiesced!(tx)
   end
 
+  defp require_catalog_mode!(tx, :maintenance) do
+    S.writable!(tx)
+  end
+
   defp require_catalog_mode!(_, _), do: :ok
 
-  @doc "Resume only the exact later authoritative catalog, with actual root-bound recovered journals and installed manifest bytes. No reconstruction from remote records."
+  @doc """
+  Resume only the exact later authoritative catalog, with actual root-bound recovered journals
+  and installed manifest bytes. No reconstruction from remote records.
+  """
   def reconcile(db, bytes, digest, proof) do
     with {:ok, inventory} <- inspect_inventory(bytes, digest), :ok <- root_proof(proof) do
       Postgres.transaction(db, fn tx ->
@@ -156,7 +184,8 @@ defmodule MedFabric.Store.Recovery do
     [[uuid, cut, state, migration]] =
       S.rows(
         tx,
-        "SELECT deployment_uuid::text,restored_cut_point,recovery_state,migration_sha256 FROM deployment_identity WHERE singleton FOR UPDATE",
+        "SELECT deployment_uuid::text,restored_cut_point,recovery_state,migration_sha256 FROM " <>
+          "deployment_identity WHERE singleton FOR UPDATE",
         []
       )
 
@@ -182,7 +211,8 @@ defmodule MedFabric.Store.Recovery do
 
     S.rows(
       tx,
-      "UPDATE deployment_identity SET recovery_state='current',reconciliation_digest=$1 WHERE singleton",
+      "UPDATE deployment_identity SET recovery_state='current',reconciliation_digest=$1 WHERE " <>
+        "singleton",
       [digest]
     )
 
@@ -197,7 +227,8 @@ defmodule MedFabric.Store.Recovery do
            ) == [[0]] and
              S.rows(
                tx,
-               "SELECT count(*) FROM acquisitions WHERE state IN ('reserved','capturing','settlement_pending')",
+               "SELECT count(*) FROM acquisitions WHERE state IN " <>
+                 "('reserved','capturing','settlement_pending')",
                []
              ) == [[0]] and
              S.rows(tx, "SELECT count(*) FROM outbox_deliveries WHERE status='dispatching'", []) ==
@@ -294,7 +325,9 @@ defmodule MedFabric.Store.Recovery do
     expected =
       S.rows(
         tx,
-        "SELECT fence,receipt,index_digest,attempt_state FROM stream_attempts WHERE receipt IS NOT NULL ORDER BY fence",
+        "SELECT fence,receipt,index_digest,attempt_state FROM stream_attempts WHERE receipt " <>
+          "IS " <>
+          "NOT NULL ORDER BY fence",
         []
       )
 

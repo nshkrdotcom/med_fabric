@@ -55,3 +55,19 @@ capture uses 30 transfer buffers and drains at zero credit without waiting for
 another frame. Its 28-operation hello ceiling is capped at 16 on stream open. Optional source-indexed media slots coalesce wakes and retain
 uncertain capacity until actual cleanup. See the current acquisition specification
 for numeric budgets, mutation rules and qualification obligations.
+
+## Current capture implementation
+
+Capture uses revision-4 bounded inline chunks, exact predecessor record
+references and independently verified range playback. Revision-3 wire, receipt,
+SQL and source spool contracts remain unchanged. Store's facade delegates
+cohesive authority, effects, attempts and settlement helpers; pure phase policy
+interprets snapshots under the documented locks. Root ownership remains one
+GenServer with pure gate, ledger and control policy modules.
+
+Authorization and projection are separate short transactions around SQL-free
+physical work. Automatic maintenance is an implemented quiescent root operation
+following startup reconciliation, with explicit evidence pins and conservative
+retention of unknown files. Source and installed qualification are distinct;
+Elixir, PostgreSQL, native and physical-volume results require execution of the
+actual candidate and are not implied by source edits or offline vector checks.

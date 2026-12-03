@@ -11,10 +11,14 @@ done
 mode=
 relay_args=()
 installed_consumers=
+evidence=
 while (( $# )); do
   case "$1" in
     --release) mode=--release; shift ;;
     --local-relay) relay_args=(--local-relay); shift ;;
+    --evidence)
+      [[ $# -ge 2 && $2 == /* && ! -e $2 ]] || exit 2
+      evidence=$2; shift 2 ;;
     --installed-consumers)
       [[ $# -ge 2 ]] || exit 2
       installed_consumers=$(realpath -e -- "$2")
@@ -30,7 +34,12 @@ fabric=$(pwd -P)
 exam_project=${installed_consumers:+$installed_consumers/exam}
 exam_project=${exam_project:-$fabric/apps/exam}
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/med-fabric-browser.XXXXXXXX")"
+if [[ -n $evidence ]]; then
+  mkdir -m 0700 "$evidence"
+  work=$evidence
+else
+  work="$(mktemp -d "${TMPDIR:-/tmp}/med-fabric-browser.XXXXXXXX")"
+fi
 export MF_EXAM_ID="exam-$(openssl rand -hex 8)"
 unset MF_EXAM_CONFIG
 deployment_uuid="$(node -e 'console.log(require("node:crypto").randomUUID())')"
@@ -89,7 +98,7 @@ cleanup() {
   if ! "$stopped"; then
     printf 'Service cleanup failed. Evidence directory %s\n' "$work" >&2
     exit 1
-  elif [[ "${MF_BROWSER_KEEP:-0}" == 1 ]]; then
+  elif [[ -n $evidence || $status != 0 || "${MF_BROWSER_KEEP:-0}" == 1 ]]; then
     printf 'Evidence directory %s\n' "$work"
   else
     rm -rf -- "$work"
@@ -124,11 +133,13 @@ fi
 
 # Native transition checks share the browser verifier's isolated services.
 # Core projects have their own dependency/build roots outside the exam overlay.
-for package in core/store core/interop; do
-  (cd "$package" && env -u MIX_EXS -u MIX_DEPS_PATH -u MIX_BUILD_PATH -u MIX_BUILD_ROOT -u MIX_LOCKFILE \
-    -u MIX_ENV mix test integration)
-done
-(cd apps/exam && mix test integration)
+if [[ "$mode" != --release ]]; then
+  for package in core/store core/interop; do
+    (cd "$package" && env -u MIX_EXS -u MIX_DEPS_PATH -u MIX_BUILD_PATH -u MIX_BUILD_ROOT -u MIX_LOCKFILE \
+      -u MIX_ENV mix test integration)
+  done
+  (cd apps/exam && mix test integration)
+fi
 
 if [[ "$mode" == "--release" ]]; then
   (cd "$exam_project" && export MIX_ENV=prod &&

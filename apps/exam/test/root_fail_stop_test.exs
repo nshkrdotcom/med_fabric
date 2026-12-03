@@ -40,7 +40,10 @@ defmodule MedFabric.Exam.RootFailStopTest do
       case #{inspect(kind)} do
         :owner_kill -> Process.exit(owner,:kill);Process.sleep(1_000);System.halt(20)
         :lock_replacement -> File.rm!(Path.join(root,"capture-service.lock"));File.write!(Path.join(root,"capture-service.lock"),"");File.chmod!(Path.join(root,"capture-service.lock"),0o600)
-        :marker_symlink -> marker=Path.join(root,"deployment-v3.json");File.rename!(marker,marker<>"-moved");File.ln_s!(marker<>"-moved",marker)
+        :marker_symlink ->
+          marker=Path.join(root,"deployment-v4.json")
+          File.rename!(marker,marker<>"-moved")
+          File.ln_s!(marker<>"-moved",marker)
         :chmod -> File.chmod!(root,0o777)
         :symlink -> File.rename!(root,root<>"-moved");File.ln_s!(root<>"-moved",root)
         :replacement -> File.rename!(root,root<>"-moved");File.mkdir!(root);File.chmod!(root,0o700)
