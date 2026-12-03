@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 - Unreleased
+## [0.5.0] - 2026-12-03
 
 - Require MedEx ~> 0.6.0, use shared strict effective UID, recording planning
   and bound frame validation; delete the duplicate local UID implementation.

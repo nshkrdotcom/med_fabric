@@ -9,9 +9,10 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/exam/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-> **Release status.** The 0.5.0 source release is awaiting local qualification.
-> It changes internal SDK/host APIs while retaining acquisition, SQL, manifest,
-> receipt and spool revision 3. No migration or compatibility layer is added.
+> **Release stability.** `mf_exam` 0.5.0 consolidates the revision-3
+> acquisition, SQL, manifest, receipt, and ownership architecture into a stable
+> foundation. Major breaking changes are expected to be significantly less
+> frequent going forward.
 
 `mf_exam` 0.5.0 is the Phoenix/LiveView application for authenticated examination
 acquisition, evidence verification, clinical review and delivery of accepted

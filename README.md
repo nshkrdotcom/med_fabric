@@ -7,6 +7,11 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
+> **Release stability.** Med Fabric 0.5.0 consolidates the revision-3
+> acquisition, SQL, manifest, receipt, spool, and ownership architecture into a
+> stable foundation. Major breaking changes across these packages are expected
+> to be significantly less frequent going forward.
+
 Med Fabric 0.5.0 is an Elixir reference host for examination acquisition, clinical
 review and delivery of accepted observations. It uses [MedEx](https://github.com/nshkrdotcom/med_ex)
 0.6.0 for technical

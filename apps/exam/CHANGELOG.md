@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 - Unreleased
+## [0.5.0] - 2026-12-03
 
 - Require MedEx ~> 0.6.0 and use shared frame, planner and root/UID contracts.
 - Inject control admission, use managed read pools, add request-owned playback

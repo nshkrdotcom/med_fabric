@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 - Unreleased
+## 0.5.0 - 2026-12-03
 
 - Adopt MedEx 0.6.0 shared signal, frame, planner and strict root/UID contracts;
   remove duplicate host UID modules and migrate real ingestion/spool callers.

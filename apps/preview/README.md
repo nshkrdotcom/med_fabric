@@ -9,6 +9,11 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/preview/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
+> **Release stability.** `mf_preview` 0.5.0 consolidates the isolated
+> monitoring, capability-grant, and media-cleanup contract into a stable
+> interface; major breaking changes are expected to be significantly less
+> frequent going forward.
+
 `mf_preview` 0.5.0 provides optional, lossy live monitoring of an examination.
 Run it in a separate OS BEAM without access to clinical databases, evidence
 roots or source queues. It uses `med_ex_opus ~> 0.4.0` for encoding,

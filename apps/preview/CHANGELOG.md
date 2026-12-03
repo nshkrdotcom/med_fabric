@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 - Unreleased
+## [0.5.0] - 2026-12-03
 
 - Require MedEx ~> 0.6.0 and RTC ~> 0.3.2; retain Opus ~> 0.4.0.
 - Allow 8-second explicit close and 9-second child shutdown; prove RTC, encoder

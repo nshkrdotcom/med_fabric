@@ -1,6 +1,6 @@
 # Store changelog
 
-## 0.5.0 - Unreleased
+## 0.5.0 - 2026-12-03
 
 - Align this private source component with Exam 0.5.0; it remains unpublished.
 - Preserve clinical and revision-3 SQL/FHIR semantics. Store admission and

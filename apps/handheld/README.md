@@ -9,6 +9,10 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/handheld/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
+> **Release stability.** `mf_handheld` 0.5.0 consolidates the revision-3 spool,
+> custody, receipt, and upload architecture into a stable interface; major
+> breaking changes are expected to be significantly less frequent going forward.
+
 `mf_handheld` 0.5.0 is a reference device application that records source data
 in immutable local queues and uploads it to Exam over authenticated TLS. Build
 it directly with Mix; its runtime dependencies are `med_ex ~> 0.6.0` and Gun.
