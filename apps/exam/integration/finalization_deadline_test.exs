@@ -416,7 +416,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
   end
 
   defp promotion_barrier(:root_proof) do
-    needle = "    unless MedEx.Storage.RootAuthority.check(proof.root_owner, proof.root,"
+    needle = "    unless RootAuthority.check(proof.root_owner, proof.root,"
     {needle, "    MedFabric.SourceBarrier.pause(:root_proof, :before)\n" <> needle}
   end
 

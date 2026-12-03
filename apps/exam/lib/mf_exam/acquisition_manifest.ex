@@ -104,7 +104,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   defp verify_and_promote(context, id, phase, deadline) do
     with :ok <- prepare_freeze(context, id, phase, deadline),
          :ok <- before_deadline(deadline),
-         {:ok, frozen} when is_map(frozen) <- S.begin_verification(context.db, id, deadline),
+         {:ok, frozen} when is_map(frozen) <-
+           S.begin_verification(Context.effects(context), id, deadline),
          {:ok, verified} <- verify_inputs(context, frozen, :install, deadline),
          :ok <- before_deadline(deadline),
          {:ok, built} <- build(verified),
@@ -123,7 +124,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
            manifest: built.manifest
          },
          :ok <- before_deadline(deadline),
-         {:ok, digest} <- S.promote(context.db, id, proof, deadline) do
+         {:ok, digest} <- S.promote(Context.effects(context), id, proof, deadline) do
       {:ok, digest}
     else
       {:ok, :blocked} ->

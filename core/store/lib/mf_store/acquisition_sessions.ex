@@ -23,11 +23,10 @@ defmodule MedFabric.Store.AcquisitionSessions do
   def abort(tx, reason), do: Postgrex.rollback(tx, reason)
 
   def authorize_encounter!(tx, id, actor, role, access, mode \\ :update) do
-    lock = if mode == :share, do: "FOR SHARE", else: "FOR UPDATE"
-
     case rows(
            tx,
-           "SELECT patient_actor,clinician_actor,closed_at FROM encounters WHERE id=$1 " <> lock,
+           "SELECT patient_actor,clinician_actor,closed_at FROM encounters WHERE id=$1" <>
+             encounter_lock_clause(mode),
            [id]
          ) do
       [[patient, clinician, closed]] ->
@@ -42,6 +41,15 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
     :ok
   end
+
+  defp encounter_lock_clause(:read), do: ""
+  defp encounter_lock_clause(:share), do: " FOR SHARE"
+  defp encounter_lock_clause(_), do: " FOR UPDATE"
+
+  defp snapshot_locks(:update), do: {" FOR UPDATE", " FOR UPDATE", " FOR UPDATE"}
+  defp snapshot_locks(:settlement), do: {"", " FOR UPDATE", " FOR UPDATE"}
+  defp snapshot_locks(:read), do: {"", "", ""}
+  defp snapshot_locks(_), do: {" FOR SHARE", " FOR SHARE", " FOR KEY SHARE"}
 
   def authorize_browser!(tx, id, enc, actor, role, access, mode \\ :update) do
     authorize_encounter!(tx, enc, actor, role, access, mode)
@@ -317,11 +325,11 @@ defmodule MedFabric.Store.AcquisitionSessions do
     )
   end
 
-  def settlement(db, id, fun, class \\ :ordinary) do
+  def settlement(db, id, fun, class \\ :ordinary, mode \\ :settlement) do
     Postgres.transaction(
       db,
       fn tx ->
-        snapshot = snapshot!(tx, id, :update)
+        snapshot = snapshot!(tx, id, mode)
         fun.(tx, snapshot)
       end,
       acquisition_ids: [id],
@@ -420,17 +428,13 @@ defmodule MedFabric.Store.AcquisitionSessions do
         _ -> abort(tx, :unknown_acquisition)
       end
 
-    {lock, session_lock} =
-      case mode do
-        :update -> {" FOR UPDATE", " FOR UPDATE"}
-        :read -> {"", ""}
-        _ -> {" FOR SHARE", " FOR KEY SHARE"}
-      end
+    {encounter_lock, lock, session_lock} = snapshot_locks(mode)
 
     [[patient, clinician, closed]] =
       rows(
         tx,
-        "SELECT patient_actor,clinician_actor,closed_at FROM encounters WHERE id=$1" <> lock,
+        "SELECT patient_actor,clinician_actor,closed_at FROM encounters WHERE id=$1" <>
+          encounter_lock,
         [enc]
       )
 
@@ -933,7 +937,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
         fact(tx, id, "operator_stop", %{"actor" => actor})
         begin_settlement!(tx, s, expiry_inventory(tx, s, id), "interrupted")
       end,
-      :urgent
+      :urgent,
+      :update
     )
   end
 
@@ -1197,7 +1202,14 @@ defmodule MedFabric.Store.AcquisitionSessions do
              [id]
            ) do
         [[attempt]] ->
-          frozen_verification_input!(tx, id, attempt)
+          [[freeze_id, digest, bytes]] =
+            rows(
+              tx,
+              "SELECT freeze_id,digest,bytes FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
+              [id]
+            )
+
+          {:raw, freeze_id, digest, bytes, attempt}
 
         _ ->
           rows(
@@ -1209,7 +1221,13 @@ defmodule MedFabric.Store.AcquisitionSessions do
           :blocked
       end
     end)
+    |> decode_frozen_result()
   end
+
+  defp decode_frozen_result({:ok, {:raw, freeze_id, digest, bytes, attempt}}),
+    do: decode_frozen_input(freeze_id, digest, bytes, attempt)
+
+  defp decode_frozen_result(other), do: other
 
   defp frozen_stream!(tx, id, {name, descriptor}) do
     history = attempts(tx, id, name)
@@ -1255,19 +1273,12 @@ defmodule MedFabric.Store.AcquisitionSessions do
     %{"browser_revoked" => revoked, "browser_expires_at" => DateTime.to_iso8601(expires)}
   end
 
-  defp frozen_verification_input!(tx, id, attempt) do
-    [[freeze_id, digest, bytes]] =
-      rows(
-        tx,
-        "SELECT freeze_id,digest,bytes FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
-        [id]
-      )
-
+  defp decode_frozen_input(freeze_id, digest, bytes, attempt) do
     with {:ok, value} <- CanonicalJSON.decode(bytes),
-         true <- Serialization.sha256(bytes) == digest and CanonicalJSON.encode(value) == bytes do
-      %{freeze_id: freeze_id, digest: digest, value: value, attempt: attempt}
+         true <- Serialization.sha256(bytes) == digest do
+      {:ok, %{freeze_id: freeze_id, digest: digest, value: value, attempt: attempt}}
     else
-      _ -> abort(tx, :frozen_input_corrupt)
+      _ -> {:error, :frozen_input_corrupt}
     end
   end
 
@@ -1334,24 +1345,35 @@ defmodule MedFabric.Store.AcquisitionSessions do
   @spec retry_verification(term(), binary(), binary(), binary(), binary()) ::
           {:ok, :ok} | {:error, term()}
   def retry_verification(db, enc, id, actor, expected_digest) do
-    settlement(db, id, fn tx, s ->
-      authorize_encounter!(tx, enc, actor, :clinician, :mutate)
+    settlement(
+      db,
+      id,
+      fn tx, s ->
+        authorize_encounter!(tx, enc, actor, :clinician, :mutate)
 
-      unless s.encounter == enc and s.state == "verification_blocked" and not is_nil(s.frozen_at) and
-               is_binary(expected_digest) and
-               rows(tx, "SELECT digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [
-                 id
-               ]) == [[expected_digest]],
-             do: abort(tx, :retry_denied)
+        unless s.encounter == enc and s.state == "verification_blocked" and
+                 not is_nil(s.frozen_at) and
+                 is_binary(expected_digest) and
+                 rows(
+                   tx,
+                   "SELECT digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
+                   [
+                     id
+                   ]
+                 ) == [[expected_digest]],
+               do: abort(tx, :retry_denied)
 
-      rows(
-        tx,
-        "UPDATE acquisitions SET state='finalizing',verification_attempts=0,blocked_reason=NULL WHERE id=$1",
-        [id]
-      )
+        rows(
+          tx,
+          "UPDATE acquisitions SET state='finalizing',verification_attempts=0,blocked_reason=NULL WHERE id=$1",
+          [id]
+        )
 
-      :ok
-    end)
+        :ok
+      end,
+      :ordinary,
+      :update
+    )
   end
 
   @doc "The single compare-and-promote transaction. All bytes have been independently verified before entry."
@@ -1528,7 +1550,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
     Postgres.transaction(
       db,
       fn tx ->
-        authorize_encounter!(tx, enc, actor, :clinician, :read, :share)
+        authorize_encounter!(tx, enc, actor, :clinician, :read, :read)
 
         case rows(
                tx,
