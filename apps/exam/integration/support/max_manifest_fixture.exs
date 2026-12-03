@@ -746,24 +746,6 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
     end
   end
 
-  defp start_verification_worker(c, output, verification, bytes) do
-    %{"action" => "start_verification", "request_id" => request, "acquisition" => acquisition} =
-      JSON.decode!(bytes)
-
-    true = acquisition == verification.id and is_binary(request) and byte_size(request) in 1..96
-    File.rm!(Path.join(output, "playback_verification_request.json"))
-    parent = self()
-    deadline = now() + 300_000
-
-    {pid, ref} =
-      spawn_monitor(fn ->
-        {elapsed, result} = :timer.tc(fn -> AcquisitionManifest.run(c, acquisition, deadline) end)
-        send(parent, {:fixture_verification_result, self(), result, elapsed})
-      end)
-
-    %{verification | state: "running", pid: pid, ref: ref, request_id: request}
-  end
-
   defp verification_tick(_c, output, %{state: "running", pid: pid, ref: ref} = verification) do
     receive do
       {:fixture_verification_result, ^pid, result, elapsed} ->
@@ -799,6 +781,24 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
   end
 
   defp verification_tick(_, _, verification), do: verification
+
+  defp start_verification_worker(c, output, verification, bytes) do
+    %{"action" => "start_verification", "request_id" => request, "acquisition" => acquisition} =
+      JSON.decode!(bytes)
+
+    true = acquisition == verification.id and is_binary(request) and byte_size(request) in 1..96
+    File.rm!(Path.join(output, "playback_verification_request.json"))
+    parent = self()
+    deadline = now() + 300_000
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        {elapsed, result} = :timer.tc(fn -> AcquisitionManifest.run(c, acquisition, deadline) end)
+        send(parent, {:fixture_verification_result, self(), result, elapsed})
+      end)
+
+    %{verification | state: "running", pid: pid, ref: ref, request_id: request}
+  end
 
   defp runtime_identity do
     modules = [
