@@ -116,24 +116,31 @@ defmodule MedFabric.Store.Postgres do
         {:ok, pid}
 
       {:error, reason} ->
-        stop_unready(pid)
-        {:error, reason}
+        stop_unready(pid, reason)
     end
   rescue
-    error ->
-      stop_unready(pid)
-      {:error, error}
+    error in [DBConnection.ConnectionError, Postgrex.Error] -> stop_unready(pid, error)
   catch
-    :exit, reason ->
-      stop_unready(pid)
-      {:error, reason}
+    :exit, reason -> stop_unready(pid, reason)
   end
 
-  defp stop_unready(pid) do
+  defp stop_unready(pid, reason) do
+    ref = Process.monitor(pid)
     Process.unlink(pid)
-    GenServer.stop(pid, :normal, 1_000)
-  catch
-    :exit, _ -> :ok
+
+    try do
+      GenServer.stop(pid, :normal, 1_000)
+    catch
+      :exit, _ -> Process.exit(pid, :kill)
+    end
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _} -> {:error, reason}
+    after
+      1_000 ->
+        Process.demonitor(ref, [:flush])
+        {:error, :database_startup_cleanup_unknown}
+    end
   end
 
   defp credentials(nil), do: []

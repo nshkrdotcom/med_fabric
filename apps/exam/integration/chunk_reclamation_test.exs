@@ -85,40 +85,30 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
   } do
     c = IntegrationFixtures.context(root)
     {bind, spec, _, _} = IntegrationFixtures.browser(c)
-    receipt = durable(c, bind, spec, 0)
-    path = chunk(c, bind.id, receipt.fence)
-    before = File.read!(path)
 
-    schema = "older_reclaim_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-    S.rows(c.db, "CREATE SCHEMA " <> schema, [])
+    assert {:ok, :ok} =
+             Postgrex.transaction(Postgres.pool(c.db), fn snapshot ->
+               Postgrex.query!(
+                 snapshot,
+                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+                 []
+               )
 
-    on_exit(fn ->
-      {:ok, cleanup} = Postgres.start_link(url: System.fetch_env!("DATABASE_URL"))
-      Postgrex.query!(Postgres.pool(cleanup), "DROP SCHEMA " <> schema <> " CASCADE", [])
-      GenServer.stop(cleanup)
-    end)
+               assert [[0]] = S.rows(snapshot, "SELECT count(*) FROM stream_attempts", [])
+               receipt = durable(c, bind, spec, 0)
+               path = chunk(c, bind.id, receipt.fence)
+               before = File.read!(path)
+               old_context = %{c | db: snapshot, effect_db: snapshot}
 
-    old_db =
-      start_supervised!(
-        Supervisor.child_spec(
-          {Postgres, url: System.fetch_env!("DATABASE_URL"), parameters: [search_path: schema]},
-          id: :older_reclamation_database
-        )
-      )
+               assert {:error, :unaccounted_stream_artifacts} =
+                        AcquisitionRecovery.startup(old_context)
 
-    {:ok, :ok} = Postgres.migrate(old_db, "00000000-0000-4000-8000-000000000002")
-    old_context = %{c | db: old_db, effect_db: old_db}
-
-    assert {:error, :unaccounted_acquisition_artifacts} =
-             IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(old_context) end)
-
-    assert {:error, :maintenance_busy} = DeviceRootLock.maintain(old_context)
-    assert :ok = DeviceRootLock.reconciled(c.root_owner)
-
-    assert {:error, :unaccounted_artifacts} =
-             IntegrationFixtures.run_owned(fn -> DeviceRootLock.maintain(old_context) end)
-
-    assert File.read!(path) == before
+               assert {:error, :maintenance_busy} = DeviceRootLock.maintain(old_context)
+               assert :ok = DeviceRootLock.reconciled(c.root_owner)
+               assert {:error, :unaccounted_artifacts} = DeviceRootLock.maintain(old_context)
+               assert File.read!(path) == before
+               :ok
+             end)
   end
 
   @tag timeout: 60_000

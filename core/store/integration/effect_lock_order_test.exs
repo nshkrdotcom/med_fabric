@@ -195,6 +195,25 @@ defmodule MedFabric.Store.EffectLockOrderTest do
              Postgres.effect_probe(backend, System.monotonic_time(:millisecond) + 2_000)
   end
 
+  test "an unresponsive server cannot leave a registered startup pool" do
+    {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1}, active: false)
+    {:ok, {_, port}} = :inet.sockname(listener)
+    name = __MODULE__.UnreadyPool
+
+    try do
+      assert {:error, %DBConnection.ConnectionError{}} =
+               Postgres.start_link(
+                 url: "postgresql://synthetic@127.0.0.1:#{port}/synthetic",
+                 name: name,
+                 ready_timeout: 100
+               )
+
+      assert Process.whereis(name) == nil
+    after
+      :gen_tcp.close(listener)
+    end
+  end
+
   test "a delayed physical result cannot mutate the frozen finalization input", c do
     cutoff = System.monotonic_time(:millisecond) + 2_000
 
