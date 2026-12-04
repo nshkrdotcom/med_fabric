@@ -167,7 +167,9 @@ defmodule MedFabric.Acceptance.ProcessLab do
       Map.put(Process.get({__MODULE__, :statuses}, %{}), port, status)
     )
 
-    if child = Enum.find(children(), &(&1.port == port)) do
+    child = Enum.find(children(), &(&1.port == port))
+
+    if child do
       File.write!(
         child.log <> ".result.json",
         JSON.encode_to_iodata!(%{
@@ -188,8 +190,8 @@ defmodule MedFabric.Acceptance.ProcessLab do
   end
 
   def observe({port, {:data, bytes}}) when is_port(port) do
-    if child = Enum.find(children(), &(&1.port == port)),
-      do: File.write!(child.log <> ".supervisor.log", bytes, [:append])
+    child = Enum.find(children(), &(&1.port == port))
+    if child, do: File.write!(child.log <> ".supervisor.log", bytes, [:append])
 
     :ok
   end

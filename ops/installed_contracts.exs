@@ -55,19 +55,23 @@ defmodule MedFabric.InstalledContracts do
 
   defp verify_installed_sources!(app) do
     for package <- [:med_ex, app] do
-      load_package!(package)
-      root = Path.expand("deps/#{package}") <> "/"
-      ebin = Path.join([Mix.Project.build_path(), "lib", Atom.to_string(package), "ebin"])
+      verify_package_modules!(package)
+    end
+  end
 
-      for module <- Application.spec(package, :modules) do
-        Code.ensure_loaded!(module)
-        beam = Path.join(ebin, Atom.to_string(module) <> ".beam")
+  defp verify_package_modules!(package) do
+    load_package!(package)
+    root = Path.expand("deps/#{package}") <> "/"
+    ebin = Path.join([Mix.Project.build_path(), "lib", Atom.to_string(package), "ebin"])
 
-        unless to_string(:code.which(module)) == beam,
-          do: raise("Module loaded outside installed package: #{inspect(module)}")
+    for module <- Application.spec(package, :modules) do
+      Code.ensure_loaded!(module)
+      beam = Path.join(ebin, Atom.to_string(module) <> ".beam")
 
-        verify_module_source!(module, root)
-      end
+      unless to_string(:code.which(module)) == beam,
+        do: raise("Module loaded outside installed package: #{inspect(module)}")
+
+      verify_module_source!(module, root)
     end
   end
 

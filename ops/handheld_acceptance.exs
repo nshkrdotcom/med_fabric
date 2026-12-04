@@ -73,6 +73,18 @@ defmodule MedFabric.HandheldAcceptance do
     validate_suite!(suite, preview, rest, errors)
     validate_duration!(suite, seconds, opts)
 
+    validate_reconnect_and_fault!(suite, seconds, opts)
+    required = if suite == "all", do: @suites, else: [suite]
+
+    check!(
+      "spot-check" not in required or opts[:fhir] == "hapi",
+      "Spot-check requires --fhir hapi"
+    )
+
+    {opts, suite, preview, seconds, required}
+  end
+
+  defp validate_reconnect_and_fault!(suite, seconds, opts) do
     check!(
       is_nil(opts[:reconnect_at]) or
         (suite == "soak" and opts[:reconnect_at] in [400, 1700] and seconds == 1740),
@@ -84,15 +96,6 @@ defmodule MedFabric.HandheldAcceptance do
         (suite != "fault" and is_nil(opts[:fault])),
       "Fault suite requires one declared --fault seam"
     )
-
-    required = if suite == "all", do: @suites, else: [suite]
-
-    check!(
-      "spot-check" not in required or opts[:fhir] == "hapi",
-      "Spot-check requires --fhir hapi"
-    )
-
-    {opts, suite, preview, seconds, required}
   end
 
   defp validate_suite!(suite, preview, rest, errors) do
@@ -1596,94 +1599,102 @@ defmodule MedFabric.HandheldAcceptance do
         :ok
 
       is_nil(previous) and is_integer(point.capture_ms) and point.capture_ms >= at * 1000 ->
-        before = reconnect_coordinates(lab, cfg, false)
-        start = System.monotonic_time(:millisecond)
-
-        during =
-          outage!(lab, fn ->
-            # An explicit 1.1-second transport outage covers one persisted source
-            # watermark interval while capture remains in its original processes.
-            receive do
-              :mf_lab_interrupt -> raise "Acceptance interrupted during reconnect"
-            after
-              1100 -> :ok
-            end
-
-            reconnect_coordinates(lab, cfg, true)
-          end)
-
-        elapsed = System.monotonic_time(:millisecond) - start
-
-        data = %{
-          at_seconds: at,
-          capture_ms: point.capture_ms,
-          outage_ms: elapsed,
-          mechanism: "owned_tls_proxy_disconnect",
-          executable_kind: "installed-candidate",
-          before: before,
-          during: during,
-          after: nil,
-          status: "pending",
-          settled_capture_ms: nil,
-          replay_elapsed_ms: nil,
-          first_failure: nil,
-          source_continued:
-            Enum.all?(~w(audio ecg), fn role ->
-              during[role].produced_watermark > before[role].produced_watermark
-            end)
-        }
-
-        data =
-          if data.source_continued,
-            do: data,
-            else: %{
-              data
-              | first_failure: %{
-                  capture_ms: point.capture_ms,
-                  reason: "source_stalled_during_outage"
-                }
-            }
-
-        update_soak_reconnect(data)
-        check!(data.source_continued, "Source capture did not advance during forced reconnect")
+        observe_outage!(lab, cfg, point, at)
 
       is_map(previous) and previous.status == "pending" ->
-        after_open = reconnect_coordinates(lab, cfg, false)
-
-        settled =
-          Enum.all?(~w(audio ecg), fn role ->
-            after_open[role].generation > previous.before[role].generation and
-              after_open[role].confirmed_wire >= previous.during[role].local_spooled_lower_bound
-          end)
-
-        late = point.capture_ms - previous.capture_ms > 20_000
-
-        if late do
-          update_soak_reconnect(%{
-            previous
-            | first_failure: %{capture_ms: point.capture_ms, reason: "replay_deadline"}
-          })
-
-          raise "Forced reconnect failed to replay both streams within 20 seconds"
-        end
-
-        if settled do
-          update_soak_reconnect(%{
-            previous
-            | after: after_open,
-              status: "complete",
-              settled_capture_ms: point.capture_ms,
-              replay_elapsed_ms: point.capture_ms - previous.capture_ms
-          })
-        else
-          check!(
-            point.capture_ms - previous.capture_ms <= 20_000,
-            "Forced reconnect failed to replay both streams within 20 seconds"
-          )
-        end
+        observe_replay!(lab, cfg, point, previous)
 
       true ->
         :ok
+    end
+  end
+
+  defp observe_outage!(lab, cfg, point, at) do
+    before = reconnect_coordinates(lab, cfg, false)
+    start = System.monotonic_time(:millisecond)
+
+    during =
+      outage!(lab, fn ->
+        # An explicit 1.1-second transport outage covers one persisted source
+        # watermark interval while capture remains in its original processes.
+        receive do
+          :mf_lab_interrupt -> raise "Acceptance interrupted during reconnect"
+        after
+          1100 -> :ok
+        end
+
+        reconnect_coordinates(lab, cfg, true)
+      end)
+
+    elapsed = System.monotonic_time(:millisecond) - start
+
+    data = %{
+      at_seconds: at,
+      capture_ms: point.capture_ms,
+      outage_ms: elapsed,
+      mechanism: "owned_tls_proxy_disconnect",
+      executable_kind: "installed-candidate",
+      before: before,
+      during: during,
+      after: nil,
+      status: "pending",
+      settled_capture_ms: nil,
+      replay_elapsed_ms: nil,
+      first_failure: nil,
+      source_continued:
+        Enum.all?(~w(audio ecg), fn role ->
+          during[role].produced_watermark > before[role].produced_watermark
+        end)
+    }
+
+    data =
+      if data.source_continued,
+        do: data,
+        else: %{
+          data
+          | first_failure: %{
+              capture_ms: point.capture_ms,
+              reason: "source_stalled_during_outage"
+            }
+        }
+
+    update_soak_reconnect(data)
+    check!(data.source_continued, "Source capture did not advance during forced reconnect")
+  end
+
+  defp observe_replay!(lab, cfg, point, previous) do
+    after_open = reconnect_coordinates(lab, cfg, false)
+
+    settled =
+      Enum.all?(~w(audio ecg), fn role ->
+        after_open[role].generation > previous.before[role].generation and
+          after_open[role].confirmed_wire >= previous.during[role].local_spooled_lower_bound
+      end)
+
+    late = point.capture_ms - previous.capture_ms > 20_000
+
+    if late do
+      update_soak_reconnect(%{
+        previous
+        | first_failure: %{capture_ms: point.capture_ms, reason: "replay_deadline"}
+      })
+
+      raise "Forced reconnect failed to replay both streams within 20 seconds"
+    end
+
+    if settled do
+      update_soak_reconnect(%{
+        previous
+        | after: after_open,
+          status: "complete",
+          settled_capture_ms: point.capture_ms,
+          replay_elapsed_ms: point.capture_ms - previous.capture_ms
+      })
+    else
+      check!(
+        point.capture_ms - previous.capture_ms <= 20_000,
+        "Forced reconnect failed to replay both streams within 20 seconds"
+      )
     end
   end
 

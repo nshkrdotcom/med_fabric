@@ -9,14 +9,7 @@ defmodule MedFabric.Qualification.CollectorCost do
   alias MedFabric.ExamLabTimings, as: Collector
 
   def run(args) do
-    {opts, [], []} = OptionParser.parse(args, strict: [output: :string, events: :integer])
-    output = opts[:output] || raise("--output NEW_FILE is required")
-    count = opts[:events] || 2000
-    unless count in 100..4000, do: raise("--events must be 100..4000")
-
-    unless Path.type(output) == :absolute and not File.exists?(output),
-      do: raise("Choose a new absolute report path")
-
+    {output, count} = inputs!(args)
     {:ok, _} = Application.ensure_all_started(:telemetry)
     event = [:mf_exam, :qualification, :collector_cost]
     measurements = %{duration_us: 1, start_us: System.monotonic_time(:microsecond)}
@@ -58,6 +51,18 @@ defmodule MedFabric.Qualification.CollectorCost do
 
     File.write!(output, [JSON.encode_to_iodata!(report), "\n"], [:exclusive, :sync])
     IO.puts("Collector attached/unattached timing: " <> output)
+  end
+
+  defp inputs!(args) do
+    {opts, [], []} = OptionParser.parse(args, strict: [output: :string, events: :integer])
+    output = opts[:output] || raise("--output NEW_FILE is required")
+    count = opts[:events] || 2000
+    unless count in 100..4000, do: raise("--events must be 100..4000")
+
+    unless Path.type(output) == :absolute and not File.exists?(output),
+      do: raise("Choose a new absolute report path")
+
+    {output, count}
   end
 
   defp sha(path), do: :crypto.hash(:sha256, File.read!(path)) |> Base.encode16(case: :lower)

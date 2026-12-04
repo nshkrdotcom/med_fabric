@@ -118,11 +118,7 @@ defmodule MedFabric.Acceptance.Oracle do
         "Invalid segment fence"
       )
 
-      check!(
-        chunk in 1..99_999_999 and record >= 0 and offset >= record + 84 and
-          size > 0 and size <= 262_144 and size == (last - first) * bytes_per_sample,
-        "Invalid bounded chunk range"
-      )
+      verify_chunk_range!(chunk, record, offset, size, (last - first) * bytes_per_sample)
 
       path = Path.join([root, fence, String.pad_leading(to_string(chunk), 8, "0") <> ".mec4"])
 
@@ -148,6 +144,14 @@ defmodule MedFabric.Acceptance.Oracle do
 
       {{first, last}, :crypto.hash_update(hash, bytes)}
     end)
+  end
+
+  defp verify_chunk_range!(chunk, record, offset, size, expected_bytes) do
+    check!(
+      chunk in 1..99_999_999 and record >= 0 and offset >= record + 84 and
+        size > 0 and size <= 262_144 and size == expected_bytes,
+      "Invalid bounded chunk range"
+    )
   end
 
   defp expected_gaps(name, gap, index) do
