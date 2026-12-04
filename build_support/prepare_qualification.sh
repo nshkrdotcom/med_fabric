@@ -19,6 +19,7 @@ exec > >(tee "$evidence/prepare.log") 2>&1
 trap 'printf "%s\n" "$?" > "$evidence/exit-status"' EXIT
 unset MIX_ENV MIX_EXS MIX_TARGET MIX_DEPS_PATH MIX_LOCKFILE MIX_BUILD_PATH MIX_BUILD_ROOT
 cd "$root/tools/maintainer"
+mix deps.get --check-locked
 mix weld help project
 mix weld help prepare
 manifest="$root/build_support/weld.exs"
