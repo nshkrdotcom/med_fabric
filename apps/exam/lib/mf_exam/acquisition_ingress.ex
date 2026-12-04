@@ -683,6 +683,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
   defp open_reserved(context, bind, name, attempt, spec, prior, deadline) do
     with true <- is_nil(prior) or prior.fence != attempt.fence,
+         :ok <- before_open_deadline(deadline),
          opts = [
            owner: self(),
            admit_by: deadline,
@@ -695,6 +696,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
          ],
          opts = if(prior, do: Keyword.put(opts, :predecessor, prior), else: opts),
          {:ok, _} <- MedEx.RecordingPlan.preflight(opts),
+         :ok <- before_open_deadline(deadline),
          :ok <-
            DeviceRootLock.reserve_attempt(
              context.root_owner,
@@ -788,9 +790,9 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   defp prepare_successor(opts, nil), do: {:ok, opts}
 
   defp prepare_successor(opts, _prior) do
-    preparation = Keyword.put(opts, :timeout, max(1, opts[:admit_by] - now()))
-
-    with {:ok, prepared} <- Storage.prepare_successor(opts[:artifact_dir], preparation),
+    with :ok <- before_open_deadline(opts[:admit_by]),
+         preparation = Keyword.put(opts, :timeout, max(1, opts[:admit_by] - now())),
+         {:ok, prepared} <- Storage.prepare_successor(opts[:artifact_dir], preparation),
          do: {:ok, Keyword.put(opts, :predecessor, prepared)}
   end
 

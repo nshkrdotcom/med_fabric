@@ -188,7 +188,6 @@ defmodule MedFabric.Store.EffectLockOrderTest do
         pool_size: 1
       )
 
-    assert {:ok, %{rows: [[1]]}} = Postgrex.query(backend, "SELECT 1", [], timeout: 2_000)
     assert :ok = Postgres.effect_probe(backend, System.monotonic_time(:millisecond) + 2_000)
     :ok = GenServer.stop(backend)
 

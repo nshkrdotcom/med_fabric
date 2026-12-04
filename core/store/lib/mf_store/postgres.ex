@@ -86,6 +86,7 @@ defmodule MedFabric.Store.Postgres do
 
   def start_link(opts) do
     {url, opts} = Keyword.pop!(opts, :url)
+    {ready_timeout, opts} = Keyword.pop(opts, :ready_timeout, 5_000)
     uri = URI.new!(url)
 
     unless uri.scheme in ["postgres", "postgresql"] and is_binary(uri.path) and
@@ -96,14 +97,43 @@ defmodule MedFabric.Store.Postgres do
     connection = Enum.map(URI.decode_query(uri.query || ""), &connection_option/1)
     location = if connection[:socket_dir], do: [], else: [hostname: uri.host || "localhost"]
 
-    Postgrex.start_link(
-      [
-        database: URI.decode(String.trim_leading(uri.path, "/")),
-        port: uri.port || 5432,
-        types: MedFabric.Store.Postgres.Types
-      ] ++
-        location ++ auth ++ connection ++ opts
-    )
+    with {:ok, pid} <-
+           Postgrex.start_link(
+             [
+               database: URI.decode(String.trim_leading(uri.path, "/")),
+               port: uri.port || 5432,
+               types: MedFabric.Store.Postgres.Types
+             ] ++
+               location ++ auth ++ connection ++ opts
+           ) do
+      await_ready(pid, ready_timeout)
+    end
+  end
+
+  defp await_ready(pid, timeout) do
+    case Postgrex.query(pid, "SELECT 1", [], timeout: timeout) do
+      {:ok, %{rows: [[1]]}} ->
+        {:ok, pid}
+
+      {:error, reason} ->
+        stop_unready(pid)
+        {:error, reason}
+    end
+  rescue
+    error ->
+      stop_unready(pid)
+      {:error, error}
+  catch
+    :exit, reason ->
+      stop_unready(pid)
+      {:error, reason}
+  end
+
+  defp stop_unready(pid) do
+    Process.unlink(pid)
+    GenServer.stop(pid, :normal, 1_000)
+  catch
+    :exit, _ -> :ok
   end
 
   defp credentials(nil), do: []

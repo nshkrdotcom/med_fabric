@@ -14,11 +14,12 @@ import sys
 import time
 
 
-def children():
+def descendants():
     # Linux containers may omit task/children while still exposing process
     # ancestry. Enumerate PPid metadata in that case; never treat an unreadable
     # child inventory as an empty, successfully cleaned process family.
     by_parent = {}
+    info = {}
     for entry in Path("/proc").iterdir():
         if not entry.name.isdecimal():
             continue
@@ -26,14 +27,36 @@ def children():
             fields = dict(line.split(":", 1) for line in (entry / "status").read_text().splitlines()
                           if ":" in line)
             parent, pid = int(fields["PPid"]), int(fields["Pid"])
-        except FileNotFoundError:
+            state = fields.get("State", "").strip()[:1]
+        except (FileNotFoundError, ProcessLookupError):
             continue
         by_parent.setdefault(parent, set()).add(pid)
-    found, pending = set(), [os.getpid()]
+        info[pid] = (parent, state)
+    found, pending = {}, [os.getpid()]
     while pending:
-        direct = by_parent.get(pending.pop(), set()) - found
-        found.update(direct); pending.extend(direct)
+        for pid in by_parent.get(pending.pop(), ()):
+            if pid not in found:
+                found[pid] = info[pid]
+                pending.append(pid)
     return found
+
+
+def children():
+    return set(descendants())
+
+
+def reap_adopted_zombies(budget=0.5):
+    until = time.monotonic() + budget
+    while True:
+        reap()
+        found = descendants()
+        direct_zombies = {
+            pid for pid, (ppid, state) in found.items()
+            if ppid == os.getpid() and state == "Z"
+        }
+        if not direct_zombies or time.monotonic() >= until:
+            return set(found)
+        time.sleep(0.005)
 
 
 def reap():
@@ -149,9 +172,7 @@ def run(seconds, argv, pidfile=None, logfile=None, lockfile=None):
         if status < 0:
             status = 128 - status
         # Exited adopted children need reaping, not forced retirement.
-        if reason is None:
-            reap()
-        leftovers = children()
+        leftovers = reap_adopted_zombies() if reason is None else children()
         clean = stop_tree(child)
         if not clean:
             print("Unknown cleanup: descendant resource claim retained", file=sys.stderr)

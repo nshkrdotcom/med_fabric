@@ -20,4 +20,21 @@ class ObserverPolicyTest(unittest.TestCase):
     def test_unexpected_columns_fail_closed(self):
         with self.assertRaises(ValueError):module.validate({'query':'secret'})
 
+    def test_psql_env_parses_tcp_socket_and_credentials_without_cli_argv(self):
+        self.assertNotIn('--dbname',module.psql_command())
+        base={'PGHOST':'stale','PGPORT':'9999','PGDATABASE':'stale',
+              'DATABASE_URL':'postgresql://alice:s%3Aecret@127.0.0.1:54321/med_dev?sslmode=disable'}
+        env=module.psql_env(base,'app','opts')
+        self.assertEqual(env['PGHOST'],'127.0.0.1')
+        self.assertEqual(env['PGPORT'],'54321')
+        self.assertEqual(env['PGUSER'],'alice')
+        self.assertEqual(env['PGPASSWORD'],'s:ecret')
+        self.assertEqual(env['PGDATABASE'],'med_dev')
+        self.assertEqual(env['PGSSLMODE'],'disable')
+        sock=module.psql_env({'DATABASE_URL':'postgresql:///med_sock?host=/tmp/pg'},'app','opts')
+        self.assertEqual(sock['PGHOST'],'/tmp/pg')
+        self.assertEqual(sock['PGDATABASE'],'med_sock')
+        with self.assertRaises(ValueError):
+            module.psql_env({'DATABASE_URL':'http://127.0.0.1/med'},'app','opts')
+
 if __name__=='__main__':unittest.main()

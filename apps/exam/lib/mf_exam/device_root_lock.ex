@@ -37,7 +37,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
           GenServer.call(owner, {:maintenance_done, token}, 5_000)
 
         {:error, :unaccounted_artifacts} ->
-          GenServer.call(owner, {:maintenance_done, token}, 5_000)
+          _ = GenServer.call(owner, {:maintenance_done, token}, 5_000)
+          {:error, :unaccounted_artifacts}
 
         _ ->
           result

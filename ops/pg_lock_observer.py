@@ -10,6 +10,7 @@ import selectors
 import signal
 import subprocess
 import time
+from urllib.parse import parse_qs, unquote, urlparse
 
 QUERY = """SELECT json_build_object(
  'sample_at_ms', (extract(epoch FROM clock_timestamp()) * 1000)::bigint,
@@ -55,10 +56,33 @@ def status(path, value):
 
 
 def psql_command():
-    command = ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"]
-    if url := os.environ.get("DATABASE_URL"):
-        command.extend(["--dbname", url])
-    return command
+    return ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"]
+
+
+def psql_env(base_env, app_name, options):
+    env = {**base_env, "PGAPPNAME": app_name, "PGOPTIONS": options}
+    url = base_env.get("DATABASE_URL")
+    if url:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("postgres", "postgresql") or not parsed.path or parsed.path == "/":
+            raise ValueError("Expected a PostgreSQL DATABASE_URL")
+        for key in ("PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE", "PGSSLMODE"):
+            env.pop(key, None)
+        env["PGDATABASE"] = unquote(parsed.path.lstrip("/"))
+        query = parse_qs(parsed.query, keep_blank_values=False)
+        host = query.get("host", [None])[0] or parsed.hostname
+        if host:
+            env["PGHOST"] = host
+        if parsed.port:
+            env["PGPORT"] = str(parsed.port)
+        if parsed.username:
+            env["PGUSER"] = unquote(parsed.username)
+        if parsed.password is not None:
+            env["PGPASSWORD"] = unquote(parsed.password)
+        sslmode = query.get("sslmode", [None])[0]
+        if sslmode:
+            env["PGSSLMODE"] = sslmode
+    return env
 
 
 def observe(output, stop, interval_ms=150, max_bytes=64 * 1024 * 1024):
@@ -76,8 +100,8 @@ def observe(output, stop, interval_ms=150, max_bytes=64 * 1024 * 1024):
         quitting = True
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, terminate)
-    env = {**os.environ, "PGAPPNAME": "med-qualification-lock-observer",
-           "PGOPTIONS": "-c statement_timeout=500 -c lock_timeout=150"}
+    env = psql_env(os.environ, "med-qualification-lock-observer",
+                   "-c statement_timeout=500 -c lock_timeout=150")
     error_path = Path(str(output) + ".stderr.log")
     with error_path.open("wb") as errors, output.open("xb") as evidence:
         process = subprocess.Popen(psql_command(), env=env,
@@ -143,10 +167,11 @@ def self_test(evidence):
     """Use two real sessions on the disposable fixture; observe an actual wait."""
     evidence = Path(evidence)
     evidence.mkdir(mode=0o700)
-    env = {**os.environ, "PGAPPNAME": "med-qualification-lock-probe",
-           "PGOPTIONS": "-c statement_timeout=10000 -c lock_timeout=0"}
+    env = psql_env(os.environ, "med-qualification-lock-probe",
+                   "-c statement_timeout=10000 -c lock_timeout=0")
     name = "med_lock_probe_" + secrets.token_hex(12)
     sessions = []
+    rolled_back = set()
     observer = None
     logs = []
     def session(role):
@@ -199,9 +224,11 @@ def self_test(evidence):
         if observed is None:
             raise AssertionError("Observer missed the known blocker PID or real lock waitstart")
         send(blocker, "ROLLBACK;")
+        rolled_back.add(blocker)
         if line(waiter) != "released":
             raise AssertionError("Waiter did not resume when the actual holder released")
         send(waiter, "ROLLBACK; SELECT 'closed';")
+        rolled_back.add(waiter)
         if line(waiter) != "closed":
             raise AssertionError("Waiter transaction did not close")
         stop.write_text("clean stop\n")
@@ -223,7 +250,7 @@ def self_test(evidence):
             except subprocess.TimeoutExpired: observer.kill(); observer.wait(timeout=2)
         for process in reversed(sessions):
             if process.poll() is None:
-                try: send(process, "ROLLBACK;\n\\q")
+                try: send(process, "\\q" if process in rolled_back else "ROLLBACK;\n\\q")
                 except (BrokenPipeError, OSError): pass
                 try: process.wait(timeout=2)
                 except subprocess.TimeoutExpired: process.kill(); process.wait(timeout=2)
