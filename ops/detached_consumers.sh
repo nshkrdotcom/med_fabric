@@ -94,11 +94,12 @@ CONFIG
                 test -f "deps/mf_$app/config/runtime.exs" || {
                     printf 'Missing installed %s runtime configuration.\n' "$app" >&2; exit 1;
                 }
-                printf 'import Config\nimport_config "../deps/mf_%s/config/config.exs"\nconfig :logger, level: :info\n' "$app" > config/config.exs
                 # Weld's runtime entry evaluates files relative to __DIR__.
                 # Preserve its entire installed config tree for both mix run
                 # and the assembled release's runtime.exs location.
                 cp -R -- "deps/mf_$app/config" config/config_sources
+                # A fresh consumer can load configuration before fetching deps.
+                printf 'import Config\nimport_config "config_sources/config.exs"\nconfig :logger, level: :info\n' > config/config.exs
             fi
         )
         printf 'Resolved and verified detached %s consumer (%ss)\n' "$app" "$((SECONDS-started))"
