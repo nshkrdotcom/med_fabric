@@ -2,6 +2,8 @@
 ExUnit.start()
 
 defmodule MedFabric.RuntimeConfigTest do
+  # Config.Reader evaluates deployment files against the VM's OS environment.
+  # These tests exercise that boundary by changing MF_EXAM_CONFIG/MF_PREVIEW_CONFIG.
   use ExUnit.Case, async: false
 
   @root Path.expand("..", __DIR__)

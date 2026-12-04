@@ -7,20 +7,29 @@
 <p align="center">
   <a href="https://github.com/nshkrdotcom/med_fabric/tree/main/apps/handheld"><img src="https://img.shields.io/badge/GitHub-mf__handheld-345366" alt="GitHub source" /></a>
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/handheld/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
+  <a href="https://hex.pm/packages/mf_handheld"><img src="https://img.shields.io/hexpm/v/mf_handheld" alt="mf_handheld Hex version" /></a>
+  <a href="https://hexdocs.pm/mf_handheld/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_handheld HexDocs documentation" /></a>
 </p>
 
-`mf_handheld` 0.4.0 is a reference device application that records source data
+> **Release stability.** `mf_handheld` 0.5.0 consolidates the revision-3 spool,
+> custody, receipt, and upload architecture into a stable interface; major
+> breaking changes are expected to be significantly less frequent going forward.
+
+`mf_handheld` 0.5.0 is a reference device application that records source data
 in immutable local queues and uploads it to Exam over authenticated TLS. Build
-it directly with Mix; its runtime dependencies are `med_ex ~> 0.5.0` and Gun.
+it directly with Mix; its runtime dependencies are `med_ex ~> 0.6.0` and Gun.
 The paired acoustic/ECG and PLX spot-check fixtures exercise software behavior,
 not physical-device calibration or clinical readiness.
 
 ## Ownership
 
 `Session` coordinates source admission, control and bounded reconnect. One
-session root owns the exclusive OS `flock`; one temporary `Spool` process owns
+session root holds the exclusive OS `flock` through an independent custodian;
+one temporary `Spool` process owns
 each active audio, ECG or event queue. Independent producers and uploaders do
-not wait on another stream's queue owner. A failed queue owner is retired rather than reused.
+not wait on another stream's queue owner. Root metadata writes use the root
+mailbox. Explicit callback retirement permits recovery; unproved root or queue
+death fails the writable VM closed before a successor is admitted.
 
 `DeviceControl` is mandatory for the paired profile. It owns one command slot
 and the durable 4,096-entry exact result/readback ledger. `Monitor` is a separate,
@@ -31,7 +40,7 @@ persistence. This package installs no Opus, RTC, database or clinical authority.
 ## Run
 
 ```elixir
-{:mf_handheld, "~> 0.4.0"}
+{:mf_handheld, "~> 0.5.0"}
 ```
 
 ```sh

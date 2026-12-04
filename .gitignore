@@ -14,3 +14,7 @@ erl_crash.dump
 /tmp/
 
 .blitz/
+
+# Python qualification intermediates
+__pycache__/
+*.pyc

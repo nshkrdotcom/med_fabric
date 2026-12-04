@@ -3,8 +3,9 @@ defmodule MedFabric.Handheld.DeviceControl do
   use GenServer, restart: :temporary
   alias MedEx.{ContractRules, ControlInterlock, Serialization, StreamSpec}
   alias MedEx.Wire.FrameV1
-  alias MedFabric.Handheld.Spool
-  @cache_limit 4096
+  alias MedFabric.Handheld.{Diagnostics, Spool}
+  alias MedFabric.Handheld.Spool.Metadata
+  @cache_limit Metadata.max_commands()
   @result_keys ~w(id fingerprint boot target generation expected_epoch gain status epoch application reason)
 
   def start_link(opts) do
@@ -13,6 +14,8 @@ defmodule MedFabric.Handheld.DeviceControl do
       result -> result
     end
   end
+
+  def format_status(status), do: Diagnostics.format_status(status)
 
   def batch_committed(table, spec, batch) when is_list(batch) and batch != [] do
     with [{:control, ticket, owner, command, authority, :apply, :waiting} = slot] <-
@@ -90,37 +93,43 @@ defmodule MedFabric.Handheld.DeviceControl do
   end
 
   defp initialize(
-         {%{"spool" => root, "source" => %StreamSpec{stream_id: "audio"} = source} = config, boot,
-          table}
+         {%{
+            "spool" => root,
+            "spool_owner" => owner,
+            "source" => %StreamSpec{stream_id: "audio"} = source
+          }, boot, table}
        )
-       when is_binary(root) and is_binary(boot) and source.boot_id == boot do
+       when is_binary(root) and is_pid(owner) and is_binary(boot) and source.boot_id == boot do
     file = Path.join(root, "monitor.json")
 
-    case load_ledger(file, boot) do
-      {:ok, ledger} ->
-        :ets.insert(table, [
-          {:device_control, self()},
-          {:derived_config, boot, ledger["epoch"], ledger["gain"], 0}
-        ])
-
-        {:ok,
-         %{
-           file: file,
-           ledger: ledger,
-           config: config,
-           table: table,
-           pending: nil,
-           boot: boot,
-           source:
-             Map.take(source, [:acquisition_id, :source_ref, :source_epoch, :descriptor_ref])
-         }}
-
-      {:error, _} ->
-        {:stop, :invalid_monitor_ledger}
+    with {:ok, ledger} <- load_ledger(file, boot),
+         :ok <- register_control(table, boot, ledger) do
+      {:ok,
+       %{
+         spool_owner: owner,
+         ledger: ledger,
+         table: table,
+         pending: nil,
+         boot: boot,
+         source: Map.take(source, [:acquisition_id, :source_ref, :source_epoch, :descriptor_ref])
+       }}
+    else
+      {:error, reason} -> {:stop, reason}
     end
   end
 
   defp initialize(_), do: {:stop, :invalid_monitor_options}
+
+  defp register_control(table, boot, ledger) do
+    :ets.insert(table, [
+      {:device_control, self()},
+      {:derived_config, boot, ledger["epoch"], ledger["gain"], 0}
+    ])
+
+    :ok
+  rescue
+    ArgumentError -> {:error, :session_unavailable}
+  end
 
   def load_ledger(file, boot) do
     case Spool.read_json(file, :missing) do
@@ -181,7 +190,10 @@ defmodule MedFabric.Handheld.DeviceControl do
 
   defp valid_entry?(_, _, _, _), do: false
 
-  def handle_info({:control, ticket}, state) do
+  def handle_info(message, state),
+    do: Diagnostics.protect("device_control", state, fn -> dispatch_info(message, state) end)
+
+  defp dispatch_info({:control, ticket}, state) do
     case control_slot(state.table) do
       {:ok, {^ticket, owner, wire, authority, operation}} ->
         process_control(state, ticket, owner, wire, authority, operation)
@@ -191,15 +203,15 @@ defmodule MedFabric.Handheld.DeviceControl do
     end
   end
 
-  def handle_info({:control_expired, ticket}, %{pending: %{ticket: ticket} = pending} = state) do
+  defp dispatch_info({:control_expired, ticket}, %{pending: %{ticket: ticket} = pending} = state) do
     if System.monotonic_time(:millisecond) >= pending.authority.deadline,
       do: reject(state, ticket, pending.owner, pending.wire, "expired"),
       else: {:noreply, state}
   end
 
-  def handle_info({:control_expired, _}, state), do: {:noreply, state}
+  defp dispatch_info({:control_expired, _}, state), do: {:noreply, state}
 
-  def handle_info({:batch_committed, ticket}, %{pending: %{ticket: ticket} = pending} = state) do
+  defp dispatch_info({:batch_committed, ticket}, %{pending: %{ticket: ticket} = pending} = state) do
     case :ets.lookup(state.table, :control) do
       [{:control, ^ticket, _, _, authority, :apply, boundary}] when is_map(boundary) ->
         with true <- current_authority?(state, authority),
@@ -242,8 +254,8 @@ defmodule MedFabric.Handheld.DeviceControl do
     end
   end
 
-  def handle_info({:batch_committed, _}, state), do: {:noreply, state}
-  def handle_info(_, state), do: {:noreply, state}
+  defp dispatch_info({:batch_committed, _}, state), do: {:noreply, state}
+  defp dispatch_info(_, state), do: {:noreply, state}
 
   defp reject(state, ticket, owner, wire, reason) do
     result = result(wire, state, "rejected", "unknown", reason)
@@ -262,7 +274,7 @@ defmodule MedFabric.Handheld.DeviceControl do
     ledger =
       put_in(state.ledger, ["cache", command["id"]], %{"command" => command, "result" => result})
 
-    Spool.write!(state.file, JSON.encode!(ledger))
+    :ok = Spool.write_metadata(state.spool_owner, "monitor.json", JSON.encode!(ledger))
     %{state | ledger: ledger}
   end
 
@@ -270,8 +282,8 @@ defmodule MedFabric.Handheld.DeviceControl do
     if state.pending && state.pending.ticket == ticket,
       do: Process.cancel_timer(state.pending.timer)
 
-    send(owner, {:med_ex_monitor, ticket, result})
     release(state.table, ticket)
+    send(owner, {:med_ex_monitor, ticket, result})
     {:noreply, %{state | pending: nil}}
   end
 
@@ -379,10 +391,8 @@ defmodule MedFabric.Handheld.DeviceControl do
   end
 
   defp release(table, ticket) do
-    case :ets.lookup(table, :control) do
-      [{:control, ^ticket, _, _, _, _, _} = item] -> :ets.delete_object(table, item)
-      _ -> :ok
-    end
+    :ets.select_delete(table, [{{:control, ticket, :_, :_, :_, :_, :_}, [], [true]}])
+    :ok
   rescue
     ArgumentError -> :ok
   end
@@ -395,6 +405,9 @@ defmodule MedFabric.Handheld.DeviceControl do
 
     :ets.delete(state.table, :device_control)
     :ok
+  rescue
+    # The Session owns ETS and may already have exited before its children.
+    ArgumentError -> :ok
   end
 
   defp command_cache(state, wire) do

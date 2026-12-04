@@ -38,13 +38,6 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
     end
   end
 
-  def unregister(id) do
-    if owner = Process.whereis(MedFabric.Exam.RootOwner),
-      do: DeviceRootLock.unregister_latest(owner, id)
-
-    :ok
-  end
-
   def publish(bind, spec, raw, preview_token \\ nil) do
     with {:ok, frame} <- FrameV1.decode(raw) do
       publish_ecg(bind, spec, frame)
@@ -103,8 +96,80 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
 
   def stop(context, enc, id, actor), do: S.stop(context.db, enc, id, actor)
 
-  def segment(context, enc, id, actor, digest, name, first, sha) when name in ["audio", "ecg"] do
-    with {:ok, manifest} <- AcquisitionManifest.promoted(context, enc, id, actor, digest),
+  @doc "Hold a root playback reservation through verified reads and synchronous local response handoff."
+  # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
+  def with_segment(context, enc, id, actor, digest, name, first, sha, respond_fun)
+      when name in ["audio", "ecg"] and is_function(respond_fun, 3) do
+    owner = context.root_owner
+    token = make_ref()
+    deadline = System.monotonic_time(:millisecond) + 1_000
+
+    try do
+      admitted =
+        try do
+          DeviceRootLock.acquire_playback(owner, token, deadline)
+        catch
+          :exit, _ -> {:error, :playback_busy}
+        end
+
+      case admitted do
+        :ok ->
+          read_segment(
+            %{
+              context: context,
+              enc: enc,
+              id: id,
+              actor: actor,
+              digest: digest,
+              name: name,
+              first: first,
+              sha: sha
+            },
+            respond_fun
+          )
+
+        _ ->
+          {:error, :playback_busy}
+      end
+    after
+      # The captured PID and token also cancel a call admitted after our timeout.
+      # A keep-alive HTTP owner need not die to return this reservation.
+      if is_pid(owner), do: send(owner, {:release_playback, self(), token})
+    end
+  end
+
+  # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
+  def with_segment(_, _, _, _, _, _, _, _, _), do: {:error, :unknown_stream}
+
+  defp read_segment(
+         %{
+           context: context,
+           enc: enc,
+           id: id,
+           actor: actor,
+           digest: digest,
+           name: name,
+           first: first,
+           sha: sha
+         },
+         respond_fun
+       ) do
+    case verified_segment(context, enc, id, actor, digest, name, first, sha) do
+      {:ok, {spec, segment, raw}} -> {:ok, respond_fun.(spec, segment, raw)}
+      error -> error
+    end
+  end
+
+  defp verified_segment(context, enc, id, actor, digest, name, first, sha) do
+    with {:ok, manifest} <-
+           AcquisitionManifest.promoted(
+             context,
+             enc,
+             id,
+             actor,
+             digest,
+             S.manifest_body_limit()
+           ),
          %{"index" => index, "digest" => index_digest} <- manifest["streams"][name],
          [row] <-
            Enum.filter(index["segments"], &(&1["first_sample"] == first and &1["sha256"] == sha)),
@@ -123,20 +188,23 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
            MedEx.Storage.File.read_verified_index(
              AcquisitionManifest.attempt_dir(context, id, name, index["fence"]),
              index_digest,
-             expected
+             expected,
+             16_777_216
            ),
          {:ok, raw} <-
            MedEx.Storage.File.read_verified_segment(verified, segment.first_sample, expected) do
-      {:ok, spec, segment, raw}
+      {:ok, {spec, segment, raw}}
     else
       _ -> {:error, :unverified_segment}
     end
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unverified_segment}
+  catch
+    :exit, _ -> {:error, :unverified_segment}
   end
 
-  def segment(_, _, _, _, _, _, _, _), do: {:error, :unknown_stream}
-
   def trace(spec, first, raw) do
-    bits = MedEx.StreamSpec.bytes_per_value(spec.encoding) * 8
+    bits = MedEx.SignalFormat.bytes_per_value(spec.encoding) * 8
     channels = length(spec.channels)
     channel = hd(spec.channels)
     rows = max(1, div(byte_size(raw) * 8, bits * channels))

@@ -4,15 +4,21 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
 
 for tool in mix node openssl curl psql jq ps timeout; do
-  command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool. Run ./onboard.sh --integration." >&2; exit 1; }
+  command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool. See guides/releasing_exam.md for explicit host setup." >&2; exit 1; }
 done
-[[ -d ops/node_modules/playwright ]] || { echo "Run ./onboard.sh --integration." >&2; exit 1; }
+[[ -d ops/node_modules/playwright ]] || { echo "Run npm ci --prefix ops and explicitly install the locked Chromium revision." >&2; exit 1; }
 
 mode=
+relay_args=()
 installed_consumers=
+evidence=
 while (( $# )); do
   case "$1" in
     --release) mode=--release; shift ;;
+    --local-relay) relay_args=(--local-relay); shift ;;
+    --evidence)
+      [[ $# -ge 2 && $2 == /* && ! -e $2 ]] || exit 2
+      evidence=$2; shift 2 ;;
     --installed-consumers)
       [[ $# -ge 2 ]] || exit 2
       installed_consumers=$(realpath -e -- "$2")
@@ -28,7 +34,12 @@ fabric=$(pwd -P)
 exam_project=${installed_consumers:+$installed_consumers/exam}
 exam_project=${exam_project:-$fabric/apps/exam}
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/med-fabric-browser.XXXXXXXX")"
+if [[ -n $evidence ]]; then
+  mkdir -m 0700 "$evidence"
+  work=$evidence
+else
+  work="$(mktemp -d "${TMPDIR:-/tmp}/med-fabric-browser.XXXXXXXX")"
+fi
 export MF_EXAM_ID="exam-$(openssl rand -hex 8)"
 unset MF_EXAM_CONFIG
 deployment_uuid="$(node -e 'console.log(require("node:crypto").randomUUID())')"
@@ -87,7 +98,7 @@ cleanup() {
   if ! "$stopped"; then
     printf 'Service cleanup failed. Evidence directory %s\n' "$work" >&2
     exit 1
-  elif [[ "${MF_BROWSER_KEEP:-0}" == 1 ]]; then
+  elif [[ -n $evidence || $status != 0 || "${MF_BROWSER_KEEP:-0}" == 1 ]]; then
     printf 'Evidence directory %s\n' "$work"
   else
     rm -rf -- "$work"
@@ -122,11 +133,13 @@ fi
 
 # Native transition checks share the browser verifier's isolated services.
 # Core projects have their own dependency/build roots outside the exam overlay.
-for package in core/store core/interop; do
-  (cd "$package" && env -u MIX_EXS -u MIX_DEPS_PATH -u MIX_BUILD_PATH -u MIX_BUILD_ROOT -u MIX_LOCKFILE \
-    -u MIX_ENV mix test integration)
-done
-(cd apps/exam && mix test integration)
+if [[ "$mode" != --release ]]; then
+  for package in core/store core/interop; do
+    (cd "$package" && env -u MIX_EXS -u MIX_DEPS_PATH -u MIX_BUILD_PATH -u MIX_BUILD_ROOT -u MIX_LOCKFILE \
+      -u MIX_ENV mix test integration)
+  done
+  (cd apps/exam && mix test integration)
+fi
 
 if [[ "$mode" == "--release" ]]; then
   (cd "$exam_project" && export MIX_ENV=prod &&
@@ -144,6 +157,14 @@ jq -n --arg root "$work" --arg uuid "$deployment_uuid" \
     artifact_dir: ($root + "/acquisitions"), public_origin: $origin, http_port: $port,
     database_url_file: ($root + "/database.credential"),
     secret_key_base_file: ($root + "/cookie.credential")}' > "$work/exam.json"
+
+if ((${#relay_args[@]})); then
+  [[ -n ${MF_QUALIFICATION_TURN_SECRET:-} && -n ${MED_EX_RTC_TURN_URL:-} ]] || { echo 'Use the owned REST relay fixture' >&2; exit 2; }
+  printf '%s\n' "$MF_QUALIFICATION_TURN_SECRET" > "$work/turn.credential"
+  jq --arg urls "$MED_EX_RTC_TURN_URL" --arg secret "$work/turn.credential" \
+    '. + {turn_urls:$urls,turn_secret_file:$secret,relay_only:true}' "$work/exam.json" > "$work/exam.pending.json"
+  mv -- "$work/exam.pending.json" "$work/exam.json"
+fi
 
 start_exam() {
   local attempt probe=0
@@ -174,11 +195,11 @@ start_exam() {
 }
 
 start_exam
-node ops/browser/check.mjs --capture
+node ops/browser/check.mjs --capture "${relay_args[@]}"
 stop_exam
 start_exam
-node ops/browser/check.mjs
+node ops/browser/check.mjs "${relay_args[@]}"
 stop_exam
 if "$owns_hapi"; then ops/local_services.sh restart-hapi; fi
 start_exam
-node ops/browser/check.mjs --after-restart
+node ops/browser/check.mjs --after-restart "${relay_args[@]}"

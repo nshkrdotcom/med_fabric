@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.5.0 - 2026-12-03
+
+- Replace physical capture with revision-4 inline chunks, exact predecessor
+  references and authenticated range playback; keep SQL, wire, receipt and spool
+  revision 3 and package versions unchanged.
+- Separate short authorization/projection transactions from every storage
+  barrier; enforce canonical acquisition/session/attempt lock order and an
+  explicit heartbeat NO KEY UPDATE mode. Retry completed 55P03 only once in the
+  failed phase's original budget.
+- Serialize open takeover and single-use effect authorization under the root
+  gate, preserve local deadlines through owner DOWN, and suppress late replies.
+- Extract pure root gate/ledger/control policies and cohesive Store authority,
+  effects, attempts and settlement helpers. Add reconciled automatic maintenance
+  with explicit durable receipt/predecessor/reader/frozen/unknown evidence pins.
+- Add actual chunk-fsync endpoint isolation, two-connection SQL ordering,
+  reclamation/restored-snapshot/cleanup-VM-crash regressions and production
+  per-operation timings. Runtime and installed qualification remain separate.
+
+
+- Adopt MedEx 0.6.0 shared signal, frame, planner and strict root/UID contracts;
+  remove duplicate host UID modules and migrate real ingestion/spool callers.
+- Inject Store control admission and route managed reads through the effect
+  pool while preserving authorization and exact transaction caller ownership.
+- Bound playback lifetime and file reads, reserve root capacity, reuse proved
+  unused settlement fences and carry absolute finalization deadlines through
+  mutation/reconciliation. Enforce the explicit serialized manifest body cap.
+- Require RTC 0.3.2 and complete Preview/Gateway close proofs with separate
+  cleanup budgets. Retain Opus 0.4.0 and atomically own Preview ticket rows.
+- Scope migration serialization to the target schema and preserve unknown
+  FHIR outcomes when transport raises after invocation.
+- Isolate independent tests with private owners and OTP trace sessions; keep
+  shared host, logging, environment and physical-volume tests serialized.
+- Fix explicit-context expiry; add deterministic fault, readiness and physical
+  ENOSPC harnesses without changing clinical, receipt or revision-3 schema rules.
+- Replace the versioned launcher with selected qualification and exact v3
+  provenance, independent installed consumers, native setup and local relay proof.
+- Keep original SVG, SQL and golden bytes. New dependency locks, Weld outputs,
+  runtime results and release qualification must be produced on the local host.
+
 ## 0.4.0 - 2026-12-01
 
 ### Breaking changes

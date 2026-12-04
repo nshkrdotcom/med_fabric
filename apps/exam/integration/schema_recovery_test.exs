@@ -1,8 +1,11 @@
-Code.require_file("support/fixtures.exs", __DIR__)
+Code.require_file("../test/support/integration_fixtures.exs", __DIR__)
+Code.require_file("../test/support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
+  # Uses fixed host names and hot-reloads source with SourceBarrier.
   use ExUnit.Case, async: false
 
+  alias MedEx.Storage.RootAuthority
   alias MedFabric.Domain.Evidence
   alias MedFabric.Domain.Review
   alias MedFabric.Exam.AcquisitionIngress
@@ -157,7 +160,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
 
     {:ok, %{root: owned_root, token: token}} =
       F.run_owned(fn ->
-        GenServer.call(c.root_owner, {:med_ex_root_ownership, c.artifact_dir})
+        RootAuthority.request(c.root_owner, c.artifact_dir)
       end)
 
     proof = %{
@@ -193,12 +196,70 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     assert {:ok, inventory} = inventory(c)
     assert {:ok, _} = reconcile(c, inventory.bytes, inventory.digest)
     {:ok, :ok} = Recovery.block(c.db, cut)
-    File.mkdir_p!(Path.join([root, "acquisitions-v3", String.duplicate("a", 64)]))
+    File.mkdir_p!(Path.join([root, "acquisitions-v4", String.duplicate("a", 64)]))
 
     assert {:error, :unaccounted_acquisition_artifacts} =
              reconcile(c, inventory.bytes, inventory.digest)
 
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
+  end
+
+  test "changed root authority at the locked restore boundary cannot mark deployment current", %{
+    tmp_dir: root
+  } do
+    c = F.context(root)
+    [[cut]] = AcquisitionSessions.rows(c.db, "SELECT pg_current_wal_lsn()::text", [])
+    {:ok, :ok} = Recovery.block(c.db, cut)
+    {:ok, inventory} = Recovery.inventory(c.db)
+
+    {:ok, authority} =
+      F.run_owned(fn ->
+        RootAuthority.request(c.root_owner, c.artifact_dir)
+      end)
+
+    proof = %{
+      root: authority.root,
+      root_owner: c.root_owner,
+      root_token: authority.token,
+      prefixes: [],
+      manifests: %{}
+    }
+
+    anchor = "    verify_artifacts!(tx, proof)\n    unless root_proof(proof) == :ok"
+
+    replacement =
+      "    verify_artifacts!(tx, proof)\n    MedFabric.SourceBarrier.pause(:locked_restore_root, :before)\n    unless root_proof(proof) == :ok"
+
+    MedFabric.SourceBarrier.with_source(Recovery, [{anchor, replacement}], fn ->
+      parent = self()
+
+      {worker, monitor} =
+        spawn_monitor(fn ->
+          receive do
+            :run -> :ok
+          end
+
+          send(
+            parent,
+            {:restored, self(),
+             Recovery.reconcile(c.db, inventory.bytes, inventory.digest, proof)}
+          )
+        end)
+
+      MedFabric.SourceBarrier.arm(:locked_restore_root, worker)
+      send(worker, :run)
+      assert_receive {:fabric_barrier, ^worker, :locked_restore_root, token, :before}, 1_000
+      :sys.replace_state(c.root_owner, fn state -> %{state | token: make_ref()} end)
+
+      try do
+        send(worker, {:fabric_continue, token})
+        assert_receive {:restored, ^worker, {:error, :root_ownership_unverified}}, 2_000
+        assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}, 1_000
+        assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
+      after
+        :sys.replace_state(c.root_owner, fn state -> %{state | token: authority.token} end)
+      end
+    end)
   end
 
   test "an older coherent database cannot omit a later native observation, intent and possibly sent request",
@@ -239,7 +300,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
         version: FhirClient.mapping_version(),
         resource: resource,
         bytes: bytes,
-        fingerprint: AcquisitionSessions.hash(bytes),
+        fingerprint: MedEx.Serialization.sha256(bytes),
         qualified: false,
         qualification_ref: nil
       })

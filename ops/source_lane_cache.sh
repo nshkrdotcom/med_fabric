@@ -50,7 +50,7 @@ reuse_lane() {
     IO.puts(MedFabric.BuildSources.build_identity())
     IO.puts(MedFabric.BuildSources.registry_identity())
   ')
-  key=$(printf '%s\n%s\n%s\n' "$identities" "$(lane_digest "$scratch")" "$MED_EX_SOURCE" |
+  key=$(printf '%s\n%s\n%s\n' "$identities" "$(lane_digest "$scratch")" "$MED_EX_SOURCE:$MF_SOURCE_QC_CONTEXT" |
     sha256sum | cut -d' ' -f1)
   lock_lane
   if [[ -f "$entry/.lane-receipt" && ! -L "$entry/.lane-receipt" ]] &&

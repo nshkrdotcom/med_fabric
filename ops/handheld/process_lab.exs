@@ -26,42 +26,47 @@ defmodule MedFabric.Acceptance.ProcessLab do
     directory = Process.get({__MODULE__, :directory})
     log = Path.join([directory, "logs", "#{number}-#{name}.log"])
     pidfile = log <> ".pid"
-    executable = System.find_executable(executable) || raise("Missing prerequisite #{executable}")
-    setsid = System.find_executable("setsid") || raise("Missing setsid")
-    shell = System.find_executable("sh") || raise("Missing sh")
-    # A noninteractive supervisor shell remains outside the child's session.
-    # Its asynchronous child is not a process-group leader, so setsid can
-    # exec without forking. Shell wait preserves normal exit statuses and
-    # reports signal termination as 128 + signal.
-    supervisor = ~S(setsid=$1; shift; "$setsid" "$@" & child=$!; wait "$child"; exit "$?")
+    started = System.monotonic_time(:millisecond)
+    File.mkdir_p!(Path.dirname(log))
 
-    command =
-      "umask 077; printf '%s\\n' \"$$\" > \"$1\"; log=$2; shift 2; exec \"$@\" >\"$log\" 2>&1 </dev/null"
+    File.write!(
+      log <> ".command.json",
+      JSON.encode_to_iodata!(%{
+        name: name,
+        cwd: cwd,
+        command: sanitize([executable | args]),
+        started_monotonic_ms: started,
+        status: "incomplete"
+      }),
+      [:exclusive, :sync]
+    )
+
+    executable = System.find_executable(executable) || raise("Missing prerequisite #{executable}")
+    python = System.find_executable("python3") || raise("Missing python3")
+    supervisor = Path.expand("../../build_support/qualification_process.py", __DIR__)
+    seconds = min(5400, max(1, div(Process.get({__MODULE__, :deadline}) - started, 1000)))
 
     port =
-      Port.open({:spawn_executable, shell}, [
+      Port.open({:spawn_executable, python}, [
         :binary,
         :exit_status,
         :stderr_to_stdout,
         {:cd, cwd},
         {:args,
-         [
-           "-c",
-           supervisor,
-           "lab-supervisor",
-           setsid,
-           shell,
-           "-c",
-           command,
-           "lab",
-           pidfile,
-           log,
-           executable | args
-         ]},
+         [supervisor, "--pidfile", pidfile, "--log", log, to_string(seconds), executable | args]},
         {:env, port_env(env)}
       ])
 
-    child = %{name: name, port: port, log: log, pidfile: pidfile}
+    child = %{
+      name: name,
+      port: port,
+      log: log,
+      pidfile: pidfile,
+      started: started,
+      command: sanitize([executable | args]),
+      cwd: cwd
+    }
+
     Process.put({__MODULE__, :children}, [child | children])
     # A fast command may exit before the next poll, but must have written PID.
     pid =
@@ -126,18 +131,83 @@ defmodule MedFabric.Acceptance.ProcessLab do
   end
 
   def await!(child, timeout) do
-    wait!(
-      fn ->
-        case status(child) do
-          nil -> false
-          code -> {:done, code}
+    deadline =
+      min(
+        System.monotonic_time(:millisecond) + timeout,
+        Process.get({__MODULE__, :deadline}, :infinity)
+      )
+
+    await_exit!(child, deadline)
+  end
+
+  defp await_exit!(child, deadline) do
+    case status(child) do
+      nil ->
+        remaining = deadline - System.monotonic_time(:millisecond)
+        if remaining <= 0, do: raise("Deadline expired: #{child.name} exit")
+
+        receive do
+          message ->
+            observe(message)
+            await_exit!(child, deadline)
+        after
+          remaining -> raise "Deadline expired: #{child.name} exit"
         end
-      end,
-      timeout,
-      nil,
-      "#{child.name} exit"
+
+      code ->
+        code
+    end
+  end
+
+  def observe(:mf_lab_interrupt), do: raise("Acceptance interrupted")
+
+  def observe({port, {:exit_status, status}}) when is_port(port) do
+    Process.put(
+      {__MODULE__, :statuses},
+      Map.put(Process.get({__MODULE__, :statuses}, %{}), port, status)
     )
-    |> elem(1)
+
+    child = Enum.find(children(), &(&1.port == port))
+
+    if child do
+      File.write!(
+        child.log <> ".result.json",
+        JSON.encode_to_iodata!(%{
+          name: child.name,
+          command: child.command,
+          cwd: child.cwd,
+          exit: status,
+          signal: if(status in 129..192, do: status - 128),
+          elapsed_ms: System.monotonic_time(:millisecond) - child.started,
+          cleanup: if(status == 125, do: "unknown", else: "complete"),
+          log: Path.basename(child.log)
+        }),
+        [:sync]
+      )
+    end
+
+    :ok
+  end
+
+  def observe({port, {:data, bytes}}) when is_port(port) do
+    child = Enum.find(children(), &(&1.port == port))
+    if child, do: File.write!(child.log <> ".supervisor.log", bytes, [:append])
+
+    :ok
+  end
+
+  def observe({:EXIT, port, _}) when is_port(port), do: :ok
+  def observe(_), do: :ok
+
+  defp sanitize(args) do
+    args
+    |> Enum.map_reduce(false, fn arg, hide ->
+      {if(hide,
+         do: "[REDACTED]",
+         else: String.replace(arg, ~r{(https?://)[^/@[:space:]]+@}, "\\1[REDACTED]@")
+       ), Regex.match?(~r/\A--?(password|secret|token|credential|key)\z/i, arg)}
+    end)
+    |> elem(0)
   end
 
   def wait!(fun, timeout, child \\ nil, label \\ "readiness/evidence") do
@@ -181,15 +251,12 @@ defmodule MedFabric.Acceptance.ProcessLab do
         Process.put({__MODULE__, :interrupted}, true)
         drain()
 
-      {port, {:exit_status, status}} when is_port(port) ->
-        Process.put(
-          {__MODULE__, :statuses},
-          Map.put(Process.get({__MODULE__, :statuses}, %{}), port, status)
-        )
-
+      {port, {:exit_status, _status}} = message when is_port(port) ->
+        observe(message)
         drain()
 
-      {port, {:data, _bytes}} when is_port(port) ->
+      {port, {:data, _bytes}} = message when is_port(port) ->
+        observe(message)
         drain()
 
       {:EXIT, port, _reason} when is_port(port) ->
@@ -260,13 +327,15 @@ defmodule MedFabric.Acceptance.ProcessLab do
   defp do_exit(child, deadline) do
     case status(child) do
       nil ->
-        if System.monotonic_time(:millisecond) >= deadline,
-          do: nil,
-          else:
-            (
-              Process.sleep(25)
-              do_exit(child, deadline)
-            )
+        remaining = max(0, deadline - System.monotonic_time(:millisecond))
+
+        receive do
+          message ->
+            observe(message)
+            do_exit(child, deadline)
+        after
+          remaining -> nil
+        end
 
       code ->
         code
@@ -279,7 +348,13 @@ defmodule MedFabric.Acceptance.ProcessLab do
     failures =
       Enum.flat_map(children(), fn child ->
         try do
-          if Map.has_key?(child, :pid), do: stop!(child, "TERM"), else: Port.close(child.port)
+          if Map.has_key?(child, :pid) do
+            code = stop!(child, "TERM")
+            if code == 125, do: raise("Unknown descendant cleanup")
+          else
+            Port.close(child.port)
+          end
+
           []
         rescue
           _ -> [child.name]
@@ -293,7 +368,16 @@ defmodule MedFabric.Acceptance.ProcessLab do
 
   def evidence do
     Enum.map(Enum.reverse(children()), fn child ->
-      %{name: child.name, pid: child[:pid], exit: status(child), log: Path.basename(child.log)}
+      %{
+        name: child.name,
+        pid: child[:pid],
+        exit: status(child),
+        log: Path.basename(child.log),
+        command: child.command,
+        cwd: child.cwd,
+        elapsed_ms: System.monotonic_time(:millisecond) - child.started,
+        cleanup: if(status(child) in [nil, 125], do: "unknown", else: "complete")
+      }
     end)
   end
 end

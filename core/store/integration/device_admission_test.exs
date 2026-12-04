@@ -1,7 +1,8 @@
 Code.require_file("support/fixture.exs", __DIR__)
 
 defmodule MedFabric.Store.DeviceAdmissionTest do
-  use ExUnit.Case, async: false
+  # Each fixture owns its schema, deployment UUID and unnamed database pool.
+  use ExUnit.Case, async: true
   alias MedEx.Serialization
 
   alias MedFabric.Store.{
@@ -185,7 +186,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
                    hello["boot"],
                    "Synthetic anterior site",
                    hello["descriptors"],
-                   AcquisitionSessions.hash("initial_fixture_lease")
+                   MedEx.Serialization.sha256("initial_fixture_lease")
                  ]
                )
 
@@ -235,7 +236,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
 
     record = fn ->
       assert {:ok, ^receipt} =
-               AcquisitionSessions.scoped(c.db, bind, fn tx, _ ->
+               AcquisitionSessions.settlement(c.db, bind.id, fn tx, _ ->
                  AcquisitionSessions.record_receipt(tx, attempt.fence, receipt)
                end)
 
@@ -345,7 +346,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
                "SELECT bool_and(query=$2) FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid))",
                [
                  backend,
-                 "SELECT patient_actor,clinician_actor,closed_at FROM encounters WHERE id=$1 FOR UPDATE"
+                 "SELECT state,source_kind,principal,profile,parent_acquisition_id FROM acquisitions WHERE id=$1 FOR UPDATE"
                ]
              )
 

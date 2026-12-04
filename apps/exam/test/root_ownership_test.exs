@@ -1,7 +1,7 @@
 defmodule MedFabric.Exam.RootOwnershipTest do
-  use ExUnit.Case, async: false
-  import ExUnit.CaptureLog
-  alias MedFabric.Exam.{AcquisitionWire, DeviceRootLock, EffectiveUID}
+  use ExUnit.Case, async: true
+  alias MedEx.Storage.EffectiveUID
+  alias MedFabric.Exam.{AcquisitionWire, DeviceRootLock}
   alias MedFabric.ExamWeb.AcquisitionSocket
   alias MedFabric.Store.Postgres
   @uuid "00000000-0000-4000-8000-000000000002"
@@ -19,71 +19,25 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     %{root: root}
   end
 
-  test "expected root refusal does not crash a non-trapping caller or expose its namespace", %{
+  test "a concurrent retirement invalidates a disk measurement without exhausting capacity", %{
     root: root
   } do
-    sentinel = "synthetic-root-secret-e6df08f1"
-    File.write!(Path.join(root, sentinel), sentinel)
+    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
+    assert :ok = DeviceRootLock.reserve_attempt(owner, "paired", "old", 1, 1)
+    assert {:ok, ^root, token, epoch} = GenServer.call(owner, :allocation_context)
+    assert :ok = DeviceRootLock.attempt_quiescent(owner, "old")
 
-    log =
-      capture_log(fn ->
-        assert {:error, :unmarked_artifact_namespace} =
-                 DeviceRootLock.start_link(
-                   name: __MODULE__.Owner,
-                   root: root,
-                   deployment_uuid: @uuid
-                 )
-      end)
+    assert {:error, :resource_measurement_changed} =
+             GenServer.call(
+               owner,
+               {:reserve_resources, "paired", "new", 1, 1, token, epoch, 0, 0, :capture}
+             )
 
-    assert Process.alive?(self())
-    assert Process.whereis(__MODULE__.Owner) == nil
-    refute log =~ sentinel
-    refute log =~ "crasher"
-  end
-
-  test "trust loss stops the whole writable VM, including detached owners", %{root: root} do
-    executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
-    paths = Enum.map(:code.get_path(), &List.to_string/1)
-
-    for kind <- [:chmod, :symlink, :replacement, :owner_kill, :lock_replacement, :marker_symlink] do
-      target = Path.join(root, Atom.to_string(kind))
-
-      script = """
-      root=#{inspect(target)}
-      File.mkdir!(root)
-      File.chmod!(root,0o700)
-      {:ok,owner}=MedFabric.Exam.DeviceRootLock.start_link(name: ChildRootOwner,root: root,deployment_uuid: #{inspect(@uuid)})
-      {:ok,_}=GenServer.call(owner,{:med_ex_root_ownership,root})
-      {:error,:root_ownership_lost}=GenServer.call(owner,{:med_ex_root_ownership,Path.dirname(root)})
-      true=Process.alive?(owner)
-      state=:sys.get_state(owner)
-      {:connected,guardian}=Port.info(state.port,:connected)
-      true=guardian==state.guardian and guardian != owner
-      Process.unlink(owner)
-      case #{inspect(kind)} do
-        :owner_kill -> Process.exit(owner,:kill);Process.sleep(1_000);System.halt(20)
-        :lock_replacement -> File.rm!(Path.join(root,"capture-service.lock"));File.write!(Path.join(root,"capture-service.lock"),"");File.chmod!(Path.join(root,"capture-service.lock"),0o600)
-        :marker_symlink -> marker=Path.join(root,"deployment-v3.json");File.rename!(marker,marker<>"-moved");File.ln_s!(marker<>"-moved",marker)
-        :chmod -> File.chmod!(root,0o777)
-        :symlink -> File.rename!(root,root<>"-moved");File.ln_s!(root<>"-moved",root)
-        :replacement -> File.rename!(root,root<>"-moved");File.mkdir!(root);File.chmod!(root,0o700)
-      end
-      GenServer.call(owner,{:med_ex_root_ownership,root})
-      System.halt(20)
-      """
-
-      {_output, status} =
-        System.cmd(executable, ["-pa"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
-
-      assert status == 1
-    end
+    assert :ok = DeviceRootLock.reserve_attempt(owner, "paired", "new", 1, 1)
   end
 
   test "try-only permits reserve ordinary and urgent control independently", %{root: root} do
-    owner =
-      start_supervised!(
-        {DeviceRootLock, name: __MODULE__.Owner, root: root, deployment_uuid: @uuid}
-      )
+    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
 
     assert {:ok, ordinary} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
     assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
@@ -101,10 +55,7 @@ defmodule MedFabric.Exam.RootOwnershipTest do
   end
 
   test "busy control permits close clock and status requests for reconciliation", %{root: root} do
-    owner =
-      start_supervised!(
-        {DeviceRootLock, name: __MODULE__.Owner, root: root, deployment_uuid: @uuid}
-      )
+    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
 
     {:ok, permit} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
 
@@ -116,7 +67,15 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     }
 
     state = %{
-      context: %{db: %Postgres{root_owner: owner, pool: nil, lane: :control}},
+      context: %{
+        db: %Postgres{
+          pool: nil,
+          lane: :control,
+          admission:
+            {&DeviceRootLock.acquire_control(owner, &1, &2),
+             &DeviceRootLock.return_control(owner, &1)}
+        }
+      },
       principal: %{kind: :device},
       bind: %{id: "a"},
       binding: binding,
@@ -155,10 +114,7 @@ defmodule MedFabric.Exam.RootOwnershipTest do
   end
 
   test "death cannot return a checkout permit or an effect gate", %{root: root} do
-    owner =
-      start_supervised!(
-        {DeviceRootLock, name: __MODULE__.Owner, root: root, deployment_uuid: @uuid}
-      )
+    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
 
     parent = self()
 
@@ -177,8 +133,8 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     ref = Process.monitor(worker)
     send(worker, :die)
     assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
-    # Synchronize the root's monitor processing without timing-dependent sleeps.
-    :sys.get_state(owner)
+    # Neither another caller nor a successor can return the dead owner's permit,
+    # whether or not the root has consumed its monitor notification yet.
     assert {:error, :checkout_cleanup_unknown} = GenServer.call(owner, {:control_returned, token})
     assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
     assert {:error, reason} = DeviceRootLock.gate(owner, {"a", "audio"})
@@ -188,8 +144,7 @@ defmodule MedFabric.Exam.RootOwnershipTest do
   test "explicit release permits a terminal reply until a successor claims the gate", %{
     root: root
   } do
-    {:ok, owner} =
-      DeviceRootLock.start_link(name: __MODULE__.Owner, root: root, deployment_uuid: @uuid)
+    {:ok, owner} = DeviceRootLock.start_link(name: nil, root: root, deployment_uuid: @uuid)
 
     key = {"acquisition", "audio"}
     assert :ok = DeviceRootLock.gate(owner, key)

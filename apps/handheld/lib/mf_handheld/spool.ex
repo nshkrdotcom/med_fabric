@@ -1,12 +1,14 @@
 defmodule MedFabric.Handheld.Spool do
   @moduledoc "One OS-locked spool: synchronized source records and canonical durable receipts precede reclamation."
-  use GenServer, restart: :temporary
+  use GenServer, restart: :temporary, shutdown: 35_000
   import Bitwise, only: [band: 2]
   alias MedEx.{Receipt, Serialization, StreamCursor, StreamSpec}
-  alias MedFabric.Handheld.{Diagnostics, EffectiveUID}
-  alias MedFabric.Handheld.Spool.{Batch, Plan}
+  alias MedEx.Storage.EffectiveUID
+  alias MedFabric.Handheld.Diagnostics
+  alias MedFabric.Handheld.Spool.{Batch, Metadata, Plan}
   @namespace %{"schema" => "mf_handheld.spool", "revision" => 3}
-  @max_records 100_000
+  @max_records Metadata.max_records()
+  @root_metadata ~w(identity.json source_started.json result.json inventory.json monitor.json provisional.bin)
 
   def start_link(opts) do
     case GenServer.start_link(__MODULE__, {self(), opts}) do
@@ -15,45 +17,52 @@ defmodule MedFabric.Handheld.Spool do
     end
   end
 
-  def ownership(pid, queue), do: GenServer.call(pid, {:ownership, queue})
-  def subscribe(pid, stream, binding), do: GenServer.call(pid, {:subscribe, stream, binding})
-  def snapshot(pid, token), do: GenServer.call(pid, {:snapshot, token})
-  def read_batch(pid, stream, key), do: GenServer.call(pid, {:read_batch, stream, key}, 30_000)
+  def ownership(pid, queue), do: call(pid, {:ownership, queue})
+  def subscribe(pid, stream, binding), do: call(pid, {:subscribe, stream, binding})
+  def snapshot(pid, token), do: call(pid, {:snapshot, token})
+  def read_batch(pid, stream, key), do: call(pid, {:read_batch, stream, key}, 30_000)
 
-  def register(pid, spec), do: GenServer.call(pid, {:register, spec}, 30_000)
+  def register(pid, spec), do: call(pid, {:register, spec}, 30_000)
 
   def put(pid, "events", sequence, bytes),
-    do: GenServer.call(pid, {:event, sequence, bytes}, 30_000)
+    do: call(pid, {:event, sequence, bytes}, 30_000)
 
   def put_batch_and_advance(pid, root, stream, items, timeout \\ 30_000),
     do: spool_call(pid, {:batch, root, stream, items}, stream, timeout)
 
-  def watermark(pid, stream), do: GenServer.call(pid, {:watermark, stream})
+  def watermark(pid, stream), do: call(pid, {:watermark, stream})
 
   def persist_watermark(pid, stream),
-    do: GenServer.call(pid, {:persist_watermark, stream}, 30_000)
+    do: call(pid, {:persist_watermark, stream}, 30_000)
 
   def finish_source(pid, stream, sequence, sample, interruption),
-    do: GenServer.call(pid, {:finish_source, stream, sequence, sample, interruption}, 30_000)
+    do: call(pid, {:finish_source, stream, sequence, sample, interruption}, 30_000)
 
-  def get(pid, stream, position), do: GenServer.call(pid, {:get, stream, position})
+  def get(pid, stream, position), do: call(pid, {:get, stream, position})
 
   def activate(pid, stream, spec, reply),
-    do: GenServer.call(pid, {:activate, stream, spec, reply}, 30_000)
+    do: call(pid, {:activate, stream, spec, reply}, 30_000)
 
   def ack(pid, stream, binding, receipt),
     do: spool_call(pid, {:ack, stream, binding, receipt}, stream, 30_000)
 
-  def invalidate(pid, binding), do: GenServer.call(pid, {:invalidate, binding})
-  def event_activate(pid, binding), do: GenServer.call(pid, {:event_activate, binding})
+  def invalidate(pid, binding), do: call(pid, {:invalidate, binding})
+  def event_activate(pid, binding), do: call(pid, {:event_activate, binding})
 
   def event_ack(pid, binding, sequence, id, digest),
-    do: GenServer.call(pid, {:event_ack, binding, sequence, id, digest}, 30_000)
+    do: call(pid, {:event_ack, binding, sequence, id, digest}, 30_000)
 
   def event_seal(pid, binding, inventory),
-    do: GenServer.call(pid, {:event_seal, binding, inventory}, 30_000)
+    do: call(pid, {:event_seal, binding, inventory}, 30_000)
 
-  def stats(pid), do: GenServer.call(pid, :stats)
+  def stats(pid), do: call(pid, :stats)
+
+  def write_metadata(pid, name, bytes),
+    do: call(pid, {:write_metadata, name, bytes}, 30_000)
+
+  def append_trace(pid, bytes), do: call(pid, {:append_trace, bytes}, 2_000)
+
+  def format_status(status), do: Diagnostics.format_status(status)
 
   def init({caller, opts}) do
     Process.flag(:trap_exit, true)
@@ -72,11 +81,8 @@ defmodule MedFabric.Handheld.Spool do
     case opts[:root_owner] do
       owner when is_pid(owner) ->
         with true <- is_binary(opts[:root]) and opts[:queue] in ["audio", "ecg", "events"],
-             {:ok, ownership} <- ownership(owner, opts[:queue]),
-             true <- Path.expand(opts[:root]) == ownership.root,
-             true <- opts[:queue] in ["audio", "ecg", "events"] do
+             {:ok, ownership} <- ownership(owner, opts[:queue]) do
           Process.monitor(owner)
-
           initialize_child(ownership, owner, opts)
         else
           _ -> {:stop, :invalid_spool_owner}
@@ -91,17 +97,26 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp initialize_child(ownership, owner, opts) do
-    case initialize(
-           Map.merge(ownership, %{
-             root_owner: owner,
-             owns_lock: false,
-             queue: opts[:queue],
-             record_limit: opts[:record_limit] || @max_records
-           }),
-           opts[:limit] || 67_108_864
-         ) do
-      {:ok, state} -> {:ok, state}
-      {:error, reason} -> {:stop, reason}
+    ownership =
+      Map.merge(ownership, %{
+        root_owner: owner,
+        owns_lock: false,
+        queue: opts[:queue],
+        record_limit: opts[:record_limit] || @max_records
+      })
+
+    result =
+      if Path.expand(opts[:root]) == ownership.root,
+        do: initialize(ownership, opts[:limit] || 67_108_864),
+        else: {:error, :invalid_spool_owner}
+
+    case result do
+      {:ok, state} ->
+        {:ok, state}
+
+      {:error, reason} ->
+        queue_quiescent(ownership)
+        {:stop, reason}
     end
   end
 
@@ -114,10 +129,15 @@ defmodule MedFabric.Handheld.Spool do
          :ok <- prepare_root(root, uid),
          {:ok, %{major_device: device, inode: inode}} <- File.lstat(root),
          {:ok, owner} <- lock(root) do
+      {guardian, guardian_ref, guardian_token} = transfer_lock(owner)
+
       ownership = %{
         root: Path.expand(root),
         root_identity: {device, inode},
         owner: owner,
+        guardian: guardian,
+        guardian_ref: guardian_ref,
+        guardian_token: guardian_token,
         uid: uid,
         root_owner: self(),
         owns_lock: true,
@@ -125,14 +145,14 @@ defmodule MedFabric.Handheld.Spool do
         record_limit: opts[:record_limit] || @max_records
       }
 
-      initialize_owned_root(ownership, owner, limit)
+      initialize_owned_root(ownership, limit)
     else
       {:error, reason} -> {:stop, reason}
       _ -> {:stop, :invalid_spool_options}
     end
   end
 
-  defp initialize_owned_root(ownership, owner, limit) do
+  defp initialize_owned_root(ownership, limit) do
     result =
       if ownership.queue in ["root", "audio", "ecg", "events"] and owned_root?(ownership),
         do: initialize(ownership, limit),
@@ -143,9 +163,23 @@ defmodule MedFabric.Handheld.Spool do
         {:ok, state}
 
       {:error, reason} ->
-        release_lock(owner)
+        release_lock(ownership)
         {:stop, reason}
     end
+  end
+
+  defp call(pid, request, timeout \\ 5_000) do
+    GenServer.call(pid, request, timeout)
+  catch
+    :exit, failure ->
+      reason =
+        case failure do
+          {reason, {GenServer, :call, _}} -> reason
+          reason -> reason
+        end
+
+      Diagnostics.warning("spool_call", reason, __STACKTRACE__)
+      exit(Diagnostics.shutdown_reason(reason))
   end
 
   defp spool_call(pid, request, stream, timeout) do
@@ -154,7 +188,7 @@ defmodule MedFabric.Handheld.Spool do
     if observer && timing_sample?(elem(request, 0)) do
       started = System.monotonic_time(:microsecond)
 
-      case GenServer.call(pid, {:timed, request}, timeout) do
+      case call(pid, {:timed, request}, timeout) do
         {:timed, reply, entered, finished} ->
           observer.(stream, elem(request, 0), entered - started, finished - entered)
           reply
@@ -163,7 +197,7 @@ defmodule MedFabric.Handheld.Spool do
           reply
       end
     else
-      GenServer.call(pid, request, timeout)
+      call(pid, request, timeout)
     end
   end
 
@@ -190,9 +224,11 @@ defmodule MedFabric.Handheld.Spool do
   def handle_call(request, from, state), do: dispatch_call(request, from, state)
 
   defp dispatch_call(request, from, state) do
-    if owned_root?(state),
-      do: handle_owned_call(request, from, state),
-      else: {:stop, :normal, {:error, :unsafe_spool_root}, state}
+    Diagnostics.protect("spool", state, fn ->
+      if owned_root?(state),
+        do: handle_owned_call(request, from, state),
+        else: {:stop, :normal, {:error, :unsafe_spool_root}, state}
+    end)
   end
 
   defp owned_root?(state) do
@@ -215,11 +251,12 @@ defmodule MedFabric.Handheld.Spool do
     case state.queue_owners[queue] do
       nil ->
         ref = Process.monitor(pid)
-        next = %{state | queue_owners: Map.put(state.queue_owners, queue, {pid, ref})}
-        {:reply, {:ok, Map.take(state, [:root, :root_identity, :owner, :uid])}, next}
+        token = make_ref()
+        next = %{state | queue_owners: Map.put(state.queue_owners, queue, {pid, ref, token})}
+        {:reply, {:ok, queue_ownership(state, token)}, next}
 
-      {^pid, _} ->
-        {:reply, {:ok, Map.take(state, [:root, :root_identity, :owner, :uid])}, state}
+      {^pid, _, token} ->
+        {:reply, {:ok, queue_ownership(state, token)}, state}
 
       _ ->
         {:reply, {:error, :queue_already_owned}, state}
@@ -251,7 +288,9 @@ defmodule MedFabric.Handheld.Spool do
   rescue
     error in [File.Error, MatchError, ArgumentError] ->
       Diagnostics.warning("spool_batch_#{name}", error, __STACKTRACE__)
-      {:stop, :local_outcome_unknown, {:error, :outcome_unknown}, state}
+
+      {:stop, Diagnostics.shutdown_reason(:local_outcome_unknown), {:error, :outcome_unknown},
+       state}
   end
 
   defp handle_owned_call({:batch, _, _, _}, _, state),
@@ -488,20 +527,42 @@ defmodule MedFabric.Handheld.Spool do
   defp handle_owned_call(:stats, _, state),
     do: {:reply, Map.take(state, [:bytes, :maximum, :limit, :reclamation_visits]), state}
 
+  defp handle_owned_call({:write_metadata, name, bytes}, _, %{owns_lock: true} = state)
+       when name in @root_metadata and is_binary(bytes) do
+    path = Path.join(state.root, name)
+
+    if byte_size(bytes) <= Metadata.limit(path) do
+      write!(path, bytes)
+      {:reply, :ok, state}
+    else
+      {:reply, {:error, :metadata_limit}, state}
+    end
+  end
+
+  defp handle_owned_call({:append_trace, bytes}, _, %{owns_lock: true} = state)
+       when is_binary(bytes) and byte_size(bytes) <= 512 do
+    result = File.write(Path.join(state.root, "monitor-truth.jsonl"), bytes, [:append])
+    {:reply, result, state}
+  end
+
   defp handle_owned_call(_, _, state), do: {:reply, {:error, :invalid_spool_operation}, state}
+
+  defp queue_ownership(state, token),
+    do: state |> Map.take([:root, :root_identity, :owner, :uid]) |> Map.put(:queue_token, token)
 
   defp initialize(%{root: root} = ownership, limit) do
     namespace = Path.join(root, "namespace.json")
 
     with true <-
-           is_integer(limit) and limit in 1..536_870_912 and ownership.record_limit in 1..100_000,
+           is_integer(limit) and limit in 1..536_870_912 and
+             ownership.record_limit in 1..@max_records,
          :ok <- namespace(root, namespace),
          :ok <-
            if(ownership.owns_lock,
              do:
                clean_staging(
                  root,
-                 ~r/\A(?:identity|source_started|result|inventory|monitor)\.json\.tmp\.[A-Za-z0-9_-]{16}\z/
+                 ~r/\A(?:(?:identity|source_started|result|inventory|monitor)\.json|provisional\.bin)\.tmp\.[A-Za-z0-9_-]{16}\z/
                ),
              else: :ok
            ),
@@ -1188,18 +1249,34 @@ defmodule MedFabric.Handheld.Spool do
     do: {:noreply, %{state | subscription: nil}}
 
   def handle_info({:DOWN, _, :process, owner, _}, %{root_owner: owner, owns_lock: false} = state),
-    do: {:stop, :spool_lock_lost, state}
+    do: {:stop, Diagnostics.shutdown_reason(:spool_lock_lost), state}
 
-  def handle_info({:DOWN, ref, :process, pid, _}, %{owns_lock: true} = state) do
-    owners = Map.reject(state.queue_owners, fn {_, owner} -> owner == {pid, ref} end)
-    {:noreply, %{state | queue_owners: owners}}
+  def handle_info({:DOWN, ref, :process, _, _}, %{guardian_ref: ref}),
+    do: System.halt(1)
+
+  def handle_info({:queue_quiescent, queue, pid, token}, %{owns_lock: true} = state) do
+    case state.queue_owners[queue] do
+      {^pid, ref, ^token} ->
+        Process.demonitor(ref, [:flush])
+        {:noreply, %{state | queue_owners: Map.delete(state.queue_owners, queue)}}
+
+      _ ->
+        {:noreply, state}
+    end
   end
 
-  def handle_info({port, {:exit_status, _}}, %{owner: port} = state),
-    do: {:stop, :spool_lock_lost, state}
+  def handle_info({:DOWN, ref, :process, pid, _}, %{owns_lock: true} = state) do
+    if Enum.any?(state.queue_owners, fn {_, {owner, monitor, _}} ->
+         owner == pid and monitor == ref
+       end),
+       do: System.halt(1)
 
-  def handle_info({:EXIT, port, _}, %{owner: port} = state),
-    do: {:stop, :spool_lock_lost, state}
+    {:noreply, state}
+  end
+
+  def handle_info({port, {:exit_status, _}}, %{owner: port}), do: System.halt(1)
+
+  def handle_info({:EXIT, port, _}, %{owner: port}), do: System.halt(1)
 
   def handle_info(_, state), do: {:noreply, state}
 
@@ -1259,9 +1336,11 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   def read_json(path, default) do
+    limit = Metadata.limit(path)
+
     case File.lstat(path) do
-      {:ok, %{type: :regular, size: size}} when size <= 4_194_304 ->
-        decode_metadata!(path)
+      {:ok, %{type: :regular, size: size}} when size <= limit ->
+        read_metadata!(path, limit)
 
       {:error, :enoent} ->
         default
@@ -1274,7 +1353,7 @@ defmodule MedFabric.Handheld.Spool do
     end
   end
 
-  def write!(path, bytes) do
+  defp write!(path, bytes) do
     tmp = stage!(path, bytes)
 
     try do
@@ -1307,26 +1386,23 @@ defmodule MedFabric.Handheld.Spool do
   defp stage!(path, bytes) do
     File.mkdir_p!(Path.dirname(path))
     tmp = path <> ".tmp." <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
-    {:ok, fd} = :file.open(String.to_charlist(tmp), [:write, :raw, :binary, :exclusive])
 
-    try do
+    File.open!(tmp, [:write, :raw, :binary, :exclusive], fn fd ->
       File.chmod!(tmp, 0o600)
-      :ok = :file.write(fd, bytes)
-      :ok = :file.sync(fd)
-      tmp
-    after
-      :file.close(fd)
-    end
+
+      with :ok <- :file.write(fd, bytes),
+           :ok <- :file.sync(fd) do
+        tmp
+      else
+        {:error, reason} ->
+          File.rm(tmp)
+          raise File.Error, reason: reason, action: "stage spool record", path: tmp
+      end
+    end)
   end
 
   defp sync_dir!(dir) do
-    {:ok, fd} = :file.open(String.to_charlist(dir), [:read, :raw, :directory])
-
-    try do
-      :ok = :file.sync(fd)
-    after
-      :file.close(fd)
-    end
+    :ok = MedEx.Storage.File.sync_directory(dir)
   end
 
   defp lock(root) do
@@ -1370,27 +1446,129 @@ defmodule MedFabric.Handheld.Spool do
     ArgumentError -> :ok
   end
 
-  # Port.close/1 alone does not wait for the OS process to relinquish flock.
-  # On orderly shutdown, signal the holder and wait for its process exit.
-  defp release_lock(port) do
-    if Port.info(port) do
-      Port.command(port, "release\n")
+  # A killed root must not close flock while an admitted queue is still in IO.
+  # The independent custodian releases only after the root proves retirement.
+  defp transfer_lock(port) do
+    root = self()
+    token = make_ref()
 
-      receive do
-        {^port, {:exit_status, _}} -> :ok
-      after
-        1_000 -> :ok
-      end
+    guardian =
+      spawn(fn ->
+        Process.flag(:trap_exit, true)
+        root_ref = Process.monitor(root)
+        send(root, {:spool_guardian_ready, self()})
+
+        receive do
+          {:own_spool, ^root, ^port} ->
+            :erlang.link(port)
+            send(root, {:spool_guardian_owned, self()})
+            guard_lock(root, root_ref, port, token)
+
+          {:DOWN, ^root_ref, :process, ^root, _} ->
+            System.halt(1)
+        after
+          1_000 -> System.halt(1)
+        end
+      end)
+
+    ref = Process.monitor(guardian)
+
+    receive do
+      {:spool_guardian_ready, ^guardian} -> :ok
+    after
+      1_000 -> System.halt(1)
     end
-  rescue
-    ArgumentError -> :ok
-  after
-    # Also close on exceptional shutdown; never unlock another owner's file.
-    close_port(port)
+
+    true = Port.connect(port, guardian)
+    :erlang.unlink(port)
+    send(guardian, {:own_spool, root, port})
+
+    receive do
+      {:spool_guardian_owned, ^guardian} -> {guardian, ref, token}
+    after
+      1_000 -> System.halt(1)
+    end
   end
 
-  def terminate(_, %{owns_lock: true} = state), do: release_lock(state.owner)
-  def terminate(_, _), do: :ok
+  defp guard_lock(root, ref, port, token) do
+    receive do
+      {:release_spool, ^root, ^token} ->
+        Process.demonitor(ref, [:flush])
+        true = Port.command(port, "release\n")
+        await_lock_release(port, root, token)
+
+      {:DOWN, ^ref, :process, ^root, _} ->
+        System.halt(1)
+
+      {^port, {:exit_status, _}} ->
+        System.halt(1)
+
+      {:EXIT, ^port, _} ->
+        System.halt(1)
+
+      _ ->
+        guard_lock(root, ref, port, token)
+    end
+  end
+
+  defp await_lock_release(port, root, token) do
+    receive do
+      {^port, {:exit_status, 0}} -> send(root, {:spool_released, token})
+      {^port, {:exit_status, _}} -> System.halt(1)
+      {:EXIT, ^port, :normal} -> await_lock_release(port, root, token)
+      _ -> await_lock_release(port, root, token)
+    after
+      1_000 -> System.halt(1)
+    end
+  end
+
+  defp release_lock(state) do
+    send(state.guardian, {:release_spool, self(), state.guardian_token})
+
+    receive do
+      {:spool_released, token} when token == state.guardian_token ->
+        Process.demonitor(state.guardian_ref, [:flush])
+        :ok
+
+      {:DOWN, ref, :process, _, _} when ref == state.guardian_ref ->
+        System.halt(1)
+    after
+      1_000 -> System.halt(1)
+    end
+  end
+
+  def terminate(_, %{owns_lock: true} = state) do
+    deadline = System.monotonic_time(:millisecond) + 30_000
+    Enum.each(state.queue_owners, &retire_queue(&1, deadline))
+    release_lock(state)
+  end
+
+  def terminate(_, state), do: queue_quiescent(state)
+
+  # All storage calls are synchronous and descriptors close before terminate.
+  # A bare DOWN, including :kill during dirty IO, cannot provide this proof.
+  defp queue_quiescent(state) do
+    send(state.root_owner, {:queue_quiescent, state.queue, self(), state.queue_token})
+    :ok
+  end
+
+  defp retire_queue({queue, {pid, ref, token}}, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+    if remaining <= 0, do: System.halt(1)
+
+    try do
+      GenServer.stop(pid, :shutdown, remaining)
+    catch
+      :exit, _ -> :ok
+    end
+
+    receive do
+      {:queue_quiescent, ^queue, ^pid, ^token} -> Process.demonitor(ref, [:flush])
+      {:DOWN, ^ref, :process, ^pid, _} -> System.halt(1)
+    after
+      max(0, deadline - System.monotonic_time(:millisecond)) -> System.halt(1)
+    end
+  end
 
   defp event_capacity_exceeded?(state, bytes),
     do: state.bytes + byte_size(bytes) + 32 > state.limit or map_size(state.files) >= @max_records
@@ -1521,28 +1699,17 @@ defmodule MedFabric.Handheld.Spool do
     end
   end
 
-  defp decode_metadata!(path) do
-    bytes = File.read!(path)
-    if byte_size(bytes) > 4_194_304, do: raise(ArgumentError, "metadata limit")
-
-    decoders = [
-      object_start: fn _ -> %{} end,
-      object_push: &push_metadata!/3,
-      object_finish: fn object, parent -> {object, parent} end
-    ]
-
-    case JSON.decode(bytes, nil, decoders) do
-      {value, nil, rest} ->
-        if String.trim(rest) == "", do: value, else: raise(ArgumentError, "invalid metadata")
-
-      _ ->
-        raise ArgumentError, "invalid metadata"
-    end
-  end
-
-  defp push_metadata!(key, value, object) do
-    if Map.has_key?(object, key), do: raise(ArgumentError, "duplicate metadata key")
-    Map.put(object, key, value)
+  defp read_metadata!(path, limit) do
+    File.open!(path, [:read, :raw, :binary], fn fd ->
+      with {:ok, info} <- :file.read_file_info(fd),
+           %{type: :regular, size: size} when size <= limit <- File.Stat.from_record(info),
+           {:ok, bytes} when byte_size(bytes) == size <- :file.read(fd, size + 1) do
+        Metadata.decode!(bytes, limit)
+      else
+        {:error, reason} -> raise File.Error, reason: reason, action: "read", path: path
+        _ -> raise ArgumentError, "metadata changed or invalid"
+      end
+    end)
   end
 
   defp verified_seal_entry?(state, file, entry, q) do

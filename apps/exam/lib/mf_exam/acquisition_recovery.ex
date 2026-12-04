@@ -2,6 +2,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   @moduledoc "Operator recovery of an already blocked namespace using actual quiescent journals, installed manifests and an authoritative later DB/WAL inventory."
   alias MedEx.{CanonicalJSON, Receipt, Serialization}
   alias MedEx.Storage.File, as: Storage
+  alias MedEx.Storage.RootAuthority
   alias MedFabric.Exam.{AcquisitionIngress, AcquisitionManifest, Context, DeviceRootLock}
   alias MedFabric.Store.{AcquisitionSessions, Recovery}
 
@@ -12,7 +13,9 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
          :ok <- reconcile_startup_attempts(context, catalog),
          {:ok, current} <- Recovery.artifact_catalog(context.db, :startup),
          :ok <- namespace(context, current),
-         {:ok, _} <- manifests(context, current.manifests) do
+         {:ok, _} <- manifests(context, current.manifests),
+         :ok <- DeviceRootLock.reconciled(context.root_owner) do
+      DeviceRootLock.maintain(context)
       :ok
     end
   end
@@ -89,11 +92,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   defp with_catalog(context, fun) do
     with {:ok, catalog} <- Recovery.artifact_catalog(context.db),
          {:ok, %{root: root, token: token}} <-
-           GenServer.call(
-             context.root_owner,
-             {:med_ex_root_ownership, context.artifact_dir},
-             1_000
-           ),
+           RootAuthority.request(context.root_owner, context.artifact_dir),
          {:ok, held} <- gates(context, catalog) do
       result =
         with :ok <- namespace(context, catalog),
@@ -136,14 +135,9 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   defp manifests(context, entries) do
     Enum.reduce_while(entries, {:ok, %{}}, fn entry, {:ok, found} ->
-      path = AcquisitionManifest.manifest_path(context, entry.acquisition, entry.digest)
-
-      with {:ok, %{type: :regular, size: size}} <- File.lstat(path),
-           true <- size in 1..67_108_864,
-           {:ok, bytes} <- File.read(path),
-           true <-
-             byte_size(bytes) == size and AcquisitionSessions.hash(bytes) == entry.digest and
-               CanonicalJSON.encode(entry.body) == bytes do
+      with {:ok, bytes} <-
+             AcquisitionManifest.read_manifest(context, entry.acquisition, entry.digest),
+           true <- CanonicalJSON.encode(entry.body) == bytes do
         {:cont, {:ok, Map.put(found, entry.acquisition, bytes)}}
       else
         _ -> {:halt, {:error, :unaccounted_manifest}}
@@ -153,15 +147,16 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   # This scan catches journals/manifest directories that exist after the restored
   # SQL cut point. A coherent older DB cannot make those effects disappear.
-  defp namespace(context, catalog) do
-    base = Path.join(context.artifact_dir, "acquisitions-v3")
-    known = Map.new(catalog.acquisitions, &{AcquisitionSessions.hash(&1.id), &1})
+  @doc false
+  def namespace(context, catalog) do
+    base = Path.join(context.artifact_dir, "acquisitions-v4")
+    known = Map.new(catalog.acquisitions, &{MedEx.Serialization.sha256(&1.id), &1})
 
     with {:ok, root_entries} <- File.ls(context.artifact_dir),
          true <-
            Enum.all?(
              root_entries,
-             &(&1 in ["deployment-v3.json", "capture-service.lock", "acquisitions-v3"])
+             &(&1 in ["deployment-v4.json", "capture-service.lock", "acquisitions-v4"])
            ),
          {:ok, entries} <- children(base) do
       Enum.reduce_while(entries, :ok, fn entry, :ok ->
@@ -227,20 +222,20 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   # An unpromoted digest file is recognized only by its exact immutable snapshot.
   # Normal finalization independently verifies streams and compares deterministic bytes before reuse.
   defp validate_candidate(context, path, file, acquisition, frozen) do
-    with {:ok, %{type: :regular, size: size}} <- File.lstat(Path.join(path, file)),
-         true <- size in 1..67_108_864,
-         {:ok, bytes} <- File.read(Path.join(path, file)),
-         true <-
-           byte_size(bytes) == size and
-             AcquisitionSessions.hash(bytes) == binary_part(file, 0, 64),
+    digest = binary_part(file, 0, 64)
+
+    with true <-
+           Path.join(path, file) ==
+             AcquisitionManifest.manifest_path(context, acquisition.id, digest),
+         {:ok, bytes} <- AcquisitionManifest.read_manifest(context, acquisition.id, digest),
          {:ok, manifest} <- CanonicalJSON.decode(bytes),
          true <- CanonicalJSON.encode(manifest) == bytes,
          true <-
-           manifest["schema"] == "medfabric.acquisition-manifest.v3" and
+           manifest["schema"] == "medfabric.acquisition-manifest.v4" and
              manifest["acquisition"] == acquisition.id and
              manifest["freeze_id"] == frozen.freeze_id and
              manifest["frozen_digest"] == frozen.digest,
-         true <- AcquisitionSessions.hash(frozen.bytes) == frozen.digest,
+         true <- MedEx.Serialization.sha256(frozen.bytes) == frozen.digest,
          :ok <- AcquisitionManifest.verify_candidate(context, frozen, bytes) do
       {:cont, :ok}
     else
@@ -376,11 +371,10 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
         attempt.fence
       )
 
-    if is_nil(attempt.receipt) and
-         File.lstat(Path.join(dir, "stream.mejournal")) == {:error, :enoent} do
+    if is_nil(attempt.receipt) do
       result =
         with {:ok, spec} <- Serialization.stream_spec(attempt.descriptor),
-             {:error, :enoent} <-
+             {:error, absence} when absence in [:enoent, :missing_identity] <-
                Storage.recover(dir,
                  stream: spec,
                  fence: attempt.fence,

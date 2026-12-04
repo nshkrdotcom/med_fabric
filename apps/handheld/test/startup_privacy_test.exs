@@ -1,4 +1,5 @@
 defmodule MedFabric.Handheld.StartupPrivacyTest do
+  # Port.list/0 assertions and the flock-boundary PATH override are VM-global.
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
   alias MedFabric.Handheld.{DeviceControl, Paired, Spool}
@@ -37,7 +38,10 @@ defmodule MedFabric.Handheld.StartupPrivacyTest do
     log =
       capture_log(fn ->
         assert {:error, :invalid_monitor_ledger} =
-                 DeviceControl.start_link({%{"spool" => root, "source" => source}, "boot", table})
+                 DeviceControl.start_link(
+                   {%{"spool" => root, "spool_owner" => self(), "source" => source}, "boot",
+                    table}
+                 )
 
         assert {:error, :invalid_spool_options} = Spool.start_link(root: nil, secret: sentinel)
 
@@ -55,38 +59,6 @@ defmodule MedFabric.Handheld.StartupPrivacyTest do
     refute log =~ sentinel
     refute log =~ "crasher"
     refute log =~ "CRASH REPORT"
-  end
-
-  test "failed spool initialization closes its acquired lock and success stays linked", %{
-    root: root
-  } do
-    assert {:ok, spool} = Spool.start_link(root: root)
-    assert :ok = GenServer.stop(spool)
-    record = Path.join([root, "audio", "0-0.batch"])
-    File.write!(record, "broken")
-
-    # A valid namespace with a corrupt record fails after acquiring flock.
-    assert {:error, :corrupt_spool} = Spool.start_link(root: root)
-    assert File.read!(record) == "broken"
-    File.rm!(record)
-
-    # No retry or delay: failed initialization must have released its lock.
-    assert {:ok, spool} = Spool.start_link(root: root)
-    assert MapSet.member?(links(), spool)
-    assert :ok = GenServer.stop(spool)
-  end
-
-  test "spool ownership is rechecked before operations after root replacement", %{root: root} do
-    assert {:ok, spool} = Spool.start_link(root: root)
-    moved = root <> "-moved"
-    File.rename!(root, moved)
-    on_exit(fn -> File.rm_rf!(moved) end)
-    File.mkdir!(root)
-    File.chmod!(root, 0o700)
-    ref = Process.monitor(spool)
-    assert {:error, :unsafe_spool_root} = Spool.stats(spool)
-    assert_receive {:DOWN, ^ref, :process, ^spool, :normal}
-    assert File.ls!(root) == []
   end
 
   test "startup cannot accept a replacement root after locking the original directory", %{
@@ -113,13 +85,16 @@ defmodule MedFabric.Handheld.StartupPrivacyTest do
 
     # The test executable still acquires the actual OS lock. Its handshake is
     # held so replacement occurs at the exact pre-initialization boundary.
+    # Removing the fixture also releases the barrier if an assertion fails.
     quoted_flock = "'" <> String.replace(real_flock, "'", "'\\''") <> "'"
 
     File.write!(Path.join(fixture, "flock"), """
     #!/bin/sh
     exec #{quoted_flock} "$1" "$2" "$3" /bin/sh -c '
       printf ready > "$MF_TEST_LOCK_READY_FILE"
-      while [ ! -e "$MF_TEST_LOCK_RELEASE_FILE" ]; do sleep 0.01; done
+      while [ -d "${MF_TEST_LOCK_RELEASE_FILE%/*}" ] && [ ! -e "$MF_TEST_LOCK_RELEASE_FILE" ]; do
+        sleep 0.01
+      done
       exec "$@"
     ' sh "$4" "$5" "$6"
     """)

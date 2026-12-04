@@ -37,7 +37,6 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         writer: nil,
         receipt: nil,
         ledger: nil,
-        flush: nil,
         probe: nil,
         frames: 32,
         bytes: 262_144,
@@ -78,7 +77,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
          true <- PersistedFrame.valid?(frame) do
       operation = %{
         id: "frame-#{frame.sequence}-#{frame.first_sample}",
-        fingerprint: S.hash(raw),
+        fingerprint: MedEx.Serialization.sha256(raw),
         bytes: byte_size(raw),
         kind: :frame,
         first_sequence: frame.sequence,
@@ -245,6 +244,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       when reason in [
              :control_busy,
              :prior_effect_not_quiescent,
+             :resource_measurement_changed,
              :ingress_outcome_unknown,
              :readmission_required,
              :effect_in_flight
@@ -291,7 +291,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
       operation = %{
         id: "gap-" <> msg["id"],
-        fingerprint: S.hash(MedEx.CanonicalJSON.encode(fields)),
+        fingerprint: MedEx.Serialization.sha256(MedEx.CanonicalJSON.encode(fields)),
         bytes: byte_size(raw),
         kind: :gap,
         first_sequence: first_sequence,
@@ -324,7 +324,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
               "credit_frames" => 0,
               "credit_bytes" => 0
             },
-            cancel(%{s | writer: nil, receipt: receipt})
+            %{s | writer: nil, receipt: receipt}
           )
 
         {:error, :outcome_unknown} ->
@@ -370,19 +370,31 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   end
 
   defp dispatch("heartbeat", msg, s, _) do
-    with {:ok, status} <- S.heartbeat(s.context.db, s.bind, msg["nonce"]),
-         {:ok, command} <- command_poll(s, msg["nonce"]) do
-      type = command["type"]
+    started = System.monotonic_time(:millisecond)
+    deadline = started + 2_000
+    retry = MedFabric.Store.ControlRetry
+
+    with {:ok, status} <-
+           retry.run(:renewal, deadline, fn ->
+             S.heartbeat(s.context.db, s.bind, msg["nonce"])
+           end),
+         poll_deadline = min(deadline, started + status.remaining_ms),
+         {:ok, command} <-
+           retry.run(:command_poll, poll_deadline, fn -> command_poll(s, msg["nonce"]) end),
+         true <- System.monotonic_time(:millisecond) < poll_deadline do
+      elapsed = System.monotonic_time(:millisecond) - started
 
       reply(
-        type,
+        command["type"],
         Map.merge(Map.drop(command, ["type"]), %{
           "stop_requested" => status.stop_requested,
-          "remaining_ms" => min(status.remaining_ms, command["remaining_ms"])
+          "remaining_ms" => max(0, min(status.remaining_ms - elapsed, command["remaining_ms"]))
         }),
         s
       )
     else
+      false -> recover_connection(s, "heartbeat", :authority_ended)
+      {:error, {:control_deadline, _}} -> recover_connection(s, "heartbeat", :authority_ended)
       {:error, :control_busy} -> recover_connection(s, "heartbeat", :control_busy)
       {:error, {:database_busy, _}} = failure -> recover_connection(s, "heartbeat", failure)
       failure -> denied(s, "heartbeat", failure)
@@ -542,7 +554,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp checkpoint(s) do
     case call_writer(s.writer, :checkpoint) do
-      {:ok, %{receipt: receipt}} -> durable_reply(cancel(s), receipt)
+      {:ok, %{receipt: receipt}} -> durable_reply(s, receipt)
       {:error, :outcome_unknown} -> recover_connection(s, "checkpoint", :outcome_unknown)
       failure -> denied(s, "checkpoint", failure)
     end
@@ -567,9 +579,6 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       failure -> denied(s, "durable_reply", failure)
     end
   end
-
-  # CheckpointSchedule and its one-shot timer are owned by the serial ingress.
-  defp cancel(s), do: s
 
   # A timer notification sent by the serial ingress can remain queued while
   # GenServer.call returns a newer receipt from that same connection. Such
@@ -665,7 +674,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     # so its acquisition-scoped reply relies on the current database binding.
     with true <- active_stream?(scope, s),
          {:ok, :current} <-
-           sample_request(:reply_authority, s, fn -> reply_authority(scope, type, s) end) do
+           sample_request(:reply_authority, s, fn -> reply_authority(scope, type, s) end),
+         true <- active_stream?(scope, s) do
       encode_reply(type, fields, s)
     else
       {:error, :control_busy} ->
@@ -746,12 +756,12 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp recover_connection(s, stage, reason) do
     socket_failure(s, "reconcile_#{stage}", reason, [])
-    {:stop, :normal, {1011, "reconcile_required"}, cancel(s)}
+    {:stop, :normal, {1011, "reconcile_required"}, s}
   end
 
   defp denied(s, stage, reason, stacktrace \\ []) do
     socket_failure(s, "deny_#{stage}", reason, stacktrace)
-    {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, cancel(s)}
+    {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, s}
   end
 
   defp socket_failure(s, stage, reason, stacktrace) do

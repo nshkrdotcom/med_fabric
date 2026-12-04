@@ -2,6 +2,7 @@ Code.require_file("process_lab.exs", __DIR__)
 ExUnit.start()
 
 defmodule MedFabric.Acceptance.ProcessLabTest do
+  # ProcessLab owns the VM-wide SIGTERM trap while exercising real OS groups.
   use ExUnit.Case, async: false
   alias MedFabric.Acceptance.ProcessLab
 

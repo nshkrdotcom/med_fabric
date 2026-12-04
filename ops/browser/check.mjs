@@ -7,6 +7,7 @@ import {captureWire, rtpStats, watchReceiver} from "./media.mjs";
 
 const env = process.env;
 const remote = process.argv.includes("--relay");
+const relayOnly = remote || process.argv.includes("--local-relay");
 const capture = process.argv.includes("--capture");
 const afterRestart = process.argv.includes("--after-restart");
 const encounter = env.MF_EXAM_ID;
@@ -18,7 +19,7 @@ if (remote) {
   assert.ok(env.MF_PATIENT_BROWSER_WS && env.MF_CLINICIAN_BROWSER_WS);
   assert.notEqual(env.MF_PATIENT_BROWSER_WS, env.MF_CLINICIAN_BROWSER_WS);
 }
-const metrics = {encounter, relayOnly: remote};
+const metrics = {encounter, relayOnly};
 const browsers = [];
 let mic, local;
 
@@ -54,8 +55,8 @@ async function conversation(patient, clinician) {
   await clinician.waitForFunction(() =>
     Number(document.querySelector("#talkback").dataset.authorityDeadline) > performance.now());
   await patient.locator("#talkback button").click();
-  const [p, c] = await Promise.all([rtpStats(patient, "#talkback", remote),
-    rtpStats(clinician, "#talkback", remote)]);
+  const [p, c] = await Promise.all([rtpStats(patient, "#talkback", relayOnly),
+    rtpStats(clinician, "#talkback", relayOnly)]);
   return {patient: p, clinician: c};
 }
 

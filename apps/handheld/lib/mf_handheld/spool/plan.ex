@@ -1,39 +1,30 @@
 defmodule MedFabric.Handheld.Spool.Plan do
   @moduledoc false
-  alias MedEx.{IntegritySpan, SampleFrame, Serialization, StreamCursor, StreamSpec}
+  alias MedEx.{IntegritySpan, Serialization, StreamCursor, StreamSpec}
   alias MedEx.Wire.FrameV1
 
   def record(<<"MEX1", _::binary>> = raw, %StreamSpec{} = spec) do
     number = if spec.stream_id == "audio", do: 1, else: 2
 
-    case FrameV1.decode(raw) do
-      {:ok, %FrameV1{stream_number: ^number} = frame} ->
-        value =
-          struct!(
-            SampleFrame,
-            Map.take(
-              Map.from_struct(frame),
-              ~w(source_epoch config_epoch sequence first_sample sample_count payload)a
-            )
-            |> Map.merge(%{stream_id: spec.stream_id, descriptor_ref: spec.descriptor_ref})
-          )
-
-        with :ok <- SampleFrame.validate(value, spec) do
-          {:ok,
-           %{
-             key: {frame.sequence, frame.first_sample},
-             event: {:frame, value},
-             kind: :frame,
-             config_epoch: frame.config_epoch,
-             ending: {frame.sequence + 1, frame.first_sample + frame.sample_count},
-             id: "frame-#{frame.sequence}-#{frame.first_sample}",
-             fingerprint: Serialization.sha256(raw),
-             bytes: byte_size(raw)
-           }}
-        end
-
-      _ ->
+    with {:ok, frame} <- FrameV1.decode(raw),
+         {:ok, value} <- FrameV1.bind(frame, number, spec) do
+      {:ok,
+       %{
+         key: {frame.sequence, frame.first_sample},
+         event: {:frame, value},
+         kind: :frame,
+         config_epoch: frame.config_epoch,
+         ending: {frame.sequence + 1, frame.first_sample + frame.sample_count},
+         id: "frame-#{frame.sequence}-#{frame.first_sample}",
+         fingerprint: Serialization.sha256(raw),
+         bytes: byte_size(raw)
+       }}
+    else
+      {:error, reason} when reason in [:invalid_wire_frame, :unbound_handle] ->
         {:error, :invalid_source_frame}
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -102,7 +93,9 @@ defmodule MedFabric.Handheld.Spool.Plan do
   end
 
   def advance(%StreamCursor{} = cursor, metadata) do
-    case StreamCursor.plan(cursor, metadata.event) do
+    # Registration and restore create this cursor from a validated immutable spec.
+    # Each record was independently bound above; no descriptor hash per frame.
+    case StreamCursor.plan_bound(cursor, metadata.event) do
       {:ok, next, _effects} -> {:ok, next}
       {:error, _} = error -> error
       _ -> {:error, :source_discontinuity}

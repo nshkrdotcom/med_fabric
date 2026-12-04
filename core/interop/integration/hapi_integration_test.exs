@@ -1,7 +1,8 @@
 Code.require_file("support/native_fhir.exs", __DIR__)
 
 defmodule MedFabric.Interop.HapiIntegrationTest do
-  use ExUnit.Case, async: false
+  # HAPI resources, conditional identifiers and cleanup are unique per fixture.
+  use ExUnit.Case, async: true
   alias MedFabric.Interop.{FhirClient, JSON, NativeFHIRFixture}
   @moduletag timeout: 60_000
 

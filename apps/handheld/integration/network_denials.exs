@@ -37,10 +37,10 @@ denied = fn response ->
   end
 end
 
-{:ok, wrong} = Transport.connect(config, "control")
+{:ok, wrong} = Transport.connect(config, "control", System.monotonic_time(:millisecond) + 6_000)
 denied.(Transport.request(wrong, "hello", %{hello | "encounter" => config["wrong_encounter"]}))
 Transport.close(wrong)
-{:ok, invalid} = Transport.connect(config, "control")
+{:ok, invalid} = Transport.connect(config, "control", System.monotonic_time(:millisecond) + 6_000)
 
 :ok =
   Transport.send_frame(
@@ -50,7 +50,7 @@ Transport.close(wrong)
 
 denied.(Transport.recv(invalid))
 Transport.close(invalid)
-{:ok, control} = Transport.connect(config, "control")
+{:ok, control} = Transport.connect(config, "control", System.monotonic_time(:millisecond) + 6_000)
 {:ok, %{"type" => "admitted"} = old} = Transport.request(control, "hello", hello)
 
 fields = fn admission ->
@@ -67,7 +67,7 @@ fields = fn admission ->
 end
 
 open = fn fields ->
-  {:ok, socket} = Transport.connect(config, "stream")
+  {:ok, socket} = Transport.connect(config, "stream", System.monotonic_time(:millisecond) + 6_000)
   {Transport.request(socket, "open_stream", fields), socket}
 end
 
@@ -78,7 +78,10 @@ Transport.close(bad)
 {result, duplicate} = open.(fields.(old))
 denied.(result)
 Transport.close(duplicate)
-{:ok, replacement} = Transport.connect(config, "control")
+
+{:ok, replacement} =
+  Transport.connect(config, "control", System.monotonic_time(:millisecond) + 6_000)
+
 {:ok, %{"type" => "admitted"} = new} = Transport.request(replacement, "hello", hello)
 true = old["binding"]["generation"] != new["binding"]["generation"]
 
@@ -101,7 +104,9 @@ Transport.close(control)
 Transport.close(replacement)
 
 readmit = fn ->
-  {:ok, control} = Transport.connect(config, "control")
+  {:ok, control} =
+    Transport.connect(config, "control", System.monotonic_time(:millisecond) + 6_000)
+
   {:ok, %{"type" => "admitted"} = admission} = Transport.request(control, "hello", hello)
   {control, admission}
 end
@@ -136,7 +141,9 @@ Transport.close(final_control)
 revoke_id = config["revoke_acquisition"]
 revoke_descriptors = descriptors_for.(revoke_id)
 revoke_hello = %{hello | "acquisition" => revoke_id, "descriptors" => revoke_descriptors}
-{:ok, revoke_control} = Transport.connect(config, "control")
+
+{:ok, revoke_control} =
+  Transport.connect(config, "control", System.monotonic_time(:millisecond) + 6_000)
 
 {:ok, %{"type" => "admitted"} = revoke_admission} =
   Transport.request(revoke_control, "hello", revoke_hello)

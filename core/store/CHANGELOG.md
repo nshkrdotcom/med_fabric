@@ -1,5 +1,30 @@
 # Store changelog
 
+## 0.5.0 - 2026-12-03
+
+- Replace physical capture with revision-4 inline chunks, exact predecessor
+  references and authenticated range playback; keep SQL, wire, receipt and spool
+  revision 3 and package versions unchanged.
+- Separate short authorization/projection transactions from every storage
+  barrier; enforce canonical acquisition/session/attempt lock order and an
+  explicit heartbeat NO KEY UPDATE mode. Retry completed 55P03 only once in the
+  failed phase's original budget.
+- Serialize open takeover and single-use effect authorization under the root
+  gate, preserve local deadlines through owner DOWN, and suppress late replies.
+- Extract pure root gate/ledger/control policies and cohesive Store authority,
+  effects, attempts and settlement helpers. Add reconciled automatic maintenance
+  with explicit durable receipt/predecessor/reader/frozen/unknown evidence pins.
+- Add actual chunk-fsync endpoint isolation, two-connection SQL ordering,
+  reclamation/restored-snapshot/cleanup-VM-crash regressions and production
+  per-operation timings. Runtime and installed qualification remain separate.
+
+
+- Align this private source component with Exam 0.5.0; it remains unpublished.
+- Preserve clinical and revision-3 SQL/FHIR semantics. Store admission and
+  deadline changes are qualified through the actual Exam and private-core paths.
+- Key the existing bootstrap advisory lock by schema OID, preserving same-schema
+  exclusion while allowing independent schemas to migrate concurrently.
+
 ## 0.4.0 - 2026-11-30
 
 - Require the revision-3 SQL baseline; preserve earlier evidence outside the new

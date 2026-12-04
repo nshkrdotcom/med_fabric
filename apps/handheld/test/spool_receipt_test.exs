@@ -25,6 +25,82 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     {:ok, spool: pid, spec: spec, root: dir}
   end
 
+  test "record binding preserves wire errors, native bytes and the raw fingerprint", c do
+    {:ok, wire} = FrameV1.decode(frame(0, 0))
+
+    for {change, expected} <- [
+          {%{stream_number: 2}, :invalid_source_frame},
+          {%{source_epoch: 1}, :descriptor_mismatch},
+          {%{payload: <<0>>}, :stride_mismatch},
+          {%{sample_count: c.spec.capabilities.max_frame_samples + 1}, :invalid_sample_count}
+        ] do
+      {:ok, raw} = FrameV1.encode(struct!(wire, change))
+      assert {:error, ^expected} = Plan.record(raw, c.spec)
+    end
+
+    assert {:error, :invalid_source_frame} = Plan.record("MEX1", c.spec)
+
+    for epoch <- [0, :unknown] do
+      {:ok, raw} = FrameV1.encode(%{wire | config_epoch: epoch})
+      assert {:ok, value} = Plan.record(raw, c.spec)
+      assert value.config_epoch == epoch
+      assert value.fingerprint == MedEx.Serialization.sha256(raw)
+    end
+  end
+
+  test "a bound source batch never recomputes descriptor identity", c do
+    parent = self()
+    raw = frame(0, 0)
+
+    worker =
+      spawn(fn ->
+        receive do
+          :go ->
+            for _ <- 1..64, do: assert({:ok, _} = Plan.record(raw, c.spec))
+            send(parent, {:batch_done, self()})
+
+            receive do
+              :stop -> :ok
+            end
+
+          :stop ->
+            :ok
+        end
+      end)
+
+    trace = :trace.session_create(__MODULE__, self(), [])
+
+    try do
+      1 = :trace.function(trace, {MedEx.Serialization, :descriptor_ref, 1}, true, [:local])
+      1 = :trace.process(trace, worker, true, [:call])
+      send(worker, :go)
+      assert_receive {:batch_done, ^worker}
+      delivered = :trace.delivered(trace, worker)
+      assert_receive {:trace_delivered, ^worker, ^delivered}
+      refute_received {:trace, ^worker, :call, {MedEx.Serialization, :descriptor_ref, _}}
+    after
+      :trace.session_destroy(trace)
+      send(worker, :stop)
+    end
+  end
+
+  test "the actual spool batch path hashes no bound descriptor", c do
+    trace = :trace.session_create(__MODULE__, self(), [])
+
+    try do
+      1 = :trace.function(trace, {MedEx.Serialization, :descriptor_ref, 1}, true, [:local])
+      1 = :trace.process(trace, c.spool, true, [:call])
+      items = for n <- 0..7, do: {n, frame(n, n), n + 1, n + 1}
+      assert :ok = Spool.put_batch_and_advance(c.spool, c.root, "audio", items)
+      spool = c.spool
+      delivered = :trace.delivered(trace, spool)
+      assert_receive {:trace_delivered, ^spool, ^delivered}
+      refute_received {:trace, ^spool, :call, {MedEx.Serialization, :descriptor_ref, _}}
+    after
+      :trace.session_destroy(trace)
+    end
+  end
+
   test "activation validates durable truth and coverage before replacing recovery state", c do
     initial = receipt(c.spec, 0, 0, 1)
     reply = reply(initial, 1, "connection-a")
@@ -84,6 +160,41 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     fresh = reply(receipt(c.spec, 1, 1, 2), 1, "fresh")
     assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, fresh)
     assert :absent = Spool.get(c.spool, "audio", {0, 0})
+  end
+
+  test "late open reply never activates or deletes retained batches", c do
+    initial = reply(receipt(c.spec, 0, 0, 1), 1, "initial-stream")
+    assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, initial)
+    put(c, 0, 0)
+    ack_path = Path.join([c.root, "audio", "ack.json"])
+    before = File.read!(ack_path)
+    batch = Spool.get(c.spool, "audio", {0, 0})
+    hub = :ets.new(:late_open_authority, [:set])
+
+    binding = %{
+      "acquisition" => "acq",
+      "profile" => "paired_exam",
+      "generation" => "1",
+      "connection" => "control"
+    }
+
+    now = System.monotonic_time(:millisecond)
+    :ets.insert(hub, {:authority, binding, now + 30_000})
+    control = %{hub: hub, control_binding: binding}
+    late = reply(receipt(c.spec, 1, 1, 2), 1, "late-stream")
+
+    assert {:error, :open_deadline_elapsed} =
+             Paired.activate_open(c.spool, "audio", c.spec, late, control, now - 1)
+
+    # A heartbeat renewal cannot extend the original open operation's cutoff.
+    :ets.insert(hub, {:authority, binding, now + 60_000})
+
+    assert {:error, :open_deadline_elapsed} =
+             Paired.activate_open(c.spool, "audio", c.spec, late, control, now - 1)
+
+    assert File.read!(ack_path) == before
+    assert Spool.get(c.spool, "audio", {0, 0}) == batch
+    :ets.delete(hub)
   end
 
   test "sample-only gap and following frame share sequence without sharing storage key", c do
@@ -254,12 +365,15 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     initial = reply(receipt(c.spec, 0, 0, 1), 1, "old")
     assert {:ok, _} = Spool.activate(c.spool, "audio", c.spec, initial)
 
-    Spool.write!(
+    stop_supervised!(Spool)
+
+    # Author the synchronized crash fixture only after its prior owner stopped.
+    File.write!(
       Path.join([c.root, "audio", "ack.json"]),
-      JSON.encode!(%{"binding" => initial["binding"], "receipt" => receipt(c.spec, 3, 3, 2)})
+      JSON.encode!(%{"binding" => initial["binding"], "receipt" => receipt(c.spec, 3, 3, 2)}),
+      [:sync]
     )
 
-    stop_supervised!(Spool)
     pid = start_supervised!({Spool, root: c.root, limit: 1_048_576})
     assert :ok = Spool.register(pid, c.spec)
     assert %{"sequence" => 5, "sample" => 5} = Spool.watermark(pid, "audio")

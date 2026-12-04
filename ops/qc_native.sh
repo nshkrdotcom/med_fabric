@@ -2,10 +2,11 @@
 set -euo pipefail
 umask 077
 usage() {
-  echo 'Usage: ops/qc_native.sh [--suite all|paired|soak] [--preview off|isolated] [--evidence NEW_DIR]'
-  echo '       [--volume EXISTING_EXT4_DIR] [--artifacts MANIFEST.json] [--seconds N] [--keep-failure]'
+  echo 'Usage: ops/qc_native.sh [--suite all|paired|paired-restart|paired-baseline|paired-faults|checkpoint-recovery|command-recovery|fault|soak] [--preview off|isolated] [--evidence NEW_DIR]'
+  echo '       [--volume EXISTING_EXT4_DIR] [--artifacts MANIFEST.json --expectations EXPECTATIONS.json] [--seconds N] [--keep-failure]'
   echo '       [--med-ex-project PROJECT_OR_V2_BUNDLE_OR_CURRENT] (short source diagnostics only)'
   echo '       [--preflight] (check exact release inputs/tools without starting services)'
+  echo '       [--reconnect-at 400|1700] [--fault SEAM] (full installed qualification)'
   echo 'Soak defaults to 29 minutes. Use --suite soak --seconds 60 for a short diagnostic.'
   echo 'Default runs use locked Hex packages; candidate projects require --med-ex-project.'
 }
@@ -15,7 +16,10 @@ seconds=
 volume=
 candidate=
 artifacts=
+expectations=${MF_RELEASE_EXPECTATIONS:-}
 preview_mode=
+reconnect_at=
+fault=
 evidence=
 options=()
 keep=0
@@ -24,7 +28,7 @@ while (( $# )); do
     --help) usage; exit 0 ;;
     --preflight) preflight=true; shift ;;
     --keep-failure) options=(--keep-failure); keep=1; shift ;;
-    --evidence|--suite|--volume|--med-ex-project|--seconds|--preview|--artifacts)
+    --evidence|--suite|--volume|--med-ex-project|--seconds|--preview|--artifacts|--expectations|--reconnect-at|--fault)
       [[ $# -ge 2 && -n "$2" ]] || { usage >&2; exit 2; }
       case "$1" in
         --evidence) evidence=$(realpath -m -- "$2") ;;
@@ -32,15 +36,18 @@ while (( $# )); do
         --volume) volume=$(realpath -e -- "$2") ;;
         --med-ex-project) candidate=$(realpath -e -- "$2") ;;
         --artifacts) artifacts=$(realpath -e -- "$2") ;;
+        --expectations) expectations=$(realpath -e -- "$2") ;;
         --seconds) seconds=$2 ;;
         --preview) preview_mode=$2 ;;
+        --reconnect-at) reconnect_at=$2 ;;
+        --fault) fault=$2 ;;
       esac
       shift 2 ;;
     *) usage >&2; exit 2 ;;
   esac
 done
 [[ -z "$preview_mode" || "$preview_mode" == off || "$preview_mode" == isolated ]] || { usage >&2; exit 2; }
-[[ "$suite" =~ ^(all|paired|soak)$ ]] || { usage >&2; exit 2; }
+[[ "$suite" =~ ^(all|paired|paired-restart|paired-baseline|paired-faults|checkpoint-recovery|command-recovery|fault|soak)$ ]] || { usage >&2; exit 2; }
 if [[ "$suite" == soak ]]; then
   seconds=${seconds:-1740}
   [[ "$seconds" =~ ^[1-9][0-9]{0,3}$ ]] && (( seconds >= 3 && seconds <= 1740 )) ||
@@ -49,6 +56,16 @@ elif [[ -n "$seconds" ]]; then
   echo '--seconds applies only to the soak suite.' >&2
   exit 2
 fi
+if [[ -n $reconnect_at ]]; then
+  [[ $suite == soak && $seconds == 1740 && $reconnect_at =~ ^(400|1700)$ && -n $artifacts ]] || {
+    echo '--reconnect-at requires an installed 1740-second soak at 400 or 1700 seconds.' >&2; exit 2;
+  }
+fi
+if [[ $suite == fault ]]; then
+  [[ $fault =~ ^(staged_before_checkpoint|durable_before_projection|journal_sync|chunk_append|chunk_preamble_sync|chunk_directory_sync)\.audio$ || $fault =~ ^(manifest_install|db_completion)\.all$ ]] || {
+    echo '--suite fault requires one declared v4 storage/projection --fault seam.' >&2; exit 2;
+  }
+elif [[ -n $fault ]]; then echo '--fault requires --suite fault.' >&2; exit 2; fi
 if [[ "$suite" == all && -n "$candidate" ]]; then
   echo 'The full release gate requires six exact Hex archives. Use paired or a short soak for source diagnostics.' >&2
   exit 2
@@ -69,12 +86,13 @@ if [[ "$suite" == all || ( "$suite" == soak && "$seconds" == 1740 ) ]]; then
 fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 [[ ! -e .mix_sources.json && ! -L .mix_sources.json ]] || { echo 'Use an unselected checkout.' >&2; exit 2; }
+if [[ -n "$expectations" ]]; then export MF_RELEASE_EXPECTATIONS="$expectations"; fi
 if "$preflight"; then
   exec ./ops/qc_preflight.sh "$suite" "${preview_mode:-isolated}" "$artifacts" "$volume"
 fi
 if [[ "$suite" == all ]]; then
   source build_support/receipt_fixture.sh
-  medex_receipt_fixture "$PWD/../med_ex/core/med_core/test/fixtures/receipt_vectors_v3.json"
+  medex_receipt_fixture "$PWD/apps/exam/test/fixtures/receipt_vectors_v3.json"
 fi
 if [[ "$suite" != all ]]; then
   if [[ -z "$volume" ]]; then
@@ -104,7 +122,8 @@ exec > >(tee "$evidence/run.log") 2>&1
 printf 'Evidence: %s\n' "$evidence"
 unset MIX_ENV MIX_TARGET MIX_EXS MIX_BUILD_PATH MIX_BUILD_ROOT MIX_DEPS_PATH MIX_LOCKFILE
 while read -r name; do unset "$name"; done < <(compgen -e MF_)
-export PATH="$(pg_config --bindir):$PATH"
+if [[ -n "$expectations" ]]; then export MF_RELEASE_EXPECTATIONS="$expectations"; fi
+export PATH="${MED_FABRIC_PG_BINDIR:-$(pg_config --bindir)}:$PATH"
 export ERL_FLAGS="${ERL_FLAGS:-+S 4:4 +SDcpu 2 +SDio 2}"
 
 args=()
@@ -112,7 +131,7 @@ if [[ -n "$volume" ]]; then
   lab=$(mktemp -d -- "$volume/fabric-$suite.XXXXXXXX")
   args+=(--run-dir "$lab")
   printf 'Private lab: %s\n' "$lab"
-  findmnt -T "$lab" -no FSTYPE,OPTIONS > "$evidence/filesystem.txt"
+  findmnt -T "$lab" -no SOURCE,FSTYPE,OPTIONS,MAJ:MIN > "$evidence/filesystem.txt"
   if [[ "$suite" == soak && "$(findmnt -T "$lab" -no FSTYPE)" != ext4 ]]; then
     echo 'Soak qualification requires an actual ext4 filesystem; choose --volume on ext4.' >&2
     exit 2
@@ -165,6 +184,8 @@ if [[ "$suite" != all ]]; then
     preview=isolated
   fi
   if [[ "$suite" == soak ]]; then args+=(--seconds "$seconds"); fi
+  [[ -z $reconnect_at ]] || args+=(--reconnect-at "$reconnect_at")
+  [[ -z $fault ]] || args+=(--fault "$fault")
 
   if [[ -z "$artifacts" ]]; then
     for app in "${apps[@]}"; do
@@ -178,12 +199,18 @@ if [[ "$suite" != all ]]; then
         mix deps.get
         mix deps.get --check-locked
       fi
+      if [[ $app == preview ]]; then
+        MIX_ENV=dev bash ../../build_support/prepare_srtp_input.sh "$PWD" "$evidence/source-preview-dev-srtp.json"
+      fi
       mix compile --warnings-as-errors
       # Source ownership proof is build-time only. Preview requires its real
       # runtime configuration outside test; the private lab creates it later.
       (
         export MIX_ENV=test
         mix deps.get --check-locked
+        if [[ $app == preview ]]; then
+          bash ../../build_support/prepare_srtp_input.sh "$PWD" "$evidence/source-preview-test-srtp.json"
+        fi
         mix compile --warnings-as-errors
         mix run --no-start ../../ops/prove_fabric_sources.exs
       )
@@ -193,10 +220,15 @@ if [[ "$suite" != all ]]; then
 
   elixir ops/handheld_acceptance.exs --suite "$suite" --preview "$preview" \
     --report "$evidence/native.json" "${args[@]}"
+  verified_report_inputs="$evidence/installed/artifacts.json"
+  [[ -f $verified_report_inputs ]] || verified_report_inputs=/dev/null
   if [[ "$suite" == paired ]]; then
-    jq -e --arg suite paired -f ops/verify_native_report.jq "$evidence/native.json"
-  elif [[ "$seconds" == 1740 ]]; then
-    jq -e --arg preview "$preview" -f ops/verify_soak_report.jq "$evidence/native.json"
+    jq -e --slurpfile expected "${verified_report_inputs:-/dev/null}" --arg suite paired -f ops/verify_native_report.jq "$evidence/native.json"
+  elif [[ "$suite" == soak && "$seconds" == 1740 ]]; then
+    jq -e --slurpfile expected "$evidence/installed/artifacts.json" --arg preview "$preview" --arg reconnect "${reconnect_at:-0}" -f ops/verify_soak_report.jq "$evidence/native.json"
+  fi
+  if [[ "$suite" != paired && "$suite" != soak ]]; then
+    jq -e --arg suite "$suite" --arg fault "$fault" -f ops/verify_leaf_report.jq "$evidence/native.json"
   fi
   printf 'Qualification evidence: %s\n' "$evidence"
   exit 0
@@ -213,6 +245,9 @@ for app in exam handheld preview; do
     cd "apps/$app"
     export MIX_ENV=test MF_SOURCE_QC_EXPECT_DEFAULT=1 MF_SOURCE_QC_PROFILE="$app"
     mix deps.get --check-locked
+    if [[ $app == preview ]]; then
+      bash ../../build_support/prepare_srtp_input.sh "$PWD" "$evidence/source-preview-test-srtp.json"
+    fi
     mix compile --warnings-as-errors
     mix run --no-start ../../ops/prove_fabric_sources.exs
   )
@@ -230,7 +265,7 @@ ops/qc_services.sh run "${options[@]}" -- bash -euc '
   phase_started=$SECONDS
   timeout --signal=TERM --kill-after=30s 1600s elixir ops/handheld_acceptance.exs \
     --suite all --preview isolated --fhir hapi --report "$evidence/native.json" "${@:2}"
-  jq -e -f ops/verify_native_report.jq "$evidence/native.json"
+  jq -e --slurpfile expected "$evidence/installed/artifacts.json" -f ops/verify_native_report.jq "$evidence/native.json"
   printf "Native acceptance passed (%ss)\n" "$((SECONDS-phase_started))"
   phase_started=$SECONDS
   # This verifier includes Store, Interop, and Exam recording/encounter integration.

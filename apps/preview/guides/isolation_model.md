@@ -1,5 +1,8 @@
 # Isolation model
 
+For the complete runtime and package integration diagrams, see the repository
+[architecture guide](https://github.com/nshkrdotcom/med_fabric/blob/main/guides/architecture_and_roadmap.md).
+
 This guide defines the data, authorization and resource boundaries that keep
 monitoring independent of authoritative recording.
 
@@ -32,7 +35,7 @@ packets or RTP timestamps to establish evidence continuity or clinical clocks.
 | Listener | Loopback HTTP/1; one acceptor and 12 finite connections; bounded request line, headers and body |
 | Feed HTTP | Try-only eight requests, body ≤1,968 bytes, no feed allocation on excess |
 | Signaling HTTP | Four independent requests, bounded SDP/JSON body and read deadline |
-| Signaling operation | One request per viewer, four total; 8-second offer and 2-second other-operation absolute budgets |
+| Signaling operation | One request per viewer, four total; 8-second offer/close and 2-second status/renew absolute budgets |
 | Peers | Default 32 total / four per exact source; configurable maxima 128 / 16, including pending creation |
 | Per viewer | One latest frame, one coalesced wake, one pending encode, one encoder and one RTC handle |
 | Frame rate | Atomic per-peer admission at most 100 frames per second |
@@ -58,7 +61,15 @@ or shortening the lease; an unknown submission or renewal retires the peer.
 Before allocating native resources, Feed marks the peer's reservation active.
 A caller timeout does not return that capacity or spawn a replacement. It marks
 the exact request retiring; the real owner remains responsible while its bounded
-call settles. Known cleanup releases the reservation. When native or RTC cleanup cannot be confirmed, its capacity remains
+call settles. An admitted close has an eight-second physical cleanup budget, including RTC's
+three-second observation, the encoder stop and matching DOWN, and Feed's bounded
+quiescence acknowledgement. Its HTTP caller can stop waiting sooner when the
+grant expires; this does not shorten physical ownership. Exam reserves an
+eleven-second close watchdog for the proxy path. Temporary peers have a
+nine-second supervisor shutdown allowance. Explicit close selects its response
+after cleanup and carries the cleaned state into termination, so successful
+cleanup runs once. Unknown cleanup stays quarantined and cannot turn into a
+release during termination. Known cleanup releases the reservation. When native or RTC cleanup cannot be confirmed, its capacity remains
 unavailable. An owner
 exit alone is not substituted for proof that every native resource is quiescent.
 
@@ -98,3 +109,47 @@ capacity saturation, provider kill/stall and actual cleanup. Run Preview in a
 different OS process during both device and browser acquisition; kill/stall it
 and verify sealed raw bytes and review playback remain exact. Talkback has its
 own purpose, grant and transport and never reuses a monitor capability.
+
+## Local package qualification entry points
+
+The independent browser gate uses the actual Preview application, codec and RTC
+in one disposable BEAM and a local Chromium receiver. It needs no Exam database:
+
+```sh
+node ops/browser/preview.mjs --project apps/preview --evidence /private/new/direct.json
+python3 build_support/host_inputs.py relay --mode static -- node ops/browser/preview.mjs --project apps/preview --evidence /private/new/relay.json --relay
+```
+
+Run these from the Fabric repository root with pre-provisioned Mix dependencies,
+Playwright/Chromium and, for the second command, the owned Coturn fixture. The
+`--project` argument also accepts an independent installed-consumer project.
+The harness signs synthetic authority, submits real MEX1 PCM, checks decoded
+997 Hz audio using the existing browser oracle, verifies both selected relay
+candidates in relay mode, and observes exact PC, ICE and DTLS DOWN plus Port,
+viewer and reservation cleanup. Source projects load their existing dependency
+selector policy before Mix; installed consumers do not need a sibling checkout.
+It writes a result only after the behavioral assertions run. The existing remote
+browser mode remains a separate deployment gate.
+
+Run the deterministic A18 concurrency regression suites in isolated VMs:
+
+```sh
+(cd apps/preview && mix test test/feed_concurrency_test.exs)
+(cd apps/preview && mix test test/peer_faults_test.exs)
+(cd apps/exam && mix test test/preview_gateway_concurrency_test.exs)
+```
+
+`MF_FAULT_SOURCE_ROOT=/absolute/pinned/fabric` selects the pinned production
+source for baseline reproduction. The test-only source-barrier helper instruments
+exact real operations, not simulated ETS outcomes. It refuses missing or repeated
+anchors. Kill/retirement scenarios check reusable capacity, transferred ownership,
+late publication, clear fencing, changed-claims revocation and wake delivery.
+Feed's bounded update/publish/take workload and Gateway's 64-registration churn
+emit actual row, wake, queue and worker high-water records. The separate Peer
+harness drives the real Endpoint, encoder and RTC receiver through identical
+claims at accept_media, signed renewal during publication, revoked authority
+and an answer delayed past grant/caller expiry. An assertion failure at an
+observed barrier is defect evidence; a missing barrier is inconclusive. The
+conditional slot/registration rewrite must wait for that evidence, then pass
+the same external assertions. Source inspection or an uneventful soak cannot
+qualify those interleavings.

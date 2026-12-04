@@ -1,6 +1,7 @@
-Code.require_file("support/fixtures.exs", __DIR__)
+Code.require_file("../test/support/integration_fixtures.exs", __DIR__)
 
 defmodule MedFabric.Exam.OutboxIntegrationTest do
+  # Uses the fixture's fixed Root/Registry/Writers/PubSub process names.
   use ExUnit.Case, async: false
 
   alias MedFabric.Domain.Evidence
@@ -51,7 +52,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
         version: FhirClient.mapping_version(),
         resource: resource,
         bytes: bytes,
-        fingerprint: AcquisitionSessions.hash(bytes),
+        fingerprint: MedEx.Serialization.sha256(bytes),
         qualified: qualified,
         qualification_ref: if(qualified, do: "qualified-fixture-contract")
       })

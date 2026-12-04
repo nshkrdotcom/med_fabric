@@ -10,7 +10,8 @@ guides = [
   {"guides/failure_matrix.md", "Failure Matrix"},
   {"guides/operations_and_telemetry.md", "Operations and Telemetry"},
   {"guides/security_and_clinical_boundary.md", "Security and Clinical Boundary"},
-  {"guides/clinical_core.md", "Private Clinical Core"}
+  {"guides/clinical_core.md", "Private Clinical Core"},
+  {"guides/resource_qualification.md", "Resource and Deadline Qualification"}
 ]
 
 guide_paths = Enum.map(guides, &elem(&1, 0))

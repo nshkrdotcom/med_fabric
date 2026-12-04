@@ -1,6 +1,7 @@
-Code.require_file("support/fixtures.exs", __DIR__)
+Code.require_file("../test/support/integration_fixtures.exs", __DIR__)
 
 defmodule MedFabric.Exam.PreviewIsolationTest do
+  # Uses the fixture's fixed Root/Registry/Writers/PubSub process names.
   use ExUnit.Case, async: false
 
   alias MedEx.Wire.FrameV1
@@ -67,7 +68,7 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
     |> Enum.each(fn result -> assert result == {:ok, :ok} end)
 
     assert :ets.info(PreviewGateway.Slots, :size) == 64
-    assert :ets.info(PreviewGateway.Latest, :size) in 0..64
+    assert Enum.count(:ets.tab2list(PreviewGateway.Slots), &(elem(&1, 7) != nil)) in 0..64
   end
 
   test "viewing capability lifetime is capped by both source and current viewer session", %{

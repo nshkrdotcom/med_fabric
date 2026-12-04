@@ -7,7 +7,7 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/core/interop/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-`mf_interop` 0.4.0 is a private component composed into `mf_exam` 0.4.0. It maps
+`mf_interop` 0.5.0 is a private component composed into `mf_exam` 0.5.0. It maps
 committed native observations to FHIR R4, performs bounded HTTP requests and
 returns typed remote outcomes. Clinical acceptance and database ownership
 remain outside Interop.
@@ -42,7 +42,7 @@ unsafe stale request could still create another resource. Conditional-create
 safety requires retained qualification for the destination and every possibly
 outstanding request, not merely a configuration flag.
 
-HTTP has bounded request/response/time limits. Automatic transport retries must
+HTTP has bounded request/response/time limits. Exceptions after transport invocation can leave the remote effect unknown; a caller exception is not evidence of noncommit. Automatic transport retries must
 not turn unknown submission into duplicate clinical writes. Diagnostics omit
 credentials, patient data, raw evidence and response payloads.
 

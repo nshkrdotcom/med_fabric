@@ -14,7 +14,7 @@ if [[ $# == 5 ]]; then
     [[ $4 == --native-evidence && -n $5 && -d $5 && ! -L $5 ]] || exit 2
     native_evidence=$(realpath -e -- "$5")
 fi
-export PATH="$(pg_config --bindir):$PATH"
+export PATH="${MED_FABRIC_PG_BINDIR:-$(pg_config --bindir)}:$PATH"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 [[ ! -e .mix_sources.json && ! -L .mix_sources.json ]]
 fabric=$(pwd -P)
@@ -90,7 +90,7 @@ source "$fabric/ops/detached_consumers.sh"
 elixir ops/handheld_demo.exs prepare --run-dir "$lab"
 phase_started=$SECONDS
 if [[ -n "$native_evidence" ]]; then
-    jq -e -f ops/verify_native_report.jq "$native_evidence/native.json" >/dev/null
+    jq -e --slurpfile expected "$native_evidence/installed/artifacts.json" -f ops/verify_native_report.jq "$native_evidence/native.json" >/dev/null
     consumers="$native_evidence/consumers"
     reverify_detached_consumers "$fabric" "$artifact_manifest" "$consumers" \
         "$native_evidence/installed" "$inputs"
@@ -122,6 +122,7 @@ cp -R -- "$fabric/examples/hex_smoke/config" "$fabric/examples/hex_smoke/test" "
     elixir "$fabric/ops/detached_artifacts.exs" installed "$consumers/artifacts.json" \
         "$lab/combined" combined "$inputs/combined-installed.json"
     cp -- mix.lock "$inputs/combined-mix.lock"
+    MIX_ENV=test bash "$fabric/build_support/prepare_srtp_input.sh" "$PWD" "$inputs/combined-srtp-test.json"
     MIX_ENV=test mix test --warnings-as-errors | tee "$inputs/combined-tests.log"
 )
 printf 'Combined installed consumer passed (%ss)\n' "$((SECONDS-phase_started))"
@@ -353,7 +354,7 @@ echo 'Starting detached Handheld acquisition'
 )
 
 artifact_name=$(printf '%s' "$acquisition" | openssl dgst -sha256 -r)
-artifact="$(jq -er .artifact_dir "$cfg")/acquisitions-v3/${artifact_name%% *}"
+artifact="$(jq -er .artifact_dir "$cfg")/acquisitions-v4/${artifact_name%% *}"
 
 client_digest=$(jq -er .manifest_digest \
     "$lab/spool/$acquisition/result.json")

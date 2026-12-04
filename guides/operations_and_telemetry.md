@@ -76,7 +76,7 @@ the actual source and installed executable hosts before qualification.
 
 ## Worker failure and delivery recovery
 
-Expiry and delivery workers, plus the optional Preview gateway, are siblings in
+Finalizer, expiry and delivery workers and the optional Preview supervisor are siblings in
 a one-for-one background supervisor after Endpoint. A child fault leaves the
 other workers and admitted capture intact. Repeated fatal failures can still
 exhaust OTP restart intensity; predictable database/poll/item failures use fixed
@@ -107,7 +107,7 @@ remain explicit; this UID fallback alone does not make those facilities portable
 Measure commit/recovery and full clean-soak performance on the final closure;
 source changes alone do not establish performance improvements.
 
-See the release guide for approval and preservation prerequisites. No automatic
+See the [coordinated release guide](https://github.com/nshkrdotcom/med_fabric/blob/main/guides/releasing_exam.md) for approval and preservation prerequisites. No automatic
 evidence deletion or destructive downgrade is permitted.
 
 ## Watching a candidate soak
@@ -117,4 +117,38 @@ From the Fabric root, run `./ops/soak.sh`. At startup it prints one
 capture, `soak-samples.jsonl` records audio and ECG progress, lag, host pressure
 and database activity every five seconds. Each mode writes its verdict and
 sampled timing summaries to `native.json`. For the inputs, explicit lock review
-and release gate selection, see `guides/releasing_exam.md`.
+and release gate selection, see the [coordinated release guide](https://github.com/nshkrdotcom/med_fabric/blob/main/guides/releasing_exam.md).
+
+## Capture revision 4, cleanup and operation timings
+
+Use `deployment-v4.json` and `acquisitions-v4` for capture while preserving the
+unchanged `001_schema_v3.sql`, acquisition-v3 wire, receipt-v3 vectors and
+source-spool-v3 schema. Native `.mec4` chunks carry canonical MEH4/MEC4 preambles
+and records. Indexes and manifests use revision-4 schemas. Earlier capture roots
+are rejected; their bytes must remain outside the writable namespace.
+
+Startup first verifies the deployment/DB/root inventory and actual attempt
+prefixes. Only then does the existing root owner enable automatic maintenance.
+The exclusive maintenance claim excludes capture, playback and verification;
+all scanning and deletion occurs outside the root GenServer. A pass is limited
+to 30 seconds and 64 known abandoned attempts, and is scheduled no more often
+than once per 30 seconds. Uncertain cleanup retains the claim until controlled
+restart and reconciliation. A known unaccounted namespace preserves every file.
+
+The explicit pin set includes active writers and readers, every non-null SQL
+receipt (even a disconnected stream), every sealed index and reachable
+predecessor, frozen inputs, promoted manifests and all uncertain writes. Newer
+files beside an older SQL snapshot never become deletion candidates. After
+proved quiescent receiptless preparation cleanup, directory sync and allocation
+epoch advancement make the next resource reservation remeasure actual usage.
+
+Production `[:mf_exam, :acquisition_ingress, :operation]` events report
+`start_us` and `duration_us`, stage, operation class, outcome and opaque
+`operation_id`, `connection_id`, `attempt_id`. Stages include authorization,
+submission, physical_commit, projection, retirement, prefix_confirmation,
+successor_open and first_durable. The last measures local open start through
+the first projected durable group; Handheld's receive observation supplies the
+actual end-to-end ACK latency. Existing checkpoint/writer_checkpoint events
+remain. Capture both distributions and maxima by stream and phase. Collector
+identifiers are correlation hashes, not acquisition/actor/source data, and
+telemetry never serializes waveform bytes, descriptors, leases or receipts.

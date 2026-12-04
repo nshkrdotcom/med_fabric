@@ -9,6 +9,11 @@ volume=${4:-}
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root"
 
+if [[ "$suite" == selected ]]; then
+  shift
+  exec python3 "$root/build_support/host_inputs.py" preflight --root "$root" --repo med_fabric "$@"
+fi
+
 if [[ "$suite" == browser ]]; then
   if ! (cd ops && node -e 'const {chromium}=require("playwright"); (async()=>{const browser=await chromium.launch();await browser.close()})().catch(error=>{console.error(error.message);process.exit(1)})'); then
     echo 'Playwright Chromium must launch on this host. In the Fabric checkout run:' >&2
@@ -20,7 +25,8 @@ if [[ "$suite" == browser ]]; then
 fi
 
 failures=0
-required=(elixir mix python3 node npm cc make pkg-config jq curl openssl flock setsid timeout findmnt pg_config)
+required=(elixir mix python3 node npm cc make pkg-config jq curl openssl flock setsid timeout findmnt)
+[[ -n ${MED_FABRIC_PG_BINDIR:-} ]] || required+=(pg_config)
 [[ "$suite" != all && "$suite" != host ]] || required+=(docker)
 [[ "$preview" == off ]] || required+=(turnserver)
 for tool in "${required[@]}"; do
@@ -37,7 +43,7 @@ for tool in "${required[@]}"; do
   fi
 done
 ((failures == 0)) || exit 2
-export PATH="$(pg_config --bindir):$PATH"
+export PATH="${MED_FABRIC_PG_BINDIR:-$(pg_config --bindir)}:$PATH"
 for tool in initdb pg_ctl postgres psql createdb; do
   command -v "$tool" >/dev/null || { printf 'UNAVAILABLE PostgreSQL %s\n' "$tool" >&2; exit 2; }
 done
@@ -46,7 +52,7 @@ initdb --version | grep -Eq '^initdb \(PostgreSQL\) 18\.' || {
   initdb --version >&2; exit 2;
 }
 source build_support/receipt_fixture.sh
-medex_receipt_fixture "$root/../med_ex/core/med_core/test/fixtures/receipt_vectors_v3.json"
+medex_receipt_fixture "$root/apps/exam/test/fixtures/receipt_vectors_v3.json"
 elixir --version
 python3 --version
 node --version
@@ -102,7 +108,7 @@ fi
 [[ -n "$artifacts" ]] || { echo 'Supply the exact six-archive manifest for release preflight.' >&2; exit 2; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/fabric-preflight.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-elixir ops/detached_artifacts.exs inputs build_support/release_matrix.json "$artifacts" "$work/inputs.json"
+elixir ops/detached_artifacts.exs inputs build_support/release_matrix.json "$artifacts" "${MF_RELEASE_EXPECTATIONS:?Supply independent release expectations}" "$work/inputs.json"
 registry=$(mix hex.repo show hexpm --url)
 elixir ops/detached_artifacts.exs registry "$work/inputs.json" "$registry" "$work/registry.json"
 printf 'Preflight PASS: tools, fixtures, exact archives and registry origin; no services started.\n'

@@ -6,10 +6,7 @@ defmodule MedFabric.Handheld.ReceiptVectorsTest do
   test "Handheld executes the identical canonical Receipt corpus used by the SDK and browser" do
     path =
       System.get_env("MEDEX_RECEIPT_VECTORS") ||
-        Path.expand(
-          "../../../../med_ex/core/med_core/test/fixtures/receipt_vectors_v3.json",
-          __DIR__
-        )
+        Path.expand("../../exam/test/fixtures/receipt_vectors_v3.json", __DIR__)
 
     bytes = File.read!(path)
     assert MedEx.Serialization.sha256(bytes) == @sha

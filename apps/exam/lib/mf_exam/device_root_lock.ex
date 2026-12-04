@@ -1,9 +1,12 @@
 defmodule MedFabric.Exam.DeviceRootLock do
   @moduledoc "Exclusive service-owned root, immutable deployment identity and local effect gates. Lock loss is fail-stop."
   use GenServer, shutdown: 35_000
-  import Bitwise
-  alias MedFabric.Exam.EffectiveUID
-  alias MedFabric.Store.AcquisitionSessions
+  alias MedEx.Storage.EffectiveUID
+  alias MedFabric.Exam.{ChunkReclamation, LogPrivacy}
+  alias MedFabric.Exam.DeviceRootLock.{Control, Filesystem, Gate, Ledger}
+
+  @doc "Verify that a capture path and its ancestors satisfy local trust rules."
+  defdelegate trusted_path(path), to: Filesystem
 
   def start_link(opts) do
     case GenServer.start_link(__MODULE__, {self(), opts}, name: Keyword.fetch!(opts, :name)) do
@@ -16,10 +19,53 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def release(pid, key), do: GenServer.call(pid, {:release, key}, 5_000)
   def recover_gate(pid, key), do: GenServer.call(pid, {:recover_gate, key}, 5_000)
   def settle_gate(pid, key, prefix), do: GenServer.call(pid, {:settle_gate, key, prefix}, 5_000)
-  # Called only by a current gate owner after SDK recover acquired its attempt
-  # lock and returned :enoent. Files remain physically retained and quota charged.
+  # Called by the current gate owner after SDK recovery proves no identity
+  # under its attempt lock. Files remain retained until quiescent maintenance.
   def unpublished_quiescent(pid, key, fence),
     do: GenServer.call(pid, {:unpublished_quiescent, key, fence}, 5_000)
+
+  def reconciled(pid), do: GenServer.call(pid, :reconciled, 5_000)
+
+  @doc "Bounded quiescent maintenance; unknown cleanup retains the exclusive claim."
+  def maintain(context) do
+    owner = context.root_owner
+
+    with {:ok, token} <- GenServer.call(owner, :begin_maintenance, 5_000) do
+      finish_maintenance(owner, token, ChunkReclamation.run(context, token))
+    end
+  rescue
+    error ->
+      LogPrivacy.failure("chunk_reclamation", error, __STACKTRACE__)
+      {:error, :maintenance_unknown}
+  catch
+    :exit, _ -> {:error, :maintenance_unknown}
+  end
+
+  defp finish_maintenance(owner, token, {:ok, _}),
+    do: GenServer.call(owner, {:maintenance_done, token}, 5_000)
+
+  defp finish_maintenance(owner, token, {:error, :unaccounted_artifacts} = result) do
+    with :ok <- GenServer.call(owner, {:maintenance_done, token}, 5_000), do: result
+  end
+
+  defp finish_maintenance(_, _, result), do: result
+
+  def maintenance_current?(pid, token),
+    do: GenServer.call(pid, {:maintenance_current, token}, 5_000)
+
+  def begin_open(pid, key, ingress, bind),
+    do: GenServer.call(pid, {:begin_open, key, ingress, bind}, 5_000)
+
+  def retry_open(pid, key, prior, bind),
+    do: GenServer.call(pid, {:retry_open, key, prior, bind}, 5_000)
+
+  def admit_effect(pid, key, authorization),
+    do: GenServer.call(pid, {:admit_effect, key, authorization}, 5_000)
+
+  def remember_handoff(pid, key, prefix),
+    do: GenServer.call(pid, {:remember_handoff, key, prefix}, 5_000)
+
+  def handoff(pid, key, fence), do: GenServer.call(pid, {:handoff, key, fence}, 5_000)
 
   def poison(pid, key), do: GenServer.call(pid, {:poison, key}, 5_000)
 
@@ -48,17 +94,18 @@ defmodule MedFabric.Exam.DeviceRootLock do
   defp initialize(opts) do
     root = Path.expand(Keyword.fetch!(opts, :root))
     uuid = Keyword.fetch!(opts, :deployment_uuid)
-    existed = File.exists?(root)
 
-    with {:ok, uid} <- EffectiveUID.resolve(),
+    with {:ok, budgets} <- Ledger.quotas(opts),
+         {:ok, uid} <- EffectiveUID.resolve(),
+         existed = File.exists?(root),
          :ok <- File.mkdir_p(root),
          :ok <- if(existed, do: :ok, else: File.chmod(root, 0o700)),
-         :ok <- trusted_path(root, uid),
-         {:ok, root_identity} <- root_identity(root),
-         :ok <- identity(root, uuid, uid),
+         :ok <- Filesystem.trusted_path(root, uid),
+         {:ok, root_identity} <- Filesystem.root_identity(root),
+         :ok <- Filesystem.identity(root, uuid, uid),
          {:ok, marker_identity} <-
-           secure_file_identity(Path.join(root, "deployment-v3.json"), uid),
-         {:ok, lock_identity} <- ensure_lock_file(root, uid),
+           Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid),
+         {:ok, lock_identity} <- Filesystem.ensure_lock_file(root, uid),
          executable when is_binary(executable) <- System.find_executable("flock") do
       path = Path.join(root, "capture-service.lock")
 
@@ -84,9 +131,10 @@ defmodule MedFabric.Exam.DeviceRootLock do
       receive do
         {^port, {:data, "locked\n"}} ->
           if EffectiveUID.resolve() == {:ok, uid} and
-               root_identity(root) == {:ok, root_identity} and trusted_path(root, uid) == :ok and
-               secure_file_identity(path, uid) == {:ok, lock_identity} and
-               secure_file_identity(Path.join(root, "deployment-v3.json"), uid) ==
+               Filesystem.root_identity(root) == {:ok, root_identity} and
+               Filesystem.trusted_path(root, uid) == :ok and
+               Filesystem.secure_file_identity(path, uid) == {:ok, lock_identity} and
+               Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) ==
                  {:ok, marker_identity} do
             {guardian, guardian_ref, guardian_token} = transfer_root_lock(port)
 
@@ -106,6 +154,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
                port: port,
                token: make_ref(),
                gates: %{},
+               openings: %{},
+               handoffs: %{},
+               maintenance: nil,
+               reconciled: false,
+               last_maintenance: nil,
                connections: %{},
                permits: %{},
                sessions: %{},
@@ -113,8 +166,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
                allocation_epoch: 0,
                resources: %{},
                jobs: %{},
+               playbacks: %{},
                preview: nil,
-               quotas: quotas(opts)
+               quotas: budgets
              }}
           else
             if Port.info(port), do: Port.close(port)
@@ -171,8 +225,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def handle_call({:admit_source, id, owner}, _, s) do
     assert_root_trusted!(s)
 
-    if AcquisitionSessions.identifier?(id) and is_pid(owner) and
-         (Map.has_key?(s.sessions, id) or (map_size(s.sessions) == 0 and map_size(s.jobs) < 2)) do
+    if Ledger.source_eligible?(s, id, owner) do
       next =
         if Map.has_key?(s.sessions, id),
           do: s,
@@ -210,11 +263,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call({:source_quiescent, id}, _, s) do
-    if Enum.any?(s.resources, fn {_, r} -> r.id == id and r.active end) do
-      {:reply, {:error, :prior_effect_not_quiescent}, s}
-    else
-      if prior = s.sessions[id], do: Process.demonitor(prior.ref, [:flush])
+    if Ledger.source_quiescent?(s, id) do
+      demonitor_owner(s.sessions[id])
       {:reply, :ok, drop_latest(%{s | sessions: Map.delete(s.sessions, id)}, id)}
+    else
+      {:reply, {:error, :prior_effect_not_quiescent}, s}
     end
   end
 
@@ -226,7 +279,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def handle_call({:control_permit, ids, class}, {owner, _}, s) do
     assert_root_trusted!(s)
 
-    if valid_control_request?(ids, class) and control_capacity?(s, class, ids) and
+    if Control.valid_request?(ids, class) and Control.capacity?(s, class, ids) and
          Port.info(s.port) != nil do
       token = make_ref()
 
@@ -245,50 +298,37 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call({:control_returned, token}, {owner, _}, s) do
-    case s.permits[token] do
-      %{owner: ^owner, ref: ref, poisoned: false} ->
+    case Control.release(s.permits, token, owner) do
+      {:ok, ref, permits} ->
         Process.demonitor(ref, [:flush])
-        {:reply, :ok, %{s | permits: Map.delete(s.permits, token)}}
+        {:reply, :ok, %{s | permits: permits}}
 
-      _ ->
-        {:reply, {:error, :checkout_cleanup_unknown}, s}
+      error ->
+        {:reply, error, s}
     end
   end
 
   def handle_call(
-        {:reserve_resources, id, fence, bytes, entries, token, epoch, disk_bytes, disk_entries},
+        {:reserve_resources, id, fence, bytes, entries, token, epoch, disk_bytes, disk_entries,
+         purpose},
         {owner, _},
         s
       ) do
     assert_root_trusted!(s)
-    active = Enum.filter(s.resources, fn {_, r} -> r.active end)
 
-    retained =
-      Enum.reduce(s.resources, {0, 0}, fn {_, r}, {b, e} -> {b + r.bytes, e + r.entries} end)
+    request = %{
+      id: id,
+      fence: fence,
+      bytes: bytes,
+      entries: entries,
+      token: token,
+      epoch: epoch,
+      disk_bytes: disk_bytes,
+      disk_entries: disk_entries,
+      purpose: purpose
+    }
 
-    with true <- token == s.token and epoch == s.allocation_epoch,
-         true <- AcquisitionSessions.identifier?(id) and AcquisitionSessions.identifier?(fence),
-         true <- is_integer(bytes) and bytes > 0 and is_integer(entries) and entries > 0,
-         true <- length(active) < 2 and Enum.all?(active, fn {_, r} -> r.id == id end),
-         true <-
-           disk_bytes + elem(retained, 0) + bytes + map_size(s.jobs) * 201_326_592 <=
-             s.quotas.bytes and
-             disk_entries + elem(retained, 1) + entries + map_size(s.jobs) * 8 <= s.quotas.entries,
-         true <- (length(active) + 1 + map_size(s.jobs)) * 536_870_912 <= s.quotas.memory_bytes,
-         false <- Map.has_key?(s.resources, fence) do
-      value = %{
-        id: id,
-        owner: owner,
-        ref: Process.monitor(owner),
-        bytes: bytes,
-        entries: entries,
-        active: true
-      }
-
-      {:reply, :ok, put_in(s.resources[fence], value)}
-    else
-      _ -> {:reply, {:error, :root_resource_capacity}, s}
-    end
+    reply_reserve_resources(s, owner, request)
   end
 
   def handle_call({:resources_quiescent, fence}, {owner, _}, s) do
@@ -313,15 +353,41 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call({:verification_slot, id, token, epoch, disk_bytes, disk_entries}, {owner, _}, s) do
     assert_root_trusted!(s)
-    limit = verification_limit(s)
-    fits = verification_fits?(s, disk_bytes, disk_entries)
 
-    if token == s.token and epoch == s.allocation_epoch and fits and map_size(s.jobs) < limit and
-         not Map.has_key?(s.jobs, id) do
-      next = track_consumer(s, owner)
-      {:reply, :ok, put_in(next.jobs[id], %{owner: owner, ref: Process.monitor(owner)})}
+    prior = s.jobs[id]
+    alive = not is_nil(prior) and Process.alive?(prior.owner)
+
+    case Ledger.verification(s, id, token, epoch, disk_bytes, disk_entries, alive) do
+      :ok ->
+        next = track_consumer(s, owner)
+        {:reply, :ok, put_in(next.jobs[id], %{owner: owner, ref: Process.monitor(owner)})}
+
+      error ->
+        {:reply, error, s}
+    end
+  end
+
+  def handle_call({:verification_retired, id, owner}, _, s) do
+    tracked =
+      Map.has_key?(s.consumers, owner) or
+        Enum.any?(s.gates, fn {_, v} -> v.owner == owner end) or
+        Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
+        Enum.any?(s.permits, fn {_, v} -> v.owner == owner end)
+
+    {:reply, is_nil(s.jobs[id]) and not tracked and not Process.alive?(owner), s}
+  end
+
+  def handle_call({:acquire_playback, token, deadline}, {owner, _}, s) do
+    assert_root_trusted!(s)
+
+    if is_nil(s.maintenance) and is_reference(token) and is_integer(deadline) and
+         System.monotonic_time(:millisecond) < deadline and
+         map_size(s.playbacks) < 2 and
+         Enum.all?(s.playbacks, fn {_, v} -> v.owner != owner end) and
+         Ledger.memory_fits?(s, :playback, map_size(s.playbacks)) do
+      {:reply, :ok, put_in(s.playbacks[token], %{owner: owner, ref: Process.monitor(owner)})}
     else
-      {:reply, {:error, verification_refusal(s.jobs[id], fits)}, s}
+      {:reply, {:error, :playback_busy}, s}
     end
   end
 
@@ -359,28 +425,168 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call({:preview_done, _}, _, s), do: {:reply, {:error, :preview_owner_required}, s}
 
-  def handle_call({:med_ex_root_ownership, path}, {consumer, _}, s) do
-    inside = Path.expand(path) == s.root or String.starts_with?(Path.expand(path), s.root <> "/")
-
-    trusted = trusted_root?(s)
+  def handle_call({operation, path}, {consumer, _}, s)
+      when operation in [:med_ex_root_ownership, :med_ex_read_root_ownership] do
+    inside =
+      is_binary(path) and Path.expand(path) == path and
+        (path == s.root or String.starts_with?(path, s.root <> "/"))
 
     cond do
-      not trusted ->
-        # Stop every writable owner, including detached SDK filesystem workers.
-        # A supervisor restart must never reacquire a root while they still run.
+      not trusted_root?(s) ->
         System.halt(1)
 
       not inside ->
         {:reply, {:error, :root_ownership_lost}, s}
 
       true ->
-        {:reply, {:ok, %{root: s.root, token: s.token}}, track_consumer(s, consumer)}
+        next = if operation == :med_ex_root_ownership, do: track_consumer(s, consumer), else: s
+        {:reply, {:ok, %{root: s.root, token: s.token}}, next}
     end
+  end
+
+  def handle_call(:reconciled, _, s) do
+    assert_root_trusted!(s)
+    {:reply, :ok, %{s | reconciled: true}}
+  end
+
+  def handle_call(:begin_maintenance, {owner, _}, s) do
+    assert_root_trusted!(s)
+    now = System.monotonic_time(:millisecond)
+
+    if Ledger.maintenance_eligible?(s, now) do
+      token = make_ref()
+      claim = %{owner: owner, token: token, ref: Process.monitor(owner)}
+      {:reply, {:ok, token}, %{s | maintenance: claim, last_maintenance: now}}
+    else
+      {:reply, {:error, :maintenance_busy}, s}
+    end
+  end
+
+  def handle_call({:maintenance_current, token}, {owner, _}, s) do
+    assert_root_trusted!(s)
+    {:reply, match?(%{owner: ^owner, token: ^token}, s.maintenance), s}
+  end
+
+  def handle_call({:maintenance_done, token}, {owner, _}, s) do
+    case s.maintenance do
+      %{owner: ^owner, token: ^token, ref: ref} ->
+        Process.demonitor(ref, [:flush])
+        {:reply, :ok, %{s | maintenance: nil, allocation_epoch: s.allocation_epoch + 1}}
+
+      _ ->
+        {:reply, {:error, :maintenance_owner_required}, s}
+    end
+  end
+
+  def handle_call({:begin_open, key, ingress, bind}, {caller, _}, s) do
+    assert_root_trusted!(s)
+
+    incoming = %{
+      owner: ingress,
+      caller: caller,
+      connection: bind.connection,
+      generation: bind.generation
+    }
+
+    gate = s.gates[key]
+    alive = not is_nil(gate) and Process.alive?(gate.owner)
+
+    case Gate.begin_open(gate, s.openings[key], incoming, alive) do
+      {:ok, gate} when is_nil(s.maintenance) ->
+        opening = Map.put(incoming, :ref, Process.monitor(caller))
+        next = %{s | openings: Map.put(s.openings, key, opening)}
+        next = if gate, do: put_in(next.gates[key], gate), else: next
+        {:reply, :ok, next}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, s}
+
+      _ ->
+        {:reply, {:error, :root_maintenance}, s}
+    end
+  end
+
+  def handle_call({:retry_open, key, prior, bind}, {caller, _}, s) do
+    case s.openings[key] do
+      %{owner: ^prior, caller: ^caller, connection: connection, ref: ref}
+      when connection == bind.connection ->
+        if Process.alive?(prior) do
+          {:reply, {:error, :prior_owner_alive}, s}
+        else
+          Process.demonitor(ref, [:flush])
+          # Actual owner DOWN permits retrying admission, never clearing a gate.
+          # The successor must still reconcile the poisoned storage ownership.
+          {:reply, :ok, %{s | openings: Map.delete(s.openings, key)}}
+        end
+
+      nil ->
+        {:reply, :ok, s}
+
+      _ ->
+        {:reply, {:error, :stream_open_busy}, s}
+    end
+  end
+
+  def handle_call({:admit_effect, key, authorization}, {owner, _}, s) do
+    assert_root_trusted!(s)
+
+    result =
+      if key == {authorization.id, authorization.stream},
+        do:
+          Gate.admit(
+            s.gates[key],
+            s.openings[key],
+            authorization,
+            owner,
+            System.monotonic_time(:millisecond)
+          ),
+        else: {:error, :effect_identity_changed}
+
+    case result do
+      {:ok, gate} when is_nil(s.maintenance) ->
+        {:reply, :ok, put_in(s.gates[key], gate)}
+
+      {:error, reason} ->
+        {:reply, {:error, {:not_committed, reason}}, s}
+
+      _ ->
+        {:reply, {:error, {:not_committed, :root_maintenance}}, s}
+    end
+  end
+
+  def handle_call({:remember_handoff, {id, name} = key, prefix}, {owner, _}, s) do
+    expected = Path.join([s.root, "acquisitions-v4", MedEx.Serialization.sha256(id), name]) <> "/"
+
+    if match?(%{owner: ^owner}, s.gates[key]) and
+         verified_quiescence?(prefix.provenance, s, prefix, expected) do
+      # Only the currently active acquisition's two stream snapshots are hot.
+      # Older immutable files remain on disk and use verified cold recovery.
+      keep = Map.reject(s.handoffs, fn {{other, _}, _} -> other != id end)
+      {:reply, :ok, %{s | handoffs: Map.put(keep, key, prefix)}}
+    else
+      {:reply, {:error, :unverified_quiescence}, s}
+    end
+  end
+
+  def handle_call({:handoff, key, fence}, _, s) do
+    result =
+      case s.handoffs[key] do
+        %{fence: ^fence} = prefix -> prefix
+        _ -> nil
+      end
+
+    {:reply, result, s}
   end
 
   def handle_call({:bind_connection, key, connection, socket}, {pid, _}, s) do
     case s.gates[key] do
-      %{owner: ^pid, ref: gate_ref, poisoned: false} ->
+      %{owner: ^pid, ref: gate_ref, poisoned: false} = gate ->
+        opening = s.openings[key]
+        if opening, do: Process.demonitor(opening.ref, [:flush])
+        generation = if opening, do: opening.generation, else: Map.get(gate, :generation)
+        s = %{s | openings: Map.delete(s.openings, key)}
+        gate = Map.merge(gate, %{retiring: false, connection: connection, generation: generation})
+        s = put_in(s.gates[key], gate)
         if s.connections[key], do: Process.demonitor(s.connections[key].ref, [:flush])
 
         {:reply, :ok,
@@ -425,32 +631,21 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def handle_call({:gate, key}, {pid, _}, s) do
     assert_root_trusted!(s)
 
-    case s.gates[key] do
-      nil ->
-        if connection = s.connections[key], do: Process.demonitor(connection.ref, [:flush])
-        s = %{s | connections: Map.delete(s.connections, key)}
-        ref = Process.monitor(pid)
-        {:reply, :ok, put_in(s.gates[key], %{owner: pid, ref: ref, poisoned: false})}
-
-      %{owner: ^pid, poisoned: false} ->
-        {:reply, :ok, s}
-
-      %{poisoned: true} ->
-        {:reply, {:error, :prior_effect_quiescence_required}, s}
-
-      _ ->
-        {:reply, {:error, :effect_in_flight}, s}
+    if s.maintenance do
+      {:reply, {:error, :root_maintenance}, s}
+    else
+      reply_gate(s, key, pid)
     end
   end
 
   def handle_call({:recover_gate, key}, {pid, _}, s) do
     case s.gates[key] do
-      %{owner: owner, ref: ref, poisoned: true} ->
+      %{owner: owner, ref: ref, poisoned: true} = gate ->
         if owner == pid or not Process.alive?(owner) do
           Process.demonitor(ref, [:flush])
 
           {:reply, :ok,
-           put_in(s.gates[key], %{owner: pid, ref: Process.monitor(pid), poisoned: true})}
+           put_in(s.gates[key], Gate.recovered_owner(gate, pid, Process.monitor(pid)))}
         else
           {:reply, {:error, :prior_owner_alive}, s}
         end
@@ -466,7 +661,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
         s
       ) do
     expected =
-      Path.join([s.root, "acquisitions-v3", AcquisitionSessions.hash(id), name]) <>
+      Path.join([s.root, "acquisitions-v4", MedEx.Serialization.sha256(id), name]) <>
         "/"
 
     proof = prefix.provenance
@@ -525,7 +720,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def handle_call({:poison, key}, {pid, _}, s) do
     case s.gates[key] do
       %{owner: ^pid, ref: ref} = gate ->
-        s = put_in(s.gates[key], %{gate | poisoned: true})
+        s = put_in(s.gates[key], Gate.poison(gate))
         {:reply, :ok, %{s | connections: drop_connections(s.connections, ref)}}
 
       _ ->
@@ -537,50 +732,63 @@ defmodule MedFabric.Exam.DeviceRootLock do
     case s.gates[key] do
       %{owner: ^pid, ref: ref, poisoned: false} ->
         Process.demonitor(ref, [:flush])
-        {:reply, :ok, %{s | gates: Map.delete(s.gates, key)}}
+        if opening = s.openings[key], do: Process.demonitor(opening.ref, [:flush])
+        next = %{s | gates: Map.delete(s.gates, key), openings: Map.delete(s.openings, key)}
+        {:reply, :ok, next}
 
       _ ->
         {:reply, {:error, :gate_owner_required}, s}
     end
   end
 
-  defp valid_control_request?(ids, class) do
-    class in [:ordinary, :urgent] and is_list(ids) and length(ids) <= 64 and
-      Enum.all?(ids, &AcquisitionSessions.identifier?/1)
-  end
+  defp reply_reserve_resources(s, owner, r) do
+    case Ledger.reservation(s, owner, r) do
+      :ok ->
+        value = %{
+          id: r.id,
+          owner: owner,
+          ref: Process.monitor(owner),
+          bytes: r.bytes,
+          entries: r.entries,
+          active: true
+        }
 
-  defp control_capacity?(state, class, ids) do
-    ordinary = Enum.count(state.permits, fn {_, permit} -> permit.class == :ordinary end)
-    requested = MapSet.new(ids)
+        {:reply, :ok, put_in(s.resources[r.fence], value)}
 
-    map_size(state.permits) < 3 and (class == :urgent or ordinary < 2) and
-      Enum.all?(state.permits, fn {_, permit} ->
-        permit.class != class or MapSet.disjoint?(permit.ids, requested)
-      end)
-  end
-
-  defp verification_limit(s) do
-    capturing =
-      map_size(s.sessions) > 0 or Enum.any?(s.resources, fn {_, resource} -> resource.active end)
-
-    if capturing, do: 1, else: s.quotas.workers
-  end
-
-  defp verification_fits?(s, disk_bytes, disk_entries) do
-    reserved_bytes = Enum.reduce(s.resources, 0, fn {_, r}, n -> n + r.bytes end)
-    reserved_entries = Enum.reduce(s.resources, 0, fn {_, r}, n -> n + r.entries end)
-
-    disk_bytes + reserved_bytes + (map_size(s.jobs) + 1) * 201_326_592 <= s.quotas.bytes and
-      disk_entries + reserved_entries + (map_size(s.jobs) + 1) * 8 <= s.quotas.entries and
-      (map_size(s.resources) + map_size(s.jobs) + 1) * 536_870_912 <= s.quotas.memory_bytes
-  end
-
-  defp verification_refusal(job, fits) do
-    cond do
-      job && not Process.alive?(job.owner) -> :verification_cleanup_unknown
-      not fits -> :verification_resource_capacity
-      true -> :verification_busy
+      error ->
+        {:reply, error, s}
     end
+  end
+
+  defp reply_gate(s, key, pid) do
+    case Gate.acquire(s.gates[key], pid) do
+      :new ->
+        demonitor_owner(s.connections[key])
+        s = %{s | connections: Map.delete(s.connections, key)}
+        gate = Gate.new(pid, Process.monitor(pid))
+        {:reply, :ok, put_in(s.gates[key], gate)}
+
+      :owned ->
+        {:reply, :ok, s}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, s}
+    end
+  end
+
+  defp demonitor_owner(%{ref: ref}), do: Process.demonitor(ref, [:flush])
+  defp demonitor_owner(nil), do: :ok
+
+  defp cancel_openings(s, ref) do
+    Enum.reduce(s.openings, s, fn
+      {key, %{ref: ^ref}}, acc -> cancel_opening(acc, key)
+      _, acc -> acc
+    end)
+  end
+
+  defp cancel_opening(s, key) do
+    next = %{s | openings: Map.delete(s.openings, key)}
+    if gate = s.gates[key], do: put_in(next.gates[key], Gate.poison(gate)), else: next
   end
 
   defp drop_latest(s, id) do
@@ -589,11 +797,14 @@ defmodule MedFabric.Exam.DeviceRootLock do
     Enum.each(gone, fn {key, row} ->
       Process.demonitor(row.ref, [:flush])
       Process.cancel_timer(row.timer)
-      :ets.delete(:mf_live_ecg, key)
+      :ets.select_delete(:mf_live_ecg, [{{key, row.owner, :_, :_}, [], [true]}])
     end)
 
     %{s | latest: Map.new(keep)}
   end
+
+  def handle_info({:release_playback, owner, token}, s),
+    do: {:noreply, release_playback(s, owner, token)}
 
   def handle_info({:latest_expire, key, token}, s) do
     case s.latest[key] do
@@ -611,21 +822,20 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_info({:DOWN, ref, :process, pid, reason}, s) do
-    s = consumer_down(s, ref, pid, reason)
+    s = s |> consumer_down(ref, pid, reason) |> playback_down(ref, pid)
     ids = for {key, row} <- s.latest, row.ref == ref, do: elem(key, 0)
     s = Enum.reduce(ids, s, &drop_latest(&2, &1))
+
+    s = cancel_openings(s, ref)
 
     {:noreply,
      %{
        s
        | connections: drop_connections(s.connections, ref),
-         permits:
-           Map.new(s.permits, fn {k, p} ->
-             {k, if(p.ref == ref, do: %{p | poisoned: true}, else: p)}
-           end),
+         permits: Control.owner_down(s.permits, ref),
          gates:
            Map.new(s.gates, fn {k, v} ->
-             {k, if(v.ref == ref, do: %{v | poisoned: true}, else: v)}
+             {k, if(v.ref == ref, do: Gate.poison(v), else: v)}
            end)
      }}
   end
@@ -645,54 +855,61 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def confirm_source(pid, id), do: GenServer.call(pid, {:confirm_source, id}, 1_000)
   def abandon_source(pid, id), do: GenServer.call(pid, {:abandon_source, id}, 1_000)
 
-  def control(pid, ids, class, fun) do
-    with {:ok, token} <-
-           GenServer.call(pid, {:control_permit, Enum.sort(Enum.uniq(ids)), class}, 1_000) do
-      result = fun.()
-      :ok = GenServer.call(pid, {:control_returned, token}, 1_000)
-      result
-    end
+  def acquire_control(pid, ids, class),
+    do: GenServer.call(pid, {:control_permit, ids, class}, 1_000)
+
+  def return_control(pid, token) do
+    result = GenServer.call(pid, {:control_returned, token}, 1_000)
+    if result != :ok, do: LogPrivacy.failure("control_cleanup", :unknown)
+    result
   end
 
-  def reserve_attempt(pid, id, fence, bytes, entries) do
-    with {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, 1_000),
-         {:ok, allocated, count} <- allocation(root),
-         do:
-           GenServer.call(
-             pid,
-             {:reserve_resources, id, fence, bytes, entries, token, epoch, allocated, count},
-             1_000
-           )
+  def acquire_playback(pid, token, deadline),
+    do: GenServer.call(pid, {:acquire_playback, token, deadline}, 1_000)
+
+  def verification_retired?(pid, id, owner),
+    do: GenServer.call(pid, {:verification_retired, id, owner}, 1_000)
+
+  def reserve_attempt(pid, id, fence, bytes, entries, purpose \\ :capture) do
+    reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, 2)
+  end
+
+  defp reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, retries) do
+    result =
+      with {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, 1_000),
+           {:ok, allocated, count} <- Filesystem.allocation(root),
+           do:
+             GenServer.call(
+               pid,
+               {:reserve_resources, id, fence, bytes, entries, token, epoch, allocated, count,
+                purpose},
+               1_000
+             )
+
+    if Ledger.remeasure?(result, retries),
+      do: reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, retries - 1),
+      else: result
   end
 
   def attempt_quiescent(pid, fence), do: GenServer.call(pid, {:resources_quiescent, fence}, 5_000)
 
-  def verification_slot(pid, id) do
-    with {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, 1_000),
-         {:ok, bytes, entries} <- allocation(root),
-         do: GenServer.call(pid, {:verification_slot, id, token, epoch, bytes, entries}, 1_000)
+  def verification_slot(pid, id), do: verification_slot_measured(pid, id, 2)
+
+  defp verification_slot_measured(pid, id, retries) do
+    result =
+      with {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, 1_000),
+           {:ok, bytes, entries} <- Filesystem.allocation(root),
+           do: GenServer.call(pid, {:verification_slot, id, token, epoch, bytes, entries}, 1_000)
+
+    if Ledger.remeasure?(result, retries),
+      do: verification_slot_measured(pid, id, retries - 1),
+      else: result
   end
 
   def verification_done(pid, id), do: GenServer.call(pid, {:verification_done, id}, 1_000)
   def preview_slot(pid), do: GenServer.call(pid, :preview_slot, 1_000)
   def preview_done(pid, token), do: GenServer.call(pid, {:preview_done, token}, 1_000)
 
-  defp quotas(opts) do
-    quotas = %{
-      bytes: Keyword.get(opts, :disk_bytes, 17_179_869_184),
-      entries: Keyword.get(opts, :disk_entries, 4_000_000),
-      workers: Keyword.get(opts, :verification_workers, 2),
-      memory_bytes: Keyword.get(opts, :memory_bytes, 2_147_483_648)
-    }
-
-    unless quotas.bytes > 0 and quotas.entries > 0 and quotas.workers in 1..8 and
-             is_integer(quotas.memory_bytes) and quotas.memory_bytes >= 536_870_912,
-           do: raise(ArgumentError, "invalid root admission budgets")
-
-    quotas
-  end
-
-  # GNU du reports allocated blocks, including retained physical prefix copies and orphans.
   defp expire_latest(s, key, token, row) do
     case :ets.lookup(:mf_live_ecg, key) do
       [{^key, _, expires, _}] ->
@@ -710,52 +927,10 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
-  # Traversal also charges every directory entry; evidence is never deleted for quota.
-  defp allocation(root) do
-    with {output, 0} <-
-           System.cmd("du", ["--summarize", "--block-size=1", "--", root], stderr_to_stdout: true),
-         {bytes, _} <- Integer.parse(output),
-         {:ok, entries} <- entry_count(root, 4_000_000) do
-      {:ok, bytes, entries}
-    else
-      _ -> {:error, :root_allocation_unknown}
-    end
-  end
-
-  defp entry_count(path, remaining) when remaining > 0 do
-    case File.lstat(path) do
-      {:ok, %{type: :directory}} ->
-        count_directory(path, remaining)
-
-      {:ok, %{type: :regular}} ->
-        {:ok, 1}
-
-      _ ->
-        {:error, :untrusted_artifact_inventory}
-    end
-  end
-
-  defp entry_count(_, _), do: {:error, :root_entry_capacity}
-
-  defp count_directory(path, remaining) do
-    with {:ok, names} <- File.ls(path) do
-      Enum.reduce_while(names, {:ok, 1}, fn name, {:ok, total} ->
-        count_child(Path.join(path, name), remaining, total)
-      end)
-    end
-  end
-
-  defp count_child(path, remaining, total) do
-    case entry_count(path, remaining - total) do
-      {:ok, n} -> {:cont, {:ok, total + n}}
-      error -> {:halt, error}
-    end
-  end
-
   defp connection_gate_alive?(nil, _ref), do: true
 
-  defp connection_gate_alive?(%{owner: owner, ref: ref, poisoned: false}, ref),
-    do: Process.alive?(owner)
+  defp connection_gate_alive?(%{owner: owner, ref: ref, poisoned: false} = gate, ref),
+    do: not Map.get(gate, :retiring, false) and Process.alive?(owner)
 
   defp connection_gate_alive?(_, _), do: false
 
@@ -800,12 +975,13 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   defp trusted_root?(s) do
     Port.info(s.port) != nil and EffectiveUID.resolve() == {:ok, s.uid} and
-      root_identity(s.root) == {:ok, s.root_identity} and trusted_path(s.root, s.uid) == :ok and
-      secure_file_identity(Path.join(s.root, "capture-service.lock"), s.uid) ==
+      Filesystem.root_identity(s.root) == {:ok, s.root_identity} and
+      Filesystem.trusted_path(s.root, s.uid) == :ok and
+      Filesystem.secure_file_identity(Path.join(s.root, "capture-service.lock"), s.uid) ==
         {:ok, s.lock_identity} and
-      secure_file_identity(Path.join(s.root, "deployment-v3.json"), s.uid) ==
+      Filesystem.secure_file_identity(Path.join(s.root, "deployment-v4.json"), s.uid) ==
         {:ok, s.marker_identity} and
-      identity(s.root, s.uuid, s.uid) == :ok
+      Filesystem.identity(s.root, s.uuid, s.uid) == :ok
   end
 
   defp track_consumer(s, pid) do
@@ -826,38 +1002,68 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
+  defp release_playback(s, owner, token) do
+    case s.playbacks[token] do
+      %{owner: ^owner, ref: ref} ->
+        Process.demonitor(ref, [:flush])
+        %{s | playbacks: Map.delete(s.playbacks, token)}
+
+      _ ->
+        s
+    end
+  end
+
+  defp playback_down(s, ref, owner) do
+    Enum.reduce(s.playbacks, s, fn
+      {token, %{owner: ^owner, ref: ^ref}}, acc -> release_playback(acc, owner, token)
+      _, acc -> acc
+    end)
+  end
+
   defp await_physical_shutdown(s, deadline) do
     consumers = Map.delete(s.consumers, s.creator)
-
-    metadata_owners =
-      Enum.map(s.gates, fn {_, v} -> v.owner end) ++
-        Enum.map(s.resources, fn {_, v} -> v.owner end) ++
-        Enum.map(s.jobs, fn {_, v} -> v.owner end) ++
-        Enum.map(s.permits, fn {_, v} -> v.owner end) ++
-        Enum.map(s.sessions, fn {_, v} -> v.owner end) ++
-        if(s.preview, do: [s.preview.owner], else: [])
-
-    active = Enum.any?(metadata_owners, &(&1 != s.creator and Process.alive?(&1)))
+    active = active_metadata_owners?(s)
     remaining = deadline - System.monotonic_time(:millisecond)
 
     cond do
       s.unsafe_consumer ->
         false
 
-      map_size(consumers) == 0 and not active ->
+      map_size(consumers) == 0 and not active and map_size(s.playbacks) == 0 ->
         true
 
       remaining <= 0 ->
         false
 
       true ->
-        receive do
-          {:DOWN, ref, :process, pid, reason} ->
-            if ref == s.guardian_ref, do: System.halt(1)
-            await_physical_shutdown(consumer_down(s, ref, pid, reason), deadline)
-        after
-          min(remaining, 100) -> await_physical_shutdown(s, deadline)
-        end
+        wait_shutdown_message(s, deadline, remaining)
+    end
+  end
+
+  defp active_metadata_owners?(s) do
+    metadata_owners =
+      if(s.maintenance, do: [s.maintenance.owner], else: []) ++
+        Enum.map(s.gates, fn {_, v} -> v.owner end) ++
+        Enum.map(s.resources, fn {_, v} -> v.owner end) ++
+        Enum.map(s.jobs, fn {_, v} -> v.owner end) ++
+        Enum.map(s.permits, fn {_, v} -> v.owner end) ++
+        Enum.map(s.sessions, fn {_, v} -> v.owner end) ++
+        if(s.preview, do: [s.preview.owner], else: [])
+
+    Enum.any?(metadata_owners, &(&1 != s.creator and Process.alive?(&1)))
+  end
+
+  defp wait_shutdown_message(s, deadline, remaining) do
+    receive do
+      {:DOWN, ref, :process, pid, reason} ->
+        if ref == s.guardian_ref, do: System.halt(1)
+        next = s |> consumer_down(ref, pid, reason) |> playback_down(ref, pid)
+        await_physical_shutdown(next, deadline)
+
+      {:release_playback, owner, token} ->
+        await_physical_shutdown(release_playback(s, owner, token), deadline)
+    after
+      min(remaining, 100) -> await_physical_shutdown(s, deadline)
     end
   end
 
@@ -935,129 +1141,10 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
-  defp ensure_lock_file(root, uid) do
-    path = Path.join(root, "capture-service.lock")
-
-    result =
-      case File.lstat(path) do
-        {:error, :enoent} ->
-          File.open(path, [:write, :binary, :exclusive], fn io ->
-            :ok = File.chmod(path, 0o600)
-            :file.sync(io)
-          end)
-          |> synced(root)
-
-        {:ok, _} ->
-          :ok
-
-        _ ->
-          {:error, :untrusted_lock_file}
-      end
-
-    with :ok <- result, do: secure_file_identity(path, uid)
-  end
-
-  defp secure_file_identity(path, uid) do
-    case File.lstat(path) do
-      {:ok, %{type: :regular, uid: ^uid, mode: mode, major_device: device, inode: inode}}
-      when (mode &&& 0o022) == 0 ->
-        {:ok, {device, inode}}
-
-      _ ->
-        {:error, :untrusted_root_file}
-    end
-  end
-
-  def trusted_path(path) do
-    case EffectiveUID.resolve() do
-      {:ok, uid} -> trusted_path(path, uid)
-      _ -> {:error, :untrusted_artifact_root}
-    end
-  end
-
-  defp trusted_path(path, uid) do
-    components = Path.split(Path.expand(path))
-    paths = Enum.scan(components, &Path.join(&2, &1))
-
-    if Enum.all?(paths, &trusted_component?(&1, Path.expand(path), uid)),
-      do: :ok,
-      else: {:error, :untrusted_artifact_root}
-  end
-
-  defp root_identity(path) do
-    case File.lstat(path) do
-      {:ok, %{type: :directory, major_device: device, inode: inode}} -> {:ok, {device, inode}}
-      _ -> {:error, :untrusted_artifact_root}
-    end
-  end
-
-  defp trusted_component?(p, path, uid) do
-    case File.lstat(p) do
-      {:ok, %{type: :directory, uid: owner, mode: mode}} ->
-        if p == path,
-          do: owner == uid and (mode &&& 0o022) == 0,
-          else: owner in [0, uid] and ((mode &&& 0o022) == 0 or (mode &&& 0o1000) != 0)
-
-      _ ->
-        false
-    end
-  end
-
-  defp identity(root, uuid, uid) do
-    path = Path.join(root, "deployment-v3.json")
-    bytes = MedEx.CanonicalJSON.encode(%{"revision" => "3", "deployment_uuid" => uuid})
-
-    case File.lstat(path) do
-      {:error, :enoent} ->
-        initialize_identity(root, path, bytes)
-
-      {:ok, _} ->
-        with {:ok, _} <- secure_file_identity(path, uid),
-             {:ok, ^bytes} <- File.read(path),
-             do: :ok,
-             else: (_ -> {:error, :artifact_identity_mismatch})
-
-      _ ->
-        {:error, :artifact_identity_mismatch}
-    end
-  end
-
-  defp synced({:ok, :ok}, root), do: sync_directory(root)
-  defp synced(error, _), do: error
-
-  def sync_directory(dir) do
-    with {:ok, fd} <- :file.open(String.to_charlist(dir), [:raw, :read, :directory]) do
-      try do
-        :file.sync(fd)
-      after
-        :file.close(fd)
-      end
-    end
-  end
-
   defp verified_quiescence?(proof, s, prefix, expected) do
-    proof[:scope] == :full_journal and proof[:root_owner] == self() and
+    proof[:scope] in [:full_journal, :quiescent_handoff] and proof[:root_owner] == self() and
       proof[:root_token] == s.token and proof[:root] == s.root and
       proof[:receipt] == prefix.receipt and match?({:ok, _}, MedEx.Receipt.parse(prefix.receipt)) and
       String.starts_with?(Path.expand(prefix.artifact_dir), expected) and Port.info(s.port) != nil
-  end
-
-  defp initialize_identity(root, path, bytes) do
-    case File.ls(root) do
-      {:ok, []} ->
-        File.open(path, [:write, :binary, :exclusive], fn io ->
-          :ok = File.chmod(path, 0o600)
-          write_identity(io, bytes)
-        end)
-        |> synced(root)
-
-      _ ->
-        {:error, :unmarked_artifact_namespace}
-    end
-  end
-
-  defp write_identity(io, bytes) do
-    :ok = IO.binwrite(io, bytes)
-    :file.sync(io)
   end
 end

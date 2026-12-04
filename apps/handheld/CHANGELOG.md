@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.5.0] - 2026-12-03
+
+- Require MedEx ~> 0.6.0, use shared strict effective UID, recording planning
+  and bound frame validation; delete the duplicate local UID implementation.
+- Preserve exact v3 spool, cursor, receipt, replay, device and event behavior.
+- Add real physical ENOSPC and installed behavioral qualification entry points.
+- Retain the OS lock in an independent custodian while root and queue writes
+  retire. Require token-bound queue cleanup; unproved owner death fails the
+  writable VM closed. Inherit the 35-second shutdown budget in Session.
+- Route identity, inventory, command/result metadata and the bounded optional
+  lab trace through the root owner. Keep waveform queues independent.
+- Use one pure metadata policy for record/cache counts and bounded JSON reads;
+  preserve legal large inventories and ledgers across restart and clean stale
+  provisional staging files. Keep full-size stress tests separately selected.
+- Release control tickets atomically across committed-boundary races and
+  sanitize callback failures before OTP can log source or command data.
+- Exit Session preflight/configuration failures with a sanitized shutdown
+  reason instead of exposing raw exception input; retain resource cleanup.
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
@@ -105,3 +124,11 @@ All notable changes to `mf_handheld` will be documented in this file.
 [0.1.0]: https://github.com/nshkrdotcom/med_fabric/releases/tag/mf_handheld-v0.1.0
 
 [0.4.0]: https://github.com/nshkrdotcom/med_fabric/compare/mf_handheld-v0.3.0...mf_handheld-v0.4.0
+
+## Unreleased 0.5.0 capture candidate
+
+- Keep the acquisition v3 wire, MBQ1 spool and nine-field receipt unchanged.
+- Bound connection, upgrade, open and reply acceptance by one Session-owned
+  local monotonic cutoff. Reject late replies before watermark persistence.
+- Return stream-open failures to Session for reconnect and remove worker-local
+  retry loops; retain independent control and waveform transport roles.

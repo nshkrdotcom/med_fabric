@@ -14,6 +14,8 @@ defmodule MedFabric.HandheldAcceptance do
   @checkpoint_suite "checkpoint-recovery"
   @command_suite "command-recovery"
   @restart_suite "paired-restart"
+  @cold_suite "cold-reconnect"
+  @reconnect_budget_ms 20_000
   @limits %{
     pending_frames: 16,
     pending_bytes: 262_144,
@@ -23,10 +25,14 @@ defmodule MedFabric.HandheldAcceptance do
     wire_frame_bytes: 65_584,
     metadata_records: 100_000
   }
-  @faults ~w(staged_before_checkpoint.audio durable_before_projection.audio journal_sync.audio after_object_install.audio manifest_install.all db_completion.all)
+  @faults ~w(staged_before_checkpoint.audio durable_before_projection.audio
+             journal_sync.audio chunk_append.audio chunk_preamble_sync.audio
+             chunk_directory_sync.audio manifest_install.all db_completion.all)
 
   def main(args) do
     {opts, suite, preview, seconds, required} = options!(args)
+    Process.put(:mf_reconnect_at, opts[:reconnect_at])
+    Process.put(:mf_selected_fault, opts[:fault])
     {directory, report_path, temporary?} = run_paths!(opts)
     started = System.monotonic_time(:millisecond)
     Process.flag(:trap_exit, true)
@@ -56,6 +62,8 @@ defmodule MedFabric.HandheldAcceptance do
           fhir: :string,
           report: :string,
           seconds: :integer,
+          reconnect_at: :integer,
+          fault: :string,
           installed_consumers: :string
         ]
       )
@@ -66,6 +74,8 @@ defmodule MedFabric.HandheldAcceptance do
 
     validate_suite!(suite, preview, rest, errors)
     validate_duration!(suite, seconds, opts)
+
+    validate_reconnect_and_fault!(suite, seconds, opts)
     required = if suite == "all", do: @suites, else: [suite]
 
     check!(
@@ -76,6 +86,20 @@ defmodule MedFabric.HandheldAcceptance do
     {opts, suite, preview, seconds, required}
   end
 
+  defp validate_reconnect_and_fault!(suite, seconds, opts) do
+    check!(
+      is_nil(opts[:reconnect_at]) or
+        (suite == "soak" and opts[:reconnect_at] in [400, 1700] and seconds == 1740),
+      "Controlled reconnect requires --suite soak --seconds 1740 --reconnect-at 400|1700"
+    )
+
+    check!(
+      (suite == "fault" and opts[:fault] in @faults) or
+        (suite != "fault" and is_nil(opts[:fault])),
+      "Fault suite requires one declared --fault seam"
+    )
+  end
+
   defp validate_suite!(suite, preview, rest, errors) do
     check!(
       rest in [[], ["acceptance"]] and errors == [] and
@@ -83,14 +107,23 @@ defmodule MedFabric.HandheldAcceptance do
                     [
                       "all",
                       "soak",
+                      "fault",
                       "paired-faults",
                       "paired-baseline",
                       @checkpoint_suite,
                       @command_suite,
-                      @restart_suite
+                      @restart_suite,
+                      @cold_suite
                     ]) and
         preview in ["off", "isolated"],
-      "Usage: elixir ops/handheld_acceptance.exs --suite paired|spot-check|browser-microphone|paired-faults|paired-baseline|checkpoint-recovery|command-recovery|paired-restart|all|soak --preview off|isolated [--fhir hapi] [--run-dir DIR] [--report FILE] [--seconds 3..1740] [--installed-consumers DIR]"
+      """
+      Usage: elixir ops/handheld_acceptance.exs
+        --suite paired|spot-check|browser-microphone|paired-faults|paired-baseline|
+                checkpoint-recovery|command-recovery|paired-restart|cold-reconnect|all|soak|fault
+        --preview off|isolated [--fhir hapi] [--run-dir DIR] [--report FILE]
+        [--seconds 3..1740] [--reconnect-at 400|1700] [--fault SEAM]
+        [--installed-consumers DIR]
+      """
     )
 
     check!(
@@ -146,10 +179,12 @@ defmodule MedFabric.HandheldAcceptance do
       %{
         "paired" => 900_000,
         "paired-faults" => 180_000,
+        "fault" => 180_000,
         "paired-baseline" => 240_000,
         @checkpoint_suite => 120_000,
         @command_suite => 120_000,
         @restart_suite => 240_000,
+        @cold_suite => 240_000,
         "spot-check" => 300_000,
         "browser-microphone" => 300_000,
         "all" => 1_500_000,
@@ -159,6 +194,7 @@ defmodule MedFabric.HandheldAcceptance do
 
     Process.put(:mf_report, %{
       schema: "medfabric.acceptance.v2",
+      storage_revision: 4,
       runner: "elixir-native",
       passed: false,
       required_suites: required,
@@ -254,6 +290,14 @@ defmodule MedFabric.HandheldAcceptance do
 
   defp run_suite!(@command_suite, lab, _, _), do: command_recovery!(lab)
   defp run_suite!(@restart_suite, lab, _, _), do: source_reset_and_restart!(lab)
+  defp run_suite!(@cold_suite, lab, _, _), do: cold_reconnect!(lab)
+
+  defp run_suite!("fault", lab, _, _) do
+    fault = Process.get(:mf_selected_fault)
+    name = fault |> String.split(".") |> hd()
+    {lab, _} = paired_case!(lab, name, %{"seconds" => 4}, fault)
+    lab
+  end
 
   defp run_suite!("soak", lab, seconds, evidence), do: soak!(lab, seconds, evidence)
   defp run_suite!("spot-check", lab, _, _), do: spot!(lab)
@@ -272,16 +316,18 @@ defmodule MedFabric.HandheldAcceptance do
       failure_location: format_location(location)
     })
 
-    if File.dir?(Path.join(directory, "logs")) do
-      failure = Path.join(directory, "logs/native-failure.log")
+    # A prerequisite may fail before Demo.prepare!/1 creates the private lab.
+    logs = Path.join(directory, "logs")
+    failure = Path.join(logs, "native-failure.log")
 
-      with :ok <- File.write(failure, Exception.format(:error, error, stacktrace)),
-           :ok <- File.chmod(failure, 0o600) do
-        :ok
-      else
-        {:error, reason} ->
-          IO.puts(:stderr, "Could not save private failure log: #{reason}")
-      end
+    with :ok <- File.mkdir_p(directory),
+         :ok <- File.chmod(directory, 0o700),
+         :ok <- File.mkdir_p(logs),
+         :ok <- File.write(failure, Exception.format(:error, error, stacktrace), [:exclusive]),
+         :ok <- File.chmod(failure, 0o600) do
+      :ok
+    else
+      {:error, reason} -> IO.puts(:stderr, "Could not save private failure log: #{reason}")
     end
 
     IO.puts(
@@ -381,15 +427,40 @@ defmodule MedFabric.HandheldAcceptance do
       launch!(lab, "postgres", "postgres", [
         "-D",
         at(lab, "pgdata"),
-        "-k",
-        at(lab, "pghost"),
+        "-c",
+        "unix_socket_directories=",
         "-h",
         "127.0.0.1",
         "-p",
-        to_string(cfg["postgres_port"])
+        to_string(cfg["postgres_port"]),
+        "-c",
+        "log_lock_waits=on",
+        "-c",
+        "deadlock_timeout=150ms",
+        "-c",
+        "log_line_prefix=%m [%p] xid=%x ",
+        "-c",
+        "log_statement=none"
       ])
 
     ProcessLab.wait!(fn -> sql_ready?(lab) end, 30_000, postgres, "PostgreSQL")
+
+    observer =
+      launch!(lab, "pg-lock-observer", "python3", [
+        Path.join(@root, "ops/pg_lock_observer.py"),
+        "--output",
+        at(lab, "qualification/pg-waits.jsonl"),
+        "--stop",
+        at(lab, "qualification/pg-waits.stop")
+      ])
+
+    ProcessLab.wait!(
+      fn -> log_contains?(observer, "PG18 lock observer ready") end,
+      5_000,
+      observer,
+      "persistent lock observer"
+    )
+
     lab = if "spot-check" in required, do: hapi!(lab), else: lab
     lab = if lab.preview?, do: start_preview!(lab), else: lab
 
@@ -422,7 +493,7 @@ defmodule MedFabric.HandheldAcceptance do
     registry = read(Path.join(lab.installed_consumers, "registry.json"))
 
     check!(
-      verified["schema"] == "medfabric.detached_verified.v2",
+      verified["schema"] == "medfabric.detached_verified.v3",
       "Missing verified archive inputs"
     )
 
@@ -513,7 +584,7 @@ defmodule MedFabric.HandheldAcceptance do
            stderr_to_stdout: true
          ) do
       {out, 0} -> String.trim(out)
-      {_, code} -> raise("#{command} exited #{code}")
+      {output, code} -> raise("#{command} exited #{code}: #{String.trim(output)}")
     end
   end
 
@@ -778,10 +849,10 @@ defmodule MedFabric.HandheldAcceptance do
     scripts =
       case role do
         "exam" ->
-          ~w(ops/run_exam.exs ops/handheld/fault_build.exs)
+          ~w(ops/run_exam.exs ops/handheld/fault_build.exs ops/handheld/cold_reconnect_seed.exs)
 
         "handheld" ->
-          ~w(apps/handheld/integration/local_monitor_fault.exs apps/handheld/integration/network_denials.exs ops/handheld/soak_client.exs)
+          ~w(apps/handheld/integration/local_monitor_fault.exs apps/handheld/integration/network_denials.exs ops/handheld/soak_client.exs ops/handheld/cold_reconnect_client.exs)
 
         "preview" ->
           []
@@ -1046,7 +1117,7 @@ defmodule MedFabric.HandheldAcceptance do
   end
 
   defp manifest!(lab, cfg) do
-    root = at(lab, "artifact/acquisitions-v3/" <> sha(cfg["acquisition"]))
+    root = at(lab, "artifact/acquisitions-v4/" <> sha(cfg["acquisition"]))
 
     digest =
       sql!(
@@ -1405,21 +1476,11 @@ defmodule MedFabric.HandheldAcceptance do
         frozen
       end
 
-    if fault == "journal_sync.audio" do
-      backend = armed |> reached() |> File.read!() |> integer()
-
-      check!(
-        sql!(lab, "SELECT pg_terminate_backend(#{backend}, 3000)") == "t",
-        "Could not terminate the checkpoint transaction backend"
-      )
-
-      File.rm!(reached(armed))
-      {lab, staged}
-    else
-      ProcessLab.kill!(lab.server)
-      File.rm!(reached(armed))
-      {lab |> start_server!() |> login!(), staged}
-    end
+    # The checkpoint is outside every SQL transaction. Kill the real Exam VM
+    # at the physical seam; PostgreSQL remains independently observable.
+    ProcessLab.kill!(lab.server)
+    File.rm!(reached(armed))
+    {lab |> start_server!() |> login!(), staged}
   end
 
   defp verify_baseline!(lab, cfg, manifest, result) do
@@ -1487,41 +1548,8 @@ defmodule MedFabric.HandheldAcceptance do
     :ok = Soak.append!(file, baseline)
     Process.send_after(self(), {key, baseline, %{}}, Soak.interval_ms())
 
-    result =
-      ProcessLab.wait!(
-        fn ->
-          case ProcessLab.status(child) do
-            nil ->
-              receive do
-                {^key, previous, streaks} ->
-                  point = take_sample.(previous)
-                  :ok = Soak.append!(file, point)
-                  Soak.print(point)
-                  {streaks, failures} = Soak.assess(point, streaks)
-
-                  case failures do
-                    [] ->
-                      interval = Soak.interval_ms()
-                      spent = System.monotonic_time(:millisecond) - started - point.elapsed_ms
-                      Process.send_after(self(), {key, point, streaks}, max(0, interval - spent))
-                      false
-
-                    _ ->
-                      {:stopped, failures}
-                  end
-              after
-                0 -> false
-              end
-
-            status ->
-              :ok = Soak.append!(file, %{take_sample.(nil) | phase: "client_exited"})
-              {:exited, status}
-          end
-        end,
-        (cfg["seconds"] + 120) * 1_000,
-        nil,
-        "soak capture and seal"
-      )
+    deadline = started + (cfg["seconds"] + 120) * 1000
+    result = soak_loop(lab, cfg, child, key, file, take_sample, deadline)
 
     case result do
       {:exited, status} ->
@@ -1530,6 +1558,183 @@ defmodule MedFabric.HandheldAcceptance do
       {:stopped, failures} ->
         IO.puts(:stderr, "Soak stopped on performance guardrail: #{JSON.encode!(failures)}")
         {ProcessLab.stop!(child, "TERM"), failures}
+    end
+  end
+
+  defp soak_loop(lab, cfg, child, key, file, take_sample, deadline) do
+    case ProcessLab.status(child) do
+      nil ->
+        remaining = deadline - System.monotonic_time(:millisecond)
+        check!(remaining > 0, "Deadline expired: soak capture and seal")
+
+        receive do
+          {^key, previous, streaks} ->
+            point = take_sample.(previous)
+            :ok = Soak.append!(file, point)
+            Soak.print(point)
+            {streaks, failures} = Soak.assess(point, streaks)
+
+            if failures == [] do
+              reconnect_observation!(lab, cfg, point)
+              Process.send_after(self(), {key, point, streaks}, Soak.interval_ms())
+              soak_loop(lab, cfg, child, key, file, take_sample, deadline)
+            else
+              {:stopped, Enum.map(failures, &Map.put(&1, :first_breach_ms, point.elapsed_ms))}
+            end
+
+          message ->
+            ProcessLab.observe(message)
+            soak_loop(lab, cfg, child, key, file, take_sample, deadline)
+        after
+          remaining -> raise "Deadline expired: soak capture and seal"
+        end
+
+      status ->
+        :ok = Soak.append!(file, %{take_sample.(nil) | phase: "client_exited"})
+        {:exited, status}
+    end
+  end
+
+  defp reconnect_observation!(lab, cfg, point) do
+    at = Process.get(:mf_reconnect_at)
+    previous = report().scenarios["soak"][:forced_reconnect]
+
+    cond do
+      is_nil(at) ->
+        :ok
+
+      is_nil(previous) and is_integer(point.capture_ms) and point.capture_ms >= at * 1000 ->
+        observe_outage!(lab, cfg, point, at)
+
+      is_map(previous) and previous.status == "pending" ->
+        observe_replay!(lab, cfg, point, previous)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp observe_outage!(lab, cfg, point, at) do
+    before = reconnect_coordinates(lab, cfg, false)
+    wall_start = System.system_time(:millisecond)
+    save(at(lab, "qualification/forced-outage.json"), %{started_at_ms: wall_start})
+    start = System.monotonic_time(:millisecond)
+
+    during =
+      outage!(lab, fn ->
+        # An explicit 1.1-second transport outage covers one persisted source
+        # watermark interval while capture remains in its original processes.
+        receive do
+          :mf_lab_interrupt -> raise "Acceptance interrupted during reconnect"
+        after
+          1100 -> :ok
+        end
+
+        reconnect_coordinates(lab, cfg, true)
+      end)
+
+    elapsed = System.monotonic_time(:millisecond) - start
+
+    data = %{
+      at_seconds: at,
+      capture_ms: point.capture_ms,
+      started_at_ms: wall_start,
+      outage_ms: elapsed,
+      mechanism: "owned_tls_proxy_disconnect",
+      executable_kind: "installed-candidate",
+      before: before,
+      during: during,
+      after: nil,
+      status: "pending",
+      settled_capture_ms: nil,
+      replay_elapsed_ms: nil,
+      first_failure: nil,
+      source_continued:
+        Enum.all?(~w(audio ecg), fn role ->
+          during[role].produced_watermark > before[role].produced_watermark
+        end)
+    }
+
+    data =
+      if data.source_continued,
+        do: data,
+        else: %{
+          data
+          | first_failure: %{
+              capture_ms: point.capture_ms,
+              reason: "source_stalled_during_outage"
+            }
+        }
+
+    update_soak_reconnect(data)
+    check!(data.source_continued, "Source capture did not advance during forced reconnect")
+  end
+
+  defp observe_replay!(lab, cfg, point, previous) do
+    after_open = reconnect_coordinates(lab, cfg, false)
+
+    settled =
+      Enum.all?(~w(audio ecg), fn role ->
+        after_open[role].generation > previous.before[role].generation and
+          after_open[role].confirmed_wire >= previous.during[role].local_spooled_lower_bound
+      end)
+
+    late = point.capture_ms - previous.capture_ms > @reconnect_budget_ms
+
+    if late do
+      update_soak_reconnect(%{
+        previous
+        | first_failure: %{capture_ms: point.capture_ms, reason: "replay_deadline"}
+      })
+
+      raise "Forced reconnect failed to replay both streams within 20 seconds"
+    end
+
+    if settled do
+      update_soak_reconnect(%{
+        previous
+        | after: after_open,
+          status: "complete",
+          settled_capture_ms: point.capture_ms,
+          replay_elapsed_ms: point.capture_ms - previous.capture_ms
+      })
+    else
+      check!(
+        point.capture_ms - previous.capture_ms <= @reconnect_budget_ms,
+        "Forced reconnect failed to replay both streams within 20 seconds"
+      )
+    end
+  end
+
+  defp update_soak_reconnect(value) do
+    scenario("soak", Map.put(report().scenarios["soak"], :forced_reconnect, value))
+  end
+
+  defp reconnect_coordinates(lab, cfg, quiescent_transport?) do
+    projected =
+      sql!(lab, """
+      SELECT json_object_agg(stream, json_build_object('generation',generation,
+        'durable_sample',coalesce(receipt->>'durable_sample','0')))
+      FROM (SELECT DISTINCT ON (stream) stream,generation,receipt FROM stream_attempts
+        WHERE acquisition_id='#{cfg["acquisition"]}' ORDER BY stream,generation DESC) a
+      """)
+      |> JSON.decode!()
+
+    for role <- ~w(audio ecg), into: %{} do
+      root = at(lab, "spool/#{cfg["acquisition"]}/#{role}")
+      produced = read(Path.join(root, "source.json"))["sample"]
+      wire = read(Path.join(root, "ack.json"))["receipt"]["durable_sample"] |> integer()
+      local = if quiescent_transport?, do: Oracle.restart_cutoff!(root), else: wire
+
+      {role,
+       %{
+         produced_watermark: produced,
+         local_spooled_lower_bound: local,
+         local_spool_observed: quiescent_transport?,
+         confirmed_wire: wire,
+         server_durable: integer(projected[role]["durable_sample"]),
+         generation: projected[role]["generation"]
+       }}
     end
   end
 
@@ -1591,6 +1796,26 @@ defmodule MedFabric.HandheldAcceptance do
     read(metrics)
   end
 
+  defp drain_collector(path) do
+    File.write!(path <> ".drain", "terminal drain\n", [:sync])
+
+    ProcessLab.wait!(
+      fn ->
+        with {:ok, bytes} <- File.read(path <> ".status.json"),
+             {:ok, %{"status" => "complete"} = status} <- JSON.decode(bytes) do
+          status
+        else
+          _ -> false
+        end
+      end,
+      5_000,
+      nil,
+      "timing collector terminal drain"
+    )
+  rescue
+    error -> %{status: "incomplete", reason: Exception.message(error)}
+  end
+
   defp soak!(lab, seconds, evidence) do
     File.mkdir_p!(evidence)
     samples = Path.join(evidence, "soak-samples.jsonl")
@@ -1627,14 +1852,19 @@ defmodule MedFabric.HandheldAcceptance do
         after
           assessment = Soak.observations(samples)
 
+          collector = drain_collector(lab.cfg["checkpoint_timings"])
+
           timings =
             Soak.timings(lab.cfg["checkpoint_timings"]) ++
               Soak.timings(child.log)
 
           performance =
-            Map.merge(result.performance, Map.put(assessment, :sampled_timings, timings))
+            Map.merge(
+              result.performance,
+              assessment |> Map.put(:sampled_timings, timings) |> Map.put(:collector, collector)
+            )
 
-          scenario("soak", %{result | performance: performance})
+          scenario("soak", Map.put(report().scenarios["soak"], :performance, performance))
         end
       end)
 
@@ -1657,6 +1887,13 @@ defmodule MedFabric.HandheldAcceptance do
     scenario("soak", result)
     check!(failures == [], "Soak exceeded its performance guardrail")
     check!(exit_status == 0, ProcessLab.failure(child, exit_status))
+
+    if Process.get(:mf_reconnect_at) do
+      check!(
+        result[:forced_reconnect][:status] == "complete",
+        "Controlled reconnect was omitted or never settled"
+      )
+    end
 
     progress =
       sql!(lab, """
@@ -1746,8 +1983,8 @@ defmodule MedFabric.HandheldAcceptance do
     if lab.preview? do
       ready = at(lab, "soak-viewer.ready")
 
-      process =
-        launch!(lab, "soak-rtc-viewer", "node", [
+      arguments =
+        [
           Path.join(@root, "ops/handheld/monitor_viewer.mjs"),
           at(lab, "server.json"),
           cfg["acquisition"],
@@ -1756,7 +1993,12 @@ defmodule MedFabric.HandheldAcceptance do
           viewer_metrics,
           to_string(seconds),
           at(lab, "spool/" <> cfg["acquisition"])
-        ])
+        ] ++
+          if Process.get(:mf_reconnect_at),
+            do: [at(lab, "qualification/forced-outage.json"), to_string(@reconnect_budget_ms)],
+            else: []
+
+      process = launch!(lab, "soak-rtc-viewer", "node", arguments)
 
       ProcessLab.wait!(
         fn -> File.regular?(ready) end,
@@ -2071,6 +2313,117 @@ defmodule MedFabric.HandheldAcceptance do
 
     check!(Regex.match?(~r/\A[0-9a-f]{64}\z/, repeat), "Expected one reserved repeat acquisition")
     repeat
+  end
+
+  defp cold_reconnect!(lab) do
+    config = Map.merge(lab.client, %{"boot" => Demo.token(12), "profile" => "paired_exam"})
+    spool = at(lab, "spool/#{config["acquisition"]}")
+    client_config = at(lab, "cold-client.json")
+    save(client_config, config)
+
+    cold_client!(lab, client_config, "describe")
+    hello = read(Path.join(spool, "cold-hello.json"))
+    save(at(lab, "qualification/cold-hello.json"), hello)
+
+    ProcessLab.stop!(lab.server, "TERM")
+    seed_timing = at(lab, "qualification/seed-timings.jsonl")
+    save(at(lab, "server.json"), Map.put(lab.cfg, "checkpoint_timings", seed_timing))
+
+    seed =
+      isolate!(
+        lab,
+        "exam",
+        "mix",
+        [
+          "run",
+          "--no-start",
+          Path.join(@root, "ops/handheld/cold_reconnect_seed.exs"),
+          at(lab, "server.json"),
+          at(lab, "qualification")
+        ],
+        nil
+      )
+
+    ProcessLab.await_success!(seed, 120_000)
+    prefix = read(at(lab, "qualification/cold-prefix.json"))
+    save(Path.join(spool, "cold-prefix.json"), prefix)
+
+    # A new server performs ordinary startup reconciliation. Its ingress has
+    # never owned the old writer. The OS page cache may contain the history.
+    cold_timing = at(lab, "qualification/cold-timings.jsonl")
+    lab = put_in(lab.cfg["checkpoint_timings"], cold_timing)
+    save(at(lab, "server.json"), lab.cfg)
+    lab = start_server!(lab)
+    cold_client!(lab, client_config, "open")
+    result = read(Path.join(spool, "cold-open.json"))
+    verify_cold_projection!(lab, config["acquisition"], result["receipt"])
+    collector = drain_collector(cold_timing)
+
+    check!(
+      collector["status"] == "complete" and collector["dropped_events"] == 0,
+      "Cold reconnect timing evidence was incomplete"
+    )
+
+    stages = cold_stages!(cold_timing)
+
+    scenario(
+      "cold-reconnect",
+      Map.merge(result, %{
+        groups: prefix["groups"],
+        prefix_predecessor: prefix["receipt"],
+        collector: collector,
+        server_stages: stages
+      })
+    )
+
+    lab
+  end
+
+  defp cold_client!(lab, config, mode) do
+    child =
+      isolate!(
+        lab,
+        "handheld",
+        "mix",
+        [
+          "run",
+          Path.join(@root, "ops/handheld/cold_reconnect_client.exs"),
+          mode,
+          config
+        ],
+        config
+      )
+
+    ProcessLab.await_success!(child, 40_000)
+  end
+
+  defp verify_cold_projection!(lab, acquisition, receipt) do
+    check!(Regex.match?(~r/\A[a-z0-9-]+\z/, acquisition), "Invalid diagnostic acquisition")
+
+    projected =
+      sql!(lab, """
+      SELECT receipt::text FROM stream_attempts
+      WHERE acquisition_id='#{acquisition}' AND stream='audio' AND generation=2
+      """)
+
+    check!(JSON.decode!(projected) == receipt, "Wire receipt differs from durable SQL projection")
+  end
+
+  defp cold_stages!(path) do
+    wanted = ~w(prefix_confirmation successor_open authorization projection first_durable)
+
+    stages =
+      path
+      |> File.stream!()
+      |> Stream.map(&JSON.decode!/1)
+      |> Enum.filter(&(&1["stage"] in wanted and &1["stream"] == "audio"))
+
+    check!(
+      Enum.all?(wanted, fn name -> Enum.any?(stages, &(&1["stage"] == name)) end),
+      "Missing cold reconnect timing stage"
+    )
+
+    stages
   end
 
   defp paired_restart!(lab, repeat) do

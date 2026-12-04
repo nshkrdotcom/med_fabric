@@ -1,6 +1,6 @@
 defmodule MedFabric.Exam.EffectiveUIDTest do
   use ExUnit.Case, async: true
-  alias MedFabric.Exam.EffectiveUID
+  alias MedEx.Storage.EffectiveUID
 
   test "Linux uses the effective UID field rather than real or filesystem UID" do
     status = "Name:\tbeam.smp\nUid:\t1000\t1001\t1002\t1003\nGid:\t1\t2\t3\t4\n"

@@ -5,6 +5,7 @@ defmodule MedFabric.Preview.Feed do
   alias MedFabric.Preview.Capability
   @table :mf_preview_feed
   @sources :mf_preview_sources
+  @cas_attempts 3
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
 
@@ -18,9 +19,8 @@ defmodule MedFabric.Preview.Feed do
     ])
 
     :ets.new(@sources, [:named_table, :bag, :protected, read_concurrency: true])
-    :ets.insert(@table, [{:feed_requests, 0}, {:signal_requests, 0}, {:http_signal_requests, 0}])
     Process.send_after(self(), :sweep, 1_000)
-    {:ok, %{entries: %{}, refs: %{}, config: config}}
+    {:ok, %{entries: %{}, refs: %{}, actions: %{}, config: config}}
   end
 
   def reserve(grant, create?), do: GenServer.call(__MODULE__, {:reserve, grant, create?}, 1_000)
@@ -39,8 +39,8 @@ defmodule MedFabric.Preview.Feed do
   def media_active(key, ticket),
     do: GenServer.call(__MODULE__, {:media, key, ticket, :active}, 1_000)
 
-  def media_quiescent(key, ticket),
-    do: GenServer.call(__MODULE__, {:media, key, ticket, :none}, 1_000)
+  def media_quiescent(key, ticket, timeout),
+    do: GenServer.call(__MODULE__, {:media, key, ticket, :none}, timeout)
 
   def offer(source, %FrameV1{stream_number: 3, sample_count: 960, payload: pcm} = frame)
       when byte_size(pcm) == 1920 do
@@ -60,11 +60,15 @@ defmodule MedFabric.Preview.Feed do
 
   defp offer_peer(key, ticket, source, frame, now, wall) do
     case :ets.lookup(@table, {:peer, key}) do
-      [{{:peer, ^key}, ^ticket, pid, grant}] ->
+      [{{:peer, ^key}, ^ticket, {epoch, seq}, pid, grant, _latest, wake}] ->
         if Capability.source(grant) == source and Capability.current?(grant, now, wall) and
              to_string(frame.source_epoch) == grant.claims["source_epoch"] and
              feed_credit?(key, ticket) do
-          publish_frame(key, ticket, source, frame, now, pid, grant.claims)
+          publish_frame(
+            {key, ticket, epoch, seq, pid, wake},
+            {now, source, grant.claims, frame},
+            @cas_attempts
+          )
         end
 
       _ ->
@@ -72,64 +76,137 @@ defmodule MedFabric.Preview.Feed do
     end
   end
 
-  defp publish_frame(key, ticket, source, frame, now, pid, claims) do
-    :ets.insert(@table, {{:frame, key, ticket}, now, source, claims, frame})
+  defp publish_frame(
+         {key, ticket, epoch, seq, pid, wake},
+         {now, source, _claims, frame} = latest,
+         attempts
+       ) do
+    spec = [
+      {
+        {{:peer, key}, ticket, {epoch, seq}, :"$1", :"$2", :_, :"$3"},
+        [],
+        [
+          {{{:const, {:peer, key}}, {:const, ticket}, {:const, {epoch, seq + 1}}, :"$1", :"$2",
+            {:const, latest}, true}}
+        ]
+      }
+    ]
 
-    if :ets.insert_new(@table, {{:wake, key, ticket}, true}),
-      do: send(pid, {:preview_ready, ticket})
+    case :ets.select_replace(@table, spec) do
+      1 ->
+        if not wake, do: send(pid, {:preview_ready, ticket})
+        :ok
+
+      0 ->
+        retry_publish(key, ticket, epoch, source, frame, now, attempts - 1)
+    end
   end
 
-  def take(key, ticket) do
-    # Clear before atomic take: a racing offer is included or leaves another wake.
-    :ets.delete(@table, {:wake, key, ticket})
+  defp retry_publish(_key, _ticket, _epoch, _source, _frame, _now, 0), do: :ok
 
-    case :ets.take(@table, {:frame, key, ticket}) do
-      [{_, at, source, claims, frame}] -> {:ok, at, source, claims, frame}
-      [] -> :empty
+  defp retry_publish(key, ticket, epoch, source, frame, now, attempts) do
+    wall = System.system_time(:millisecond)
+
+    case :ets.lookup(@table, {:peer, key}) do
+      [{{:peer, ^key}, ^ticket, {^epoch, seq}, pid, grant, _latest, wake}] ->
+        if Capability.source(grant) == source and Capability.current?(grant, now, wall) and
+             to_string(frame.source_epoch) == grant.claims["source_epoch"] do
+          publish_frame(
+            {key, ticket, epoch, seq, pid, wake},
+            {now, source, grant.claims, frame},
+            attempts
+          )
+        else
+          :ok
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  def take(key, ticket), do: take_cas(key, ticket, @cas_attempts)
+
+  defp take_cas(_key, _ticket, 0), do: :empty
+
+  defp take_cas(key, ticket, attempts) do
+    case :ets.lookup(@table, {:peer, key}) do
+      [{{:peer, ^key}, ^ticket, {epoch, seq}, _pid, _grant, {at, source, claims, frame}, _wake}] ->
+        spec = [
+          {
+            {{:peer, key}, ticket, {epoch, seq}, :"$1", :"$2", :_, :_},
+            [],
+            [
+              {{{:const, {:peer, key}}, {:const, ticket}, {:const, {epoch, seq + 1}}, :"$1",
+                :"$2", nil, false}}
+            ]
+          }
+        ]
+
+        if :ets.select_replace(@table, spec) == 1,
+          do: {:ok, at, source, claims, frame},
+          else: take_cas(key, ticket, attempts - 1)
+
+      _ ->
+        :empty
     end
   rescue
     ArgumentError -> :empty
   end
 
   def clear(key, ticket) do
-    for kind <- [:frame, :wake], do: :ets.delete(@table, {kind, key, ticket})
+    spec = [
+      {
+        {{:peer, key}, ticket, {:"$1", :_}, :"$2", :"$3", :_, :_},
+        [],
+        [
+          {{{:const, {:peer, key}}, {:const, ticket}, {:const, {make_ref(), 0}}, :"$2", :"$3",
+            nil, false}}
+        ]
+      }
+    ]
+
+    :ets.select_replace(@table, spec)
     :ok
   rescue
     ArgumentError -> :ok
   end
 
-  def enter(key, token), do: enter_request(:signal_requests, 4, key, token)
-  def enter_signal(token), do: enter_request(:http_signal_requests, 4, token, token)
-  def leave_signal(token), do: leave_request(:http_signal_requests, token, token)
-  def enter_feed(token), do: enter_request(:feed_requests, 8, token, token)
-  def leave(key, token), do: leave_request(:signal_requests, key, token)
-  def leave_feed(token), do: leave_request(:feed_requests, token, token)
+  def enter_feed(token), do: enter_slot(:feed, 8, token)
+  def leave_feed(token), do: leave_slot(:feed, token)
+  def enter_signal(token), do: enter_slot(:http_signal, 4, token)
+  def leave_signal(token), do: leave_slot(:http_signal, token)
 
-  defp enter_request(kind, limit, key, token) do
-    count = :ets.update_counter(@table, kind, {2, 1})
-
-    if count <= limit and :ets.insert_new(@table, {{:request, kind, key}, token, self()}) do
-      true
-    else
-      :ets.update_counter(@table, kind, {2, -1})
+  def enter(key, token) do
+    GenServer.call(__MODULE__, {:enter_action, key, token, self()}, 1_000)
+  catch
+    :exit, {:timeout, _} ->
+      GenServer.cast(__MODULE__, {:cancel_action, key, token, self()})
       false
-    end
+
+    :exit, _ ->
+      false
+  end
+
+  def leave(key, token) do
+    GenServer.call(__MODULE__, {:leave_action, key, token, self()}, 1_000)
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp enter_slot(class, limit, token) do
+    owner = self()
+
+    Enum.any?(1..limit, fn index ->
+      :ets.insert_new(@table, {{:slot, class, index}, token, owner})
+    end)
   rescue
     ArgumentError -> false
   end
 
-  defp leave_request(kind, key, token) do
-    case :ets.lookup(@table, {:request, kind, key}) do
-      [{_, ^token, owner} = entry] ->
-        if :ets.select_delete(@table, [{entry, [], [true]}]) == 1,
-          do: :ets.update_counter(@table, kind, {2, -1})
-
-        owner
-
-      _ ->
-        :ok
-    end
-
+  defp leave_slot(class, token) do
+    owner = self()
+    :ets.select_delete(@table, [{{{:slot, class, :_}, token, owner}, [], [true]}])
     :ok
   rescue
     ArgumentError -> :ok
@@ -163,6 +240,18 @@ defmodule MedFabric.Preview.Feed do
       true -> take_rate(ref, second, attempts - 1)
     end
   end
+
+  def handle_call({:enter_action, key, token, owner}, _, state) do
+    if map_size(state.actions) < 4 and not Map.has_key?(state.actions, key) and
+         not match?(%{retiring: true}, state.entries[key]) do
+      {:reply, true, put_in(state.actions[key], {token, owner})}
+    else
+      {:reply, false, state}
+    end
+  end
+
+  def handle_call({:leave_action, key, token, caller}, _, state),
+    do: {:reply, :ok, release_action(state, key, token, caller)}
 
   def handle_call({:reserve, grant, create?}, _, state) do
     key = Capability.key(grant)
@@ -204,21 +293,18 @@ defmodule MedFabric.Preview.Feed do
   end
 
   def handle_call({:bind_request, key, token, pid}, _, state) do
-    case {state.entries[key], :ets.lookup(@table, {:request, :signal_requests, key})} do
-      {%{pid: ^pid, retiring: false}, [{request, ^token, _}]} ->
-        :ets.insert(@table, {request, token, pid})
-        {:reply, :ok, state}
-
-      _ ->
-        {:reply, {:error, :reservation_lost}, state}
+    with %{pid: ^pid, retiring: false} <- state.entries[key],
+         {^token, _owner} <- state.actions[key] do
+      {:reply, :ok, put_in(state.actions[key], {token, pid})}
+    else
+      _ -> {:reply, {:error, :reservation_lost}, state}
     end
   end
 
   def handle_call({:retire_request, key, token, pid}, _, state) do
-    case {state.entries[key], :ets.lookup(@table, {:request, :signal_requests, key})} do
-      {%{pid: ^pid} = entry, [{_, ^token, ^pid}]} ->
+    case {state.entries[key], state.actions[key]} do
+      {%{pid: ^pid} = entry, {^token, ^pid}} ->
         :ets.delete_object(@sources, {entry.source, key, entry.ticket})
-        clear(key, entry.ticket)
         :ets.delete(@table, {:peer, key})
         {:reply, :ok, %{state | entries: Map.put(state.entries, key, %{entry | retiring: true})}}
 
@@ -238,32 +324,82 @@ defmodule MedFabric.Preview.Feed do
     end
   end
 
-  def handle_cast({:release, key, ticket}, state), do: {:noreply, remove(state, key, ticket)}
+  def handle_cast({:cancel_action, key, token, caller}, state),
+    do: {:noreply, release_action(state, key, token, caller)}
+
+  def handle_cast({:release, key, ticket}, state),
+    do: {:noreply, remove(state, key, ticket, false)}
 
   def handle_info({:DOWN, ref, :process, _, _}, state) do
     case Map.pop(state.refs, ref) do
       {nil, _} -> {:noreply, state}
-      {{key, ticket}, refs} -> {:noreply, remove(%{state | refs: refs}, key, ticket)}
+      {{key, ticket}, refs} -> {:noreply, remove(%{state | refs: refs}, key, ticket, true)}
     end
   end
 
   def handle_info(:sweep, state) do
     now = System.monotonic_time(:millisecond)
+    wall = System.system_time(:millisecond)
 
     next =
       Enum.reduce(state.entries, state, fn {key, entry}, acc ->
         if entry.pid == nil and entry.media == :none and now - entry.at >= 8_000,
-          do: remove(acc, key, entry.ticket),
+          do: remove(acc, key, entry.ticket, false),
           else: acc
       end)
 
-    for {{:request, kind, key}, token, owner} <-
-          :ets.match_object(@table, {{:request, :_, :_}, :_, :_}),
-        not Process.alive?(owner),
-        do: leave_request(kind, key, token)
+    sweep_unkeyed_slots()
+    next = sweep_keyed_actions(next)
+    sweep_pending_wakes(now, wall)
 
     Process.send_after(self(), :sweep, 1_000)
     {:noreply, next}
+  end
+
+  defp sweep_unkeyed_slots do
+    for {{:slot, class, index}, token, owner} <-
+          :ets.match_object(@table, {{:slot, :_, :_}, :_, :_}),
+        class in [:feed, :http_signal],
+        not Process.alive?(owner) do
+      :ets.select_delete(@table, [{{{:slot, class, index}, token, owner}, [], [true]}])
+    end
+  end
+
+  defp sweep_keyed_actions(state) do
+    Enum.reduce(state.actions, state, fn
+      {key, {_token, owner}}, acc ->
+        cond do
+          Process.alive?(owner) ->
+            acc
+
+          match?(%{media: :active}, acc.entries[key]) ->
+            remove(acc, key, acc.entries[key].ticket, false)
+
+          true ->
+            %{acc | actions: Map.delete(acc.actions, key)}
+        end
+
+      {_key, :quarantined}, acc ->
+        acc
+    end)
+  end
+
+  defp sweep_pending_wakes(now, wall) do
+    for {{:peer, key}, ticket, _version, pid, grant, latest, true} <-
+          :ets.match_object(@table, {{:peer, :_}, :_, :_, :_, :_, :_, true}),
+        latest != nil do
+      if Capability.current?(grant, now, wall) and is_pid(pid) and Process.alive?(pid) do
+        send(pid, {:preview_ready, ticket})
+      else
+        clear(key, ticket)
+      end
+    end
+  end
+
+  defp release_action(state, key, token, caller) do
+    if state.actions[key] == {token, caller},
+      do: %{state | actions: Map.delete(state.actions, key)},
+      else: state
   end
 
   defp reserve_entry(state, key, nil, source, count, create?) do
@@ -318,8 +454,14 @@ defmodule MedFabric.Preview.Feed do
       Enum.count(state.entries, fn {other, item} -> other != key and item.source == source end)
 
     if valid_update?(entry, pid, key, grant) and source_count < state.config[:max_source_peers] do
-      replace_source(entry, key, pid, grant, source)
-      {:reply, :ok, %{state | entries: Map.put(state.entries, key, %{entry | source: source})}}
+      case replace_source(entry, key, pid, grant, source) do
+        :ok ->
+          {:reply, :ok,
+           %{state | entries: Map.put(state.entries, key, %{entry | source: source})}}
+
+        :error ->
+          {:reply, {:error, :source_or_grant_conflict}, state}
+      end
     else
       {:reply, {:error, :source_or_grant_conflict}, state}
     end
@@ -332,52 +474,80 @@ defmodule MedFabric.Preview.Feed do
 
   defp replace_source(entry, key, pid, grant, source) do
     ticket = entry.ticket
-    :ets.delete_object(@sources, {entry.source, key, ticket})
 
     case :ets.lookup(@table, {:peer, key}) do
-      [{_, ^ticket, ^pid, old}] when old.claims == grant.claims -> :ok
-      _ -> clear(key, ticket)
-    end
+      [{{:peer, ^key}, ^ticket, _version, ^pid, old, _latest, _wake}]
+      when old.claims == grant.claims ->
+        spec = [
+          {
+            {{:peer, key}, ticket, {:"$1", :"$2"}, pid, old, :"$3", :"$4"},
+            [],
+            [
+              {{{:const, {:peer, key}}, {:const, ticket}, {{:"$1", {:+, :"$2", 1}}},
+                {:const, pid}, {:const, grant}, :"$3", :"$4"}}
+            ]
+          }
+        ]
 
-    :ets.insert(@table, {{:peer, key}, ticket, pid, grant})
-    :ets.insert_new(@table, {{:rate, key, ticket}, :atomics.new(1, signed: false)})
-    :ets.insert(@sources, {source, key, ticket})
+        if :ets.select_replace(@table, spec) == 1, do: :ok, else: :error
+
+      _ ->
+        # Revoke the old registration before installing the replacement row.
+        :ets.delete_object(@sources, {entry.source, key, ticket})
+        :ets.delete(@table, {:peer, key})
+        :ets.insert(@table, {{:peer, key}, ticket, {make_ref(), 0}, pid, grant, nil, false})
+        :ets.insert_new(@table, {{:rate, key, ticket}, :atomics.new(1, signed: false)})
+        :ets.insert(@sources, {source, key, ticket})
+        :ok
+    end
   end
 
-  defp remove(state, key, ticket) do
+  defp remove(state, key, ticket, from_down?) do
     case state.entries[key] do
       %{ticket: ^ticket, media: :active} = entry ->
         # An owner exit is not evidence that its native Port/RTC resources stopped.
         # Keep both peer and signaling capacity unavailable until acknowledged cleanup.
         :ets.delete_object(@sources, {entry.source, key, ticket})
-        clear(key, ticket)
         :ets.delete(@table, {:peer, key})
 
-        case :ets.lookup(@table, {:request, :signal_requests, key}) do
-          [{request, token, _}] -> :ets.insert(@table, {request, token, self()})
-          _ -> :ok
+        if from_down? or is_nil(entry.pid) or not Process.alive?(entry.pid) do
+          quarantine_active_entry(state, key, entry)
+        else
+          # The peer process is still alive and owns cleanup; keep entry.pid so it can
+          # report media_quiescent/3 and cleanly release capacity after native teardown.
+          %{state | entries: Map.put(state.entries, key, %{entry | retiring: true})}
         end
-
-        %{state | entries: Map.put(state.entries, key, %{entry | pid: nil, retiring: true})}
 
       %{ticket: ^ticket} = entry ->
         :ets.delete_object(@sources, {entry.source, key, ticket})
-        clear(key, ticket)
         :ets.delete(@table, {:peer, key})
         :ets.delete(@table, {:rate, key, ticket})
 
-        case :ets.lookup(@table, {:request, :signal_requests, key}) do
-          [{_, token, _}] -> leave_request(:signal_requests, key, token)
-          _ -> :ok
-        end
-
         refs = Map.reject(state.refs, &release_ref(&1, {key, ticket}))
 
-        %{state | entries: Map.delete(state.entries, key), refs: refs}
+        %{
+          state
+          | actions: Map.delete(state.actions, key),
+            entries: Map.delete(state.entries, key),
+            refs: refs
+        }
 
       _ ->
         state
     end
+  end
+
+  defp quarantine_active_entry(state, key, entry) do
+    actions =
+      if Map.has_key?(state.actions, key),
+        do: Map.put(state.actions, key, :quarantined),
+        else: state.actions
+
+    %{
+      state
+      | actions: actions,
+        entries: Map.put(state.entries, key, %{entry | pid: nil, retiring: true})
+    }
   end
 
   defp release_ref({ref, pair}, pair) do

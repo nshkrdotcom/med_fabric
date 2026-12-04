@@ -1,4 +1,5 @@
 defmodule MedFabric.Preview.PeerTest do
+  # Uses application Feed/Peers and VM-wide native-peer/port leak baselines.
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
   alias ExWebRTC.{PeerConnection, SessionDescription}
@@ -43,9 +44,9 @@ defmodule MedFabric.Preview.PeerTest do
     refute log =~ secret
     refute log =~ "candidate:"
     refute log =~ "v=0"
-    # Unknown native negotiation cleanup keeps capacity quarantined until the
-    # independent fixture has observed actual RTC and Port retirement above.
-    assert {:error, :retiring} = Feed.reserve(grant, true)
+    # The RTC refusal now carries its observed PC cleanup. Encoder retirement
+    # and Feed acknowledgement complete before this known refusal is returned.
+    eventually(fn -> Feed.reserve(grant, false) == :absent end)
   end
 
   test "expired peer startup is a quiet structured refusal with no owner link" do
@@ -163,13 +164,100 @@ defmodule MedFabric.Preview.PeerTest do
     end)
 
     :ok = :sys.suspend(rtc.pid)
-    Process.sleep(5)
     fresh = renew_grant(grant, 25_000)
     assert {:error, :media_outcome_unknown} = Peer.action(fresh, "renew", %{}, config)
     assert_receive {:DOWN, ^wrapper, :process, _, :killed}, 2_000
     assert_receive {:DOWN, ^native, :process, ^pc, _}, 2_000
     assert_receive {:DOWN, ^viewer, :process, ^peer, :normal}, 2_000
     eventually(fn -> Feed.reserve(fresh, true) == {:error, :retiring} end)
+  end
+
+  test "explicit close waits for forced RTC cleanup and releases capacity once" do
+    {_, peer, grant, config} = connect()
+    %{peer: rtc, encoder: encoder} = :sys.get_state(peer)
+    pc = :sys.get_state(rtc.pid).pc
+    wedge_pc(pc)
+    :ok = :sys.suspend(rtc.pid)
+
+    resumer =
+      spawn(fn ->
+        receive do
+          :resume -> :sys.resume(rtc.pid)
+        end
+      end)
+
+    Process.send_after(resumer, :resume, 1_200)
+    refs = for pid <- [peer, rtc.pid, pc, encoder], do: {Process.monitor(pid), pid}
+    started = System.monotonic_time(:millisecond)
+    assert {:ok, %{"state" => "closed"}} = Peer.action(grant, "close", %{}, config)
+    assert System.monotonic_time(:millisecond) - started >= 2_000
+    for {ref, pid} <- refs, do: assert_receive({:DOWN, ^ref, :process, ^pid, _}, 1_000)
+    eventually(fn -> Feed.reserve(grant, false) == :absent end)
+    assert :ets.lookup(:mf_preview_sources, Capability.source(grant)) == []
+  end
+
+  test "RTC owner death before close proof keeps Preview native capacity quarantined" do
+    {_, peer, grant, config} = connect()
+    %{peer: rtc} = :sys.get_state(peer)
+    rtc_monitor = Process.monitor(rtc.pid)
+    Process.exit(rtc.pid, :kill)
+    assert_receive {:DOWN, ^rtc_monitor, :process, _, :killed}, 1_000
+    # Closing cannot manufacture the missing PC completion flag from owner death.
+    ref = Process.monitor(peer)
+    assert {:error, :media_outcome_unknown} = Peer.action(grant, "close", %{}, config)
+    assert_receive {:DOWN, ^ref, :process, ^peer, _}, 4_000
+    assert {:error, :retiring} = Feed.reserve(grant, true)
+    refute match?({:ok, %{"state" => "closed"}}, Peer.action(grant, "close", %{}, config))
+    reset_feed_on_exit()
+  end
+
+  test "an admitted close outlives the caller grant without freeing an active owner" do
+    {_, peer, grant, config} = connect()
+    %{peer: rtc} = :sys.get_state(peer)
+    pc = :sys.get_state(rtc.pid).pc
+    wedge_pc(pc)
+    short = %{grant | deadline: System.monotonic_time(:millisecond) + 100}
+    assert {:error, :media_outcome_unknown} = Peer.action(short, "close", %{}, config)
+    # The request timeout marks retirement; it does not release media capacity.
+    assert {:error, :retiring} = Feed.reserve(grant, true)
+    ref = Process.monitor(peer)
+    assert_receive {:DOWN, ^ref, :process, ^peer, :normal}, 4_000
+    eventually(fn -> Feed.reserve(grant, false) == :absent end)
+  end
+
+  test "temporary peer shutdown reserves the full close observation allowance" do
+    assert Peer.child_spec(%{})[:shutdown] == 9_000
+  end
+
+  defp wedge_pc(pc) do
+    parent = self()
+
+    blocker =
+      spawn(fn ->
+        :sys.replace_state(
+          pc,
+          fn state ->
+            Process.flag(:trap_exit, true)
+            send(parent, {:pc_blocked, self()})
+
+            receive do
+              :unblock -> state
+            end
+          end,
+          :infinity
+        )
+      end)
+
+    on_exit(fn -> Process.exit(blocker, :kill) end)
+
+    assert_receive {:pc_blocked, ^pc}, 2_000
+  end
+
+  defp reset_feed_on_exit do
+    on_exit(fn ->
+      :ok = Supervisor.terminate_child(MedFabric.Preview.Supervisor, Feed)
+      assert {:ok, _} = Supervisor.restart_child(MedFabric.Preview.Supervisor, Feed)
+    end)
   end
 
   defp connect(lifetime_ms \\ 25_000) do

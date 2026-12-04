@@ -1,34 +1,37 @@
 defmodule MedFabric.Exam do
   @moduledoc "Composition of common acquisition, native review and independently durable delivery."
   alias MedFabric.Domain.{Evidence, Review}
-  alias MedFabric.Exam.Context
+  alias MedFabric.Exam.{Context, DeviceRootLock}
   alias MedFabric.Store.{AcquisitionSessions, Deliveries, Records}
   def lab, do: Application.fetch_env!(:mf_exam, :lab)
 
   def context do
     lab = lab()
+    owner = Process.whereis(MedFabric.Exam.RootOwner)
 
     %Context{
       db: %MedFabric.Store.Postgres{
         pool: MedFabric.Exam.Database,
-        root_owner: Process.whereis(MedFabric.Exam.RootOwner),
+        admission:
+          {&DeviceRootLock.acquire_control(owner, &1, &2),
+           &DeviceRootLock.return_control(owner, &1)},
         lane: :control
       },
       verification_workers: Map.get(lab, :verification_workers, 2),
       effect_db: %MedFabric.Store.Postgres{
         pool: MedFabric.Exam.EffectDatabase,
-        root_owner: Process.whereis(MedFabric.Exam.RootOwner),
+        admission: nil,
         lane: :effect
       },
       artifact_dir: lab.artifact_dir,
-      root_owner: Process.whereis(MedFabric.Exam.RootOwner),
+      root_owner: owner,
       registry: MedFabric.Exam.AcquisitionRegistry,
       writers: MedFabric.Exam.Writers,
       pubsub: MedFabric.Exam.PubSub
     }
   end
 
-  def member?(enc, actor, role, db \\ MedFabric.Exam.Database)
+  def member?(enc, actor, role, db \\ MedFabric.Exam.EffectDatabase)
 
   def member?(enc, actor, role, db) when role in [:patient, "patient"],
     do: Records.member?(db, enc, actor, :patient)

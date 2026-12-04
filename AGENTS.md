@@ -27,12 +27,17 @@ test guarantees that can fail and report native evidence precisely.
   connection incarnation. Unknown effects require retirement and recovery.
 - Stage without SQL or accepted replies. Freeze one bounded finalization input.
 - Use separate reserved control/effect pools and root-owned try permits.
+- Authorize, execute and project separately; hold zero SQL locks across storage
+  I/O. Acquisition UPDATE precedes session SHARE and attempt UPDATE in receipt
+  projection. Authorization uses SHARE, heartbeat session NO KEY UPDATE.
+- Keep root gate/ledger/control policy pure, and bound stale-snapshot remeasurement.
+  Maintenance follows startup reconciliation and preserves every evidence pin.
 - Hold the per-stream effect gate before SQL scope; wait for actual OS/storage
   quiescence before successor, terminal reconciliation or manifest promotion.
 - Clinical decisions, native observations and delivery intents commit atomically
   without FHIR mapping/configuration. Pin identity/resource/destination before
   dispatch; enforce distinct safe-repeat and safe-confirmation predicates.
-- Fresh revision-3 schema/root/spool only. Preserve immutable deployment UUID.
+- Fresh revision-3 SQL schema/spool and revision-4 capture root only. Preserve immutable deployment UUID.
   Restored snapshots require accounting for later irreversible effects.
 - One authoritative capture service owns the service filesystem and OS root lock.
   No simultaneous writable clones, distributed failover or automatic reset.

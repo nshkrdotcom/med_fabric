@@ -1,6 +1,7 @@
-Code.require_file("support/fixtures.exs", __DIR__)
+Code.require_file("../test/support/integration_fixtures.exs", __DIR__)
 
 defmodule MedFabric.Exam.AcquisitionRuntimeTest do
+  # Uses the fixture's fixed Root/Registry/Writers/PubSub process names.
   use ExUnit.Case, async: false
   alias MedEx.{Receipt, Staged}
 
@@ -74,13 +75,22 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
                terminal.fence
              ])
 
-    {:ok, manifest} = AcquisitionManifest.promoted(c, "encounter", bind.id, "clinician", digest)
-    assert manifest["schema"] == "medfabric.acquisition-manifest.v3"
+    {:ok, manifest} =
+      AcquisitionManifest.promoted(
+        c,
+        "encounter",
+        bind.id,
+        "clinician",
+        digest,
+        S.manifest_body_limit()
+      )
+
+    assert manifest["schema"] == "medfabric.acquisition-manifest.v4"
     [segment] = manifest["streams"]["audio"]["index"]["segments"]
 
     read_segment = fn actor ->
       IntegrationFixtures.run_owned(fn ->
-        AcquisitionWorkflow.segment(
+        AcquisitionWorkflow.with_segment(
           c,
           "encounter",
           bind.id,
@@ -88,21 +98,27 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
           digest,
           "audio",
           segment["first_sample"],
-          segment["sha256"]
+          segment["sha256"],
+          fn spec, segment, raw -> {spec, segment, raw} end
         )
       end)
     end
 
-    assert {:ok, ^spec, _, <<1::little-16, -2::little-signed-16>>} = read_segment.("clinician")
+    assert {:ok, {^spec, _, <<1::little-16, -2::little-signed-16>>}} = read_segment.("clinician")
     assert {:error, _} = read_segment.("patient")
 
-    File.write!(
+    chunk_path =
       Path.join(
-        AcquisitionManifest.attempt_dir(c, bind.id, "audio", terminal.fence),
-        segment["key"]
-      ),
-      <<0, 0, 0, 0>>
-    )
+        AcquisitionManifest.attempt_dir(c, bind.id, "audio", segment["fence"]),
+        MedEx.Storage.File.chunk_name(String.to_integer(segment["chunk"]))
+      )
+
+    original_size = File.stat!(chunk_path).size
+    {:ok, chunk} = :file.open(String.to_charlist(chunk_path), [:raw, :binary, :read, :write])
+    assert :ok = :file.pwrite(chunk, String.to_integer(segment["payload_offset"]), <<0, 0, 0, 0>>)
+    assert :ok = :file.sync(chunk)
+    assert :ok = :file.close(chunk)
+    assert File.stat!(chunk_path).size == original_size
 
     assert {:error, _} = read_segment.("clinician")
   end
@@ -189,7 +205,17 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     {:ok, :ok} = Encounters.close(c.db, "encounter", "clinician")
     assert :ok = AcquisitionExpiry.sweep_one(c, bind.id)
     assert {:ok, digest} = IntegrationFixtures.run_finalization(c, bind.id)
-    {:ok, manifest} = AcquisitionManifest.promoted(c, "encounter", bind.id, "clinician", digest)
+
+    {:ok, manifest} =
+      AcquisitionManifest.promoted(
+        c,
+        "encounter",
+        bind.id,
+        "clinician",
+        digest,
+        S.manifest_body_limit()
+      )
+
     assert manifest["streams"]["audio"] == %{"state" => "no_evidence"}
 
     assert [[0]] =
@@ -293,7 +319,9 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     assert {:ok, :ok} =
              S.verification_resource_refused(c.db, bind.id, :verification_resource_capacity)
 
-    assert {:ok, %{attempt: 2}} = S.begin_verification(c.db, bind.id)
+    assert {:ok, %{attempt: 2}} =
+             S.begin_verification(c.db, bind.id, System.monotonic_time(:millisecond) + 300_000)
+
     assert {:ok, :ok} = S.verification_failed(c.db, bind.id, :verification_failed, true)
     assert {:ok, "verification_blocked"} = S.phase(c.db, bind.id)
 

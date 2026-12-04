@@ -6,6 +6,8 @@ Code.require_file("sources.exs", __DIR__)
 ExUnit.start()
 
 defmodule MedFabric.BuildSourcesTest do
+  # This is the OS-environment boundary: source identities consume process-wide
+  # Mix/Hex/native settings, which every case snapshots, changes and restores.
   use ExUnit.Case, async: false
   alias MedFabric.BuildSources, as: Sources
 
@@ -13,7 +15,7 @@ defmodule MedFabric.BuildSourcesTest do
            CFLAGS CC MED_EX_OPUS_TARBALL XDG_CACHE_HOME
            HEX_HOME HEX_MIRROR_URL HEX_TRUSTED_MIRROR_URL MIX_XDG XDG_CONFIG_HOME XDG_DATA_HOME)
   @defaults [
-    {:med_ex, "~> 0.5.0", runtime: true},
+    {:med_ex, "~> 0.6.0", runtime: true},
     {:mf_domain, path: "../../core/domain"},
     {:jason, "~> 1.4"}
   ]
@@ -53,12 +55,12 @@ defmodule MedFabric.BuildSourcesTest do
   end
 
   test "the default MedEx family uses the published Hex package ranges" do
-    assert {:med_ex, "~> 0.5.0", base_opts} = Sources.med_ex_dependency(:med_ex)
+    assert {:med_ex, "~> 0.6.0", base_opts} = Sources.med_ex_dependency(:med_ex)
     assert base_opts[:hex] == "med_ex"
     assert base_opts[:repo] == "hexpm"
     refute Keyword.has_key?(base_opts, :override)
 
-    for {app, requirement} <- [med_ex_opus: "~> 0.4.0", med_ex_rtc: "~> 0.3.1"] do
+    for {app, requirement} <- [med_ex_opus: "~> 0.4.0", med_ex_rtc: "~> 0.3.2"] do
       assert {^app, ^requirement, options} = Sources.med_ex_dependency(app)
       assert options == [hex: Atom.to_string(app), repo: "hexpm"]
     end
@@ -72,7 +74,7 @@ defmodule MedFabric.BuildSourcesTest do
         make_project(c.root, candidate)
         select(c, %{"med_ex" => %{"path" => candidate}})
         {deps, roots} = Sources.resolve(@defaults, c.project, c.root)
-        assert {:med_ex, "~> 0.5.0", options} = hd(deps)
+        assert {:med_ex, "~> 0.6.0", options} = hd(deps)
         assert options[:path] == Path.join(c.root, candidate)
         assert options[:runtime]
         refute Keyword.has_key?(options, :override)
@@ -101,7 +103,7 @@ defmodule MedFabric.BuildSourcesTest do
         {[{:med_ex, requirement, options} | _], roots} =
           Sources.resolve(@defaults, c.project, c.root)
 
-        assert requirement == "~> 0.5.0"
+        assert requirement == "~> 0.6.0"
         assert options[:ref] == ref and options[:subdir] == "sdk"
         assert options[:runtime]
         refute Keyword.has_key?(options, :override)
@@ -320,7 +322,7 @@ defmodule MedFabric.BuildSourcesTest do
   test "incompatible literal versions and mismatched Hex identities are rejected", c do
     sdk = make_project(c.root, "sdk")
     mix = Path.join(sdk, "mix.exs")
-    File.write!(mix, String.replace(File.read!(mix), "0.5.0", "0.1.0"))
+    File.write!(mix, String.replace(File.read!(mix), "0.6.0", "0.1.0"))
     select(c, %{"med_ex" => %{"path" => "sdk"}})
 
     assert_raise Mix.Error, ~r/does not satisfy/, fn ->
@@ -380,17 +382,17 @@ defmodule MedFabric.BuildSourcesTest do
     File.rm!(Path.join(sdk, "VERSION"))
     select(c, %{"med_ex" => %{"path" => "projection"}})
     assert {deps, [_ | _]} = Sources.resolve(@defaults, c.project, c.root)
-    assert {:med_ex, "~> 0.5.0", [runtime: true, path: ^sdk]} = List.keyfind(deps, :med_ex, 0)
+    assert {:med_ex, "~> 0.6.0", [runtime: true, path: ^sdk]} = List.keyfind(deps, :med_ex, 0)
 
     mix = Path.join(sdk, "mix.exs")
     original = File.read!(mix)
-    File.write!(mix, String.replace(original, "0.5.0", "0.3.0"))
+    File.write!(mix, String.replace(original, "0.6.0", "0.3.0"))
 
     assert_raise Mix.Error, ~r/does not satisfy med_ex/, fn ->
       Sources.resolve(@defaults, c.project, c.root)
     end
 
-    File.write!(mix, String.replace(original, ~s(version: "0.5.0"), "version: @version"))
+    File.write!(mix, String.replace(original, ~s(version: "0.6.0"), "version: @version"))
 
     assert_raise Mix.Error, ~r/without VERSION must declare one literal app and version/, fn ->
       Sources.resolve(@defaults, c.project, c.root)
@@ -417,10 +419,10 @@ defmodule MedFabric.BuildSourcesTest do
 
     File.write!(
       Path.join(path, "mix.exs"),
-      "defmodule SourceFixture.MixProject do\n  use Mix.Project\n  def project, do: [app: :med_ex, version: \"0.5.0\"]\nend\n"
+      "defmodule SourceFixture.MixProject do\n  use Mix.Project\n  def project, do: [app: :med_ex, version: \"0.6.0\"]\nend\n"
     )
 
-    File.write!(Path.join(path, "VERSION"), "0.5.0\n")
+    File.write!(Path.join(path, "VERSION"), "0.6.0\n")
     File.mkdir_p!(Path.join(path, "lib/med_ex"))
 
     File.write!(

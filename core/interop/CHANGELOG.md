@@ -1,5 +1,13 @@
 # Interop changelog
 
+## 0.5.0 - 2026-12-03
+
+- Align this private source component with Exam 0.5.0; it remains unpublished.
+- Preserve clinical and revision-3 SQL/FHIR semantics. Store admission and
+  deadline changes are qualified through the actual Exam and private-core paths.
+- Separate destination validation from transport execution. An exception after
+  transport invocation cannot prove that a remote write did not happen.
+
 ## 0.4.0 - 2026-11-30
 
 Retain explicit host ownership and independently pinned native-to-FHIR mapping

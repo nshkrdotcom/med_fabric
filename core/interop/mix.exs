@@ -2,7 +2,7 @@ defmodule MedFabric.Interop.MixProject do
   use Mix.Project
 
   @version Path.join(__DIR__, "VERSION") |> File.read!() |> String.trim()
-  @release_version "0.4.0"
+  @release_version "0.5.0"
   @source_url "https://github.com/nshkrdotcom/med_fabric"
 
   def project do
@@ -15,6 +15,7 @@ defmodule MedFabric.Interop.MixProject do
       source_url: @source_url,
       homepage_url: @source_url,
       dialyzer: [plt_add_apps: [:mix]],
+      test_ignore_filters: ["test/test_helper.exs", ~r{^integration/support/}],
       aliases: [
         quality: [
           "format --check-formatted",

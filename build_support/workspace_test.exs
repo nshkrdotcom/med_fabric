@@ -4,8 +4,7 @@ Code.require_file("workspace.exs", __DIR__)
 Code.require_file("project_qc.exs", __DIR__)
 
 defmodule MedFabric.WorkspaceTest do
-  use ExUnit.Case, async: false
-  @compile {:no_warn_undefined, Blitz}
+  use ExUnit.Case, async: true
   alias MedFabric.Build.{ProjectQC, Workspace}
 
   test "ordinary root suites and full quality have distinct exact scopes" do
@@ -38,6 +37,20 @@ defmodule MedFabric.WorkspaceTest do
     assert Path.basename(script) == "run_project_qc.exs"
   end
 
+  test "static coverage refuses zero, partial and extra source inventories" do
+    assert ProjectQC.coverage!(["one.ex", "two.ex"], ["two.ex", "one.ex"]) == nil
+
+    for {expected, actual} <- [{[], []}, {["one.ex"], []}, {["one.ex"], ["two.ex"]}],
+        do: assert_raise(Mix.Error, fn -> ProjectQC.coverage!(expected, actual) end)
+  end
+end
+
+defmodule MedFabric.WorkspaceProcessTest do
+  # Blitz setup changes the VM code path and starts its shared application.
+  use ExUnit.Case, async: false
+  @compile {:no_warn_undefined, Blitz}
+  alias MedFabric.Build.Workspace
+
   test "detached build stages use distinct installed role projects in production" do
     require_blitz!()
     root = temporary_directory("detached-role-plan")
@@ -64,13 +77,6 @@ defmodule MedFabric.WorkspaceTest do
         assert command.args == expected_args
       end
     end
-  end
-
-  test "static coverage refuses zero, partial and extra source inventories" do
-    assert ProjectQC.coverage!(["one.ex", "two.ex"], ["two.ex", "one.ex"]) == nil
-
-    for {expected, actual} <- [{[], []}, {["one.ex"], []}, {["one.ex"], ["two.ex"]}],
-        do: assert_raise(Mix.Error, fn -> ProjectQC.coverage!(expected, actual) end)
   end
 
   test "native dispatch prepares dependencies without deployment runtime config or root aliases" do
@@ -131,7 +137,7 @@ defmodule MedFabric.WorkspaceTest do
 
     File.write!(Path.join(root, "test/real_test.exs"), """
     defmodule NativeFixtureTest do
-      use ExUnit.Case
+      use ExUnit.Case, async: true
       test "dependency was compiled and its application started" do
         assert NativeFixture.value() == 42
         assert NativeFixture.configured() == :compile_time_loaded

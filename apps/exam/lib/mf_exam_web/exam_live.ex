@@ -115,7 +115,7 @@ defmodule MedFabric.ExamWeb.ExamLive do
          a.role,
          :read
        ) do
-      case Records.list(Exam.context().db, a.encounter, a.actor) do
+      case Records.list(Context.reads(Exam.context()), a.encounter, a.actor) do
         {:ok, rows} -> assign(socket, :records, rows)
         _ -> assign(socket, :error, "Evidence unavailable")
       end

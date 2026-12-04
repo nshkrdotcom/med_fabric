@@ -3,6 +3,7 @@ defmodule MedFabric.Exam.IntegrationFixtures do
   alias MedEx.Wire.FrameV1
   alias MedFabric.Exam.AcquisitionManifest
   alias MedFabric.Exam.ClockObservations
+  alias MedFabric.Exam.DeviceRootLock
   alias MedFabric.Store.AcquisitionSessions
   alias MedFabric.Store.DeviceSessions
   alias MedFabric.Store.Encounters
@@ -17,7 +18,7 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     %{tmp_dir: dir}
   end
 
-  def context(root) do
+  def context(root, root_opts \\ []) do
     url = System.fetch_env!("DATABASE_URL")
     schema = "exam_test_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     admin = start_supervised!(Supervisor.child_spec({Postgres, url: url}, id: :fixture_admin))
@@ -42,7 +43,8 @@ defmodule MedFabric.Exam.IntegrationFixtures do
 
     owner =
       start_supervised!(
-        {MedFabric.Exam.DeviceRootLock, name: __MODULE__.Root, root: root, deployment_uuid: @uuid}
+        {MedFabric.Exam.DeviceRootLock,
+         [name: __MODULE__.Root, root: root, deployment_uuid: @uuid] ++ root_opts}
       )
 
     start_supervised!({Registry, keys: :unique, name: __MODULE__.Registry})
@@ -59,8 +61,14 @@ defmodule MedFabric.Exam.IntegrationFixtures do
       )
 
     context = %MedFabric.Exam.Context{
-      db: %Postgres{pool: db, root_owner: owner, lane: :control},
-      effect_db: %Postgres{pool: effect_db, root_owner: owner, lane: :effect},
+      db: %Postgres{
+        pool: db,
+        lane: :control,
+        admission:
+          {&DeviceRootLock.acquire_control(owner, &1, &2),
+           &DeviceRootLock.return_control(owner, &1)}
+      },
+      effect_db: %Postgres{pool: effect_db, lane: :effect},
       artifact_dir: root,
       root_owner: owner,
       registry: __MODULE__.Registry,
@@ -195,7 +203,14 @@ defmodule MedFabric.Exam.IntegrationFixtures do
   end
 
   def run_finalization(context, acquisition),
-    do: run_owned(fn -> AcquisitionManifest.run(context, acquisition) end)
+    do:
+      run_owned(fn ->
+        AcquisitionManifest.run(
+          context,
+          acquisition,
+          System.monotonic_time(:millisecond) + 300_000
+        )
+      end)
 
   # The root lock tracks filesystem consumers, which must exit normally.
   # ExUnit shuts down its test process with :shutdown.

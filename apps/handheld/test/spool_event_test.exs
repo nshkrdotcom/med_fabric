@@ -17,7 +17,7 @@ defmodule MedFabric.Handheld.SpoolEventTest do
       "boot" => "boot"
     }
 
-    Spool.write!(Path.join(root, "identity.json"), JSON.encode!(identity))
+    assert :ok = Spool.write_metadata(spool, "identity.json", JSON.encode!(identity))
 
     events =
       for {raw, q} <- Enum.with_index(PLXPeripheral.new().records),

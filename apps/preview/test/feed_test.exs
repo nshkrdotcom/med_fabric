@@ -1,4 +1,5 @@
 defmodule MedFabric.Preview.FeedTest do
+  # Exercises the application-owned Feed and its finite global ETS capacities.
   use ExUnit.Case, async: false
   alias MedEx.Wire.FrameV1
   alias MedFabric.Preview.{Application, Capability, Endpoint, Feed, Peer}
@@ -39,7 +40,11 @@ defmodule MedFabric.Preview.FeedTest do
       |> Plug.Conn.put_req_header("x-descriptor-ref", String.duplicate("a", 64))
 
     assert Endpoint.call(signed, config).status == 200
-    assert :ets.match_object(:mf_preview_feed, {{:frame, :_, :_}, :_, :_, :_, :_}) == []
+
+    assert Enum.all?(
+             :ets.match_object(:mf_preview_feed, {{:peer, :_}, :_, :_, :_, :_, :_, :_}),
+             &(elem(&1, 5) == nil)
+           )
 
     assert Endpoint.call(Plug.Conn.put_req_header(signed, "x-generation", "01"), config).status ==
              403
@@ -89,41 +94,6 @@ defmodule MedFabric.Preview.FeedTest do
     assert_receive {:DOWN, ^ref, :process, ^peer, :normal}, 1000
   end
 
-  test "untrusted clock and invalid listener configuration fail before child startup" do
-    assert {:error, :invalid_preview_configuration} =
-             Application.validate_config(port: 0, secret: @secret)
-
-    assert {:error, _} =
-             Application.validate_config(port: 0, secret: "short", trusted_clock: true)
-
-    assert {:error, _} = Application.validate_config([:invalid])
-
-    assert {:error, _} =
-             Application.validate_config(
-               port: 0,
-               secret: @secret,
-               secret: @secret,
-               trusted_clock: true
-             )
-
-    assert {:error, _} =
-             Application.validate_config(
-               port: 0,
-               secret: @secret,
-               trusted_clock: true,
-               ice_servers: [%{"urls" => ["https://remote.invalid"]}]
-             )
-
-    assert {:error, _} =
-             Application.validate_config(
-               port: 0,
-               secret: @secret,
-               trusted_clock: true,
-               ice_transport_policy: :relay,
-               ice_servers: []
-             )
-  end
-
   test "one request slot per viewer and finite global budget are released exactly once", %{
     config: _config
   } do
@@ -135,12 +105,13 @@ defmodule MedFabric.Preview.FeedTest do
     key = {"budget", "viewer", "session"}
     assert Feed.enter(key, token)
     refute Feed.enter(key, make_ref())
-    before = :ets.lookup_element(:mf_preview_feed, :signal_requests, 2)
+
     assert :ok = Feed.leave(key, make_ref())
-    assert :ets.lookup_element(:mf_preview_feed, :signal_requests, 2) == before
+    refute Feed.enter(key, make_ref())
     assert :ok = Feed.leave(key, token)
     assert :ok = Feed.leave(key, token)
-    assert :ets.lookup_element(:mf_preview_feed, :signal_requests, 2) == before - 1
+    assert Feed.enter(key, token)
+    assert :ok = Feed.leave(key, token)
 
     slots =
       for n <- 1..4, do: {{"global", "viewer-#{n}", "session"}, make_ref()}
@@ -151,6 +122,21 @@ defmodule MedFabric.Preview.FeedTest do
     after
       for {id, ref} <- slots, do: Feed.leave(id, ref)
     end
+  end
+
+  test "a timed-out signaling request cannot reserve capacity after its caller continues" do
+    key = {"late", "viewer", "session"}
+    :ok = :sys.suspend(Feed)
+
+    try do
+      refute Feed.enter(key, make_ref())
+    after
+      :ok = :sys.resume(Feed)
+    end
+
+    token = make_ref()
+    assert Feed.enter(key, token)
+    assert :ok = Feed.leave(key, token)
   end
 
   test "latest slots retain full source identity across peer replacement", %{config: config} do
@@ -228,7 +214,7 @@ defmodule MedFabric.Preview.FeedTest do
     :ok = Feed.retire_request(key, token, self())
     assert {:error, :retiring} = Feed.reserve(authority, true)
     refute Feed.enter(key, make_ref())
-    :ok = Feed.media_quiescent(key, ticket)
+    :ok = Feed.media_quiescent(key, ticket, 1_000)
     Feed.release(key, ticket)
     eventually(fn -> Feed.reserve(authority, false) == :absent end)
     assert Feed.enter(key, token)

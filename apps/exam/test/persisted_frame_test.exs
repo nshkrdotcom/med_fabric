@@ -61,7 +61,7 @@ defmodule MedFabric.Exam.PersistedFrameTest do
       assert {:ok, raw} = FrameV1.encode(frame)
       assert {:ok, ^frame} = FrameV1.decode(raw)
       # No database/root owner or credit state: any effect would fail this test.
-      state = %{writer: self(), flush: nil, ledger: :untouched}
+      state = %{writer: self(), ledger: :untouched}
 
       assert {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, ^state} =
                AcquisitionSocket.handle_in({raw, [opcode: :binary]}, state)

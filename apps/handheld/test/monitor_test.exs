@@ -28,14 +28,13 @@ defmodule MedFabric.Handheld.MonitorTest do
         "seed" => 1
       })["audio"]
 
-    {:ok, root: root, table: table, spec: spec}
+    spool_owner = start_supervised!({Spool, root: root, queue: "root"})
+    config = %{"spool" => root, "spool_owner" => spool_owner, "source" => spec}
+    {:ok, root: root, table: table, spec: spec, config: config}
   end
 
   test "commands apply at an actual committed boundary with no monitor process", c do
-    control =
-      start_supervised!(
-        {DeviceControl, {%{"spool" => c.root, "source" => c.spec}, "boot", c.table}}
-      )
+    control = start_supervised!({DeviceControl, {c.config, "boot", c.table}})
 
     assert {:ok, ticket} =
              DeviceControl.control(control, c.table, :apply, command(), authority(5_000))
@@ -51,10 +50,7 @@ defmodule MedFabric.Handheld.MonitorTest do
     assert saved["cache"]["command"]["result"] == result
     stop_supervised!(DeviceControl)
 
-    control =
-      start_supervised!(
-        {DeviceControl, {%{"spool" => c.root, "source" => c.spec}, "boot", c.table}}
-      )
+    control = start_supervised!({DeviceControl, {c.config, "boot", c.table}})
 
     assert {:ok, query} =
              DeviceControl.control(control, c.table, :readback, command(), authority(5_000))
@@ -64,10 +60,7 @@ defmodule MedFabric.Handheld.MonitorTest do
 
   test "a reserved first committed boundary cannot be overwritten while control is suspended",
        c do
-    control =
-      start_supervised!(
-        {DeviceControl, {%{"spool" => c.root, "source" => c.spec}, "boot", c.table}}
-      )
+    control = start_supervised!({DeviceControl, {c.config, "boot", c.table}})
 
     :ok = :sys.suspend(control)
 
@@ -88,10 +81,7 @@ defmodule MedFabric.Handheld.MonitorTest do
   end
 
   test "late boundary notification never reports a guessed later applied sample", c do
-    control =
-      start_supervised!(
-        {DeviceControl, {%{"spool" => c.root, "source" => c.spec}, "boot", c.table}}
-      )
+    control = start_supervised!({DeviceControl, {c.config, "boot", c.table}})
 
     assert {:ok, ticket} =
              DeviceControl.control(control, c.table, :apply, command(), authority(20))
@@ -112,10 +102,7 @@ defmodule MedFabric.Handheld.MonitorTest do
   end
 
   test "capacity blocks new commands but exact cached readback remains available at 4096", c do
-    control =
-      start_supervised!(
-        {DeviceControl, {%{"spool" => c.root, "source" => c.spec}, "boot", c.table}}
-      )
+    control = start_supervised!({DeviceControl, {c.config, "boot", c.table}})
 
     assert {:ok, ticket} =
              DeviceControl.control(control, c.table, :apply, command(), authority(5_000))
@@ -140,12 +127,14 @@ defmodule MedFabric.Handheld.MonitorTest do
         Map.put(cache, id, entry)
       end)
 
-    Spool.write!(path, JSON.encode!(%{ledger | "cache" => cache}))
+    assert :ok =
+             Spool.write_metadata(
+               c.config["spool_owner"],
+               "monitor.json",
+               JSON.encode!(%{ledger | "cache" => cache})
+             )
 
-    control =
-      start_supervised!(
-        {DeviceControl, {%{"spool" => c.root, "source" => c.spec}, "boot", c.table}}
-      )
+    control = start_supervised!({DeviceControl, {c.config, "boot", c.table}})
 
     assert {:ok, cached} =
              DeviceControl.control(control, c.table, :readback, command(), authority(5_000))
@@ -164,12 +153,10 @@ defmodule MedFabric.Handheld.MonitorTest do
     path = Path.join(c.root, "monitor.json")
 
     for bytes <- ["{}", ~s({"boot":"boot","boot":"other","epoch":"0","gain":"unity","cache":{}})] do
-      File.write!(path, bytes)
+      assert :ok = Spool.write_metadata(c.config["spool_owner"], "monitor.json", bytes)
 
       assert {:error, :invalid_monitor_ledger} =
-               DeviceControl.start_link(
-                 {%{"spool" => c.root, "source" => c.spec}, "boot", c.table}
-               )
+               DeviceControl.start_link({c.config, "boot", c.table})
 
       assert File.read!(path) == bytes
     end
@@ -178,8 +165,7 @@ defmodule MedFabric.Handheld.MonitorTest do
   test "monitor latest offers are bounded and an unapplied reserved boundary is dropped", c do
     :ets.insert(c.table, {:derived_config, "boot", "0", "unity", 0})
 
-    monitor =
-      start_supervised!({Monitor, {%{"spool" => c.root, "source" => c.spec}, "boot", c.table}})
+    monitor = start_supervised!({Monitor, {c.config, "boot", c.table}})
 
     :ok = :sys.suspend(monitor)
     for q <- 0..1000, do: Monitor.offer(monitor, c.table, [frame(q, q * 960)])
@@ -200,10 +186,7 @@ defmodule MedFabric.Handheld.MonitorTest do
   end
 
   test "a different source descriptor cannot supply the reserved command boundary", c do
-    control =
-      start_supervised!(
-        {DeviceControl, {%{"spool" => c.root, "source" => c.spec}, "boot", c.table}}
-      )
+    control = start_supervised!({DeviceControl, {c.config, "boot", c.table}})
 
     assert {:ok, ticket} =
              DeviceControl.control(control, c.table, :apply, command(), authority(5_000))

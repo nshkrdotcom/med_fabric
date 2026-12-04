@@ -37,3 +37,17 @@ authority interval of at most 30 seconds from monotonic request start, renewed b
 default at 10 seconds. Failed renewal, signaling loss, closure or expiry tears
 down tracks/peer/audio/timers; resume cleans up before further setup. Server
 signaling cannot impose a hard cutoff on suspended/noncooperating P2P peers.
+
+## Chunk storage and reply authority
+
+Browser microphone uses the same revision-4 chunk writer and three-phase
+host effect path as paired streams. The host authorizes briefly in SQL, releases
+all locks before physical work and projects the conclusive receipt afterward.
+Current authority and exact socket incarnation are checked at reply time.
+A delayed reply on a retired binding cannot refund the page's credit.
+
+A reconnect references its verified predecessor range without copying historical
+waveform files. The promoted revision-4 manifest retains exact authenticated
+chunk slices; bounded playback verifies each slice before projecting a WAV.
+Background cleanup pins all durable receipts and complete predecessor chains,
+including disconnected pages, and never removes completed clinical evidence.

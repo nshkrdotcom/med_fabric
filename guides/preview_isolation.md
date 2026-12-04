@@ -1,7 +1,7 @@
 # Optional monitoring isolation
 
-Run `mf_preview` 0.4.0 in a separate OS BEAM with `med_ex_opus` 0.4.0 and
-`med_ex_rtc` 0.3.1. Exam and Handheld do not install native providers.
+Run `mf_preview` 0.5.0 in a separate OS BEAM with `med_ex_opus` 0.4.0 and
+`med_ex_rtc` 0.3.2. Exam and Handheld do not install native providers.
 Monitoring produces a disclosed, ephemeral, lossy rendition. No preview byte, RTP
 timestamp, listener, encoder or sidecar response is evidence or capture authority.
 
@@ -25,10 +25,18 @@ Named feed and signaling Finch pools are independent, finite HTTP/1 pools.
 Feed dispatch uses one absolute 200 ms budget, including authorization and
 connection/body work; redirects, retries and hidden waiting admission are not
 used. Each signaling operation uses a fresh HTTP/1 connection. Offers have an
-8-second budget, and other signaling operations have a 2-second budget.
+8-second budget, close has an 11-second proxy budget for the sidecar's
+8-second cleanup, and status/renew have a 2-second budget.
 An unknown request remains unavailable until actual retirement; a Task
 timeout cannot grant replacement capacity. No optional check uses the reserved
 control database pool.
+
+The optional worker pool and the root-owned authorization slot have different
+lifetimes. If a feed worker dies while holding that slot, restarting Preview's
+optional supervisor does not clear it: a process `DOWN` is not proof that its
+database checkout retired. Preserve this fail-closed state until the actual
+operation returns or the host undergoes its controlled stop/start and recovery
+procedure. Raw acquisition remains independent of the quarantined slot.
 
 ## Sidecar bounds
 
@@ -78,3 +86,14 @@ pinned codec and receiver, direct and relay-only media, plus the full monitor-on
 1,740-second ext4 run. Package smoke or mocked native build tests do not prove
 these gates. Record PASS/FAIL/BLOCKED/NOT RUN and exact artifacts without treating
 missing prerequisites as success.
+
+## Capture revision and deadline isolation
+
+Revision-4 raw capture changes neither Preview's authority nor its ephemeral
+payload contract. Slow chunk fsync and predecessor confirmation hold root stream
+custody without SQL transactions, so Preview's bounded read lane and mandatory
+control can remain independent. A queued or expired Handheld optional monitor
+open shares the session owner's original local open cutoff; it cannot start a
+private retry loop, extend capture authority or activate a retired generation.
+Run monitor churn and stale-response cases after focused capture regressions,
+and retain per-stream production/ACK timing and drop counts in qualification.

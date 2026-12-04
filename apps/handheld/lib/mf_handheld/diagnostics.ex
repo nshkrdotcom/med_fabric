@@ -6,6 +6,40 @@ defmodule MedFabric.Handheld.Diagnostics do
   # arguments, credentials, source bytes and exception messages are not.
   def reason(value), do: value |> safe_reason(8) |> inspect(limit: 16, printable_limit: 128)
 
+  def shutdown_reason({:shutdown, {:handheld_failure, cause}}),
+    do: {:shutdown, {:handheld_failure, safe_reason(cause, 8)}}
+
+  def shutdown_reason(cause), do: {:shutdown, {:handheld_failure, safe_reason(cause, 8)}}
+
+  def format_status(status) do
+    Map.new(status, fn
+      {:reason, value} -> {:reason, status_reason(value)}
+      {:log, _} -> {:log, []}
+      {key, _} -> {key, :redacted}
+    end)
+  end
+
+  # A callback failure remains an error exit, with terminate/2 still responsible
+  # for quiescence. A quiet shutdown avoids proc_lib reprinting raw arguments
+  # and queued messages after the sanitized diagnostic below.
+  def protect(stage, state, callback) do
+    callback.()
+  rescue
+    error -> stop(stage, error, __STACKTRACE__, state)
+  catch
+    kind, cause -> stop(stage, {kind, cause}, __STACKTRACE__, state)
+  end
+
+  defp stop(stage, cause, stacktrace, state) do
+    warning(stage, cause, stacktrace)
+    {:stop, shutdown_reason(cause), state}
+  end
+
+  defp status_reason({cause, stacktrace}) when is_list(stacktrace),
+    do: %{code: safe_reason(cause, 8), at: Enum.take(stacktrace, 8) |> Enum.map(&location/1)}
+
+  defp status_reason(cause), do: safe_reason(cause, 8)
+
   defp safe_reason(_, 0), do: :details_redacted
   defp safe_reason({:error, value}, depth), do: safe_reason(value, depth - 1)
 

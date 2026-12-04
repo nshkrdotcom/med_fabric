@@ -25,7 +25,10 @@ validate_port() {
 }
 
 pg_bin() {
-  if command -v pg_ctl >/dev/null; then
+  if [[ -n ${MED_FABRIC_PG_BINDIR:-} ]]; then
+    [[ "$MED_FABRIC_PG_BINDIR" == /* ]] || die "MED_FABRIC_PG_BINDIR must be absolute"
+    printf '%s\n' "$MED_FABRIC_PG_BINDIR"
+  elif command -v pg_ctl >/dev/null; then
     dirname "$(command -v pg_ctl)"
   elif command -v pg_config >/dev/null; then
     pg_config --bindir
@@ -76,32 +79,111 @@ verified_tar() {
     die "Checksum mismatch for $archive. Remove the cached archive and retry."
 }
 
-build_hapi() {
+hapi_build_receipt() {
+  local action=$1 java=${JAVA_HOME:+$JAVA_HOME/bin/java}
+  java=${java:-$(command -v java)}
+  python3 - "$action" "$cache" "$hapi_source" "$hapi_archive" "$hapi_revision" "$maven_version" "$java" "${BASH_SOURCE[0]}" <<'PYRECEIPT'
+import hashlib,json,os,subprocess,sys
+from pathlib import Path
+mode,cache,source,war,revision,maven_version,java,recipe=sys.argv[1:]
+cache,source,war=map(Path,(cache,source,war))
+def digest(path):
+ with Path(path).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+def version(path):return subprocess.check_output([str(path),'-version'],stderr=subprocess.STDOUT,text=True).strip()
+def tree(root):
+ result={}
+ for p in sorted(root.rglob('*')):
+  relative=p.relative_to(root)
+  if 'target' in relative.parts or '.git' in relative.parts:continue
+  assert not p.is_symlink(), 'Linked source input'
+  if p.is_file():result[str(relative)]={'sha256':digest(p),'mode':p.stat().st_mode & 0o777}
+ return result
+receipt=cache/('hapi-'+revision+'.build.json')
+try:
+ java=Path(java).resolve(strict=True);javac=java.with_name('javac')
+ current={'schema_revision':1,'recipe_sha256':digest(recipe),'source_sha256':digest(cache/('hapi-'+revision+'.tar.gz')),
+          'maven_sha256':digest(cache/('apache-maven-'+maven_version+'-bin.tar.gz')),
+          'java':{'path':str(java),'sha256':digest(java),'version':version(java)},
+          'javac':{'path':str(javac),'sha256':digest(javac),'version':version(javac)},
+          'source_files':tree(source),'war_sha256':digest(war)}
+ if mode=='verify':assert json.loads(receipt.read_text())==current,'Cached HAPI input/output identity changed'
+ else:
+  temp=receipt.with_suffix('.pending.json');temp.write_text(json.dumps(current,indent=2)+'\n');os.replace(temp,receipt)
+except (OSError,ValueError,AssertionError,subprocess.SubprocessError) as e:
+ print('HAPI cache needs a verified rebuild: '+type(e).__name__,file=sys.stderr);raise SystemExit(2)
+PYRECEIPT
+}
+
+safe_extract() {
+  python3 - "$1" "$2" "$3" <<'PYTAR'
+import tarfile,sys
+from pathlib import Path,PurePosixPath
+archive,destination,expected=sys.argv[1:]
+with tarfile.open(archive,'r:gz') as t:
+ seen=set()
+ for m in t.getmembers():
+  p=PurePosixPath(m.name)
+  assert p.parts and p.parts[0]==expected and not p.is_absolute() and '..' not in p.parts
+  assert m.name not in seen and (m.isdir() or m.isfile());seen.add(m.name)
+ t.extractall(destination,filter='data')
+PYTAR
+}
+
+build_hapi() (
+  # Serialize cache replacement. Cancellation removes only our staged build.
+  [[ ! -L "$cache/.hapi.build.lock" ]] || die "Unsafe HAPI cache lock"
+  exec {hapi_lock}> "$cache/.hapi.build.lock"
+  flock "$hapi_lock"
+  hapi_build_receipt verify && exit 0
+  staging= previous= published=false
+  cleanup_build() {
+    local status=$?
+    trap - EXIT
+    if [[ -n $previous && -d $previous && $published != true ]]; then
+      [[ ! -e $hapi_source ]] || rm -rf -- "$hapi_source"
+      mv -- "$previous" "$hapi_source" || status=1
+    fi
+    [[ -z $staging ]] || rm -rf -- "$staging"
+    exit "$status"
+  }
+  trap cleanup_build EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   local maven="$cache/apache-maven-$maven_version"
-  if [[ ! -x "$maven/bin/mvn" ]]; then
-    verified_tar \
+  verified_tar \
       "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$maven_version/apache-maven-$maven_version-bin.tar.gz" \
       4b7195b6a4f5c81af4c0212677a32ee8143643401bc6e1e8412e6b06ea82beac \
       "$cache/apache-maven-$maven_version-bin.tar.gz"
-    tar -xzf "$cache/apache-maven-$maven_version-bin.tar.gz" -C "$cache"
-  fi
-  if [[ ! -f "$hapi_source/pom.xml" ]]; then
-    verified_tar \
+
+  verified_tar \
       "https://codeload.github.com/hapifhir/hapi-fhir-jpaserver-starter/tar.gz/$hapi_revision" \
       ac41a9845d5055fd2c2b084298713147124dae4451b7218da4aad929a4337791 \
       "$cache/hapi-$hapi_revision.tar.gz"
-    tar -xzf "$cache/hapi-$hapi_revision.tar.gz" -C "$cache"
-  fi
+  local staged_source
+  staging=$(mktemp -d "$cache/.hapi-build.XXXXXXXX")
+  safe_extract "$cache/apache-maven-$maven_version-bin.tar.gz" "$staging" "apache-maven-$maven_version"
+  maven="$staging/apache-maven-$maven_version"
+  safe_extract "$cache/hapi-$hapi_revision.tar.gz" "$staging" "hapi-fhir-jpaserver-starter-$hapi_revision"
+  staged_source="$staging/hapi-fhir-jpaserver-starter-$hapi_revision"
 
   printf 'Building pinned HAPI FHIR 7.6.0. See %s.\n' "$state/hapi-build.log" >&2
   (
-    cd "$hapi_source"
+    cd "$staged_source"
     "$maven/bin/mvn" -B -DskipTests -Pboot package spring-boot:repackage
   ) >"$state/hapi-build.log" 2>&1 ||
     die "HAPI build failed. See $state/hapi-build.log"
-  [[ -f "$hapi_archive" ]] || die "HAPI build did not produce $hapi_archive"
-  touch "$cache/hapi-$hapi_revision.built"
-}
+  [[ -f "$staged_source/target/ROOT.war" ]] || die "HAPI build did not produce ROOT.war"
+  if [[ -e "$hapi_source" ]]; then
+    previous="$staging/previous-source"
+    mv -- "$hapi_source" "$previous"
+  fi
+  mv -- "$staged_source" "$hapi_source"
+  hapi_build_receipt write || die "Cannot record verified HAPI build identity"
+  published=true
+  # Only this invocation's private staging tree is removed.
+  rm -rf -- "$staging"
+  staging=
+)
 
 hapi_pid() {
   local pid expected_port="${1:-}"
@@ -159,7 +241,8 @@ start_hapi() {
     die "Install a full JDK and set JAVA_HOME or PATH."
   "$javac" -version 2>&1 | grep -Fqx 'javac 21.0.9' ||
     die "Activate the pinned JDK. Use mise install java@temurin-21.0.9+10 and set JAVA_HOME."
-  if [[ ! -f "$hapi_archive" || ! -f "$cache/hapi-$hapi_revision.built" ]]; then
+  "$java" -version 2>&1 | grep -Fq 'Temurin-21.0.9+10' || die "Activate Temurin JDK 21.0.9+10"
+  if ! hapi_build_receipt verify; then
     build_hapi
   fi
 
@@ -202,7 +285,7 @@ print_env() {
 [[ $# == 1 ]] || die "Specify one service command"
 case "${1:-}" in
   start|postgres)
-    for tool in curl jq shasum tar openssl; do
+    for tool in curl jq shasum tar openssl python3 flock; do
       command -v "$tool" >/dev/null || die "Missing prerequisite: $tool"
     done
     validate_port "$pg_port"
@@ -210,6 +293,9 @@ case "${1:-}" in
     mkdir -p "$state" "$cache"
     state="$(cd "$state" && pwd)"
     cache="$(cd "$cache" && pwd)"
+    for directory in "$state" "$cache"; do
+      [[ ! -L $directory && -O $directory && $(stat -c %a "$directory") =~ ^[0-7][0145][0145]$ ]] || die "Use owned non-writable-by-others service directories"
+    done
     hapi_source="$cache/hapi-fhir-jpaserver-starter-$hapi_revision"
     hapi_archive="$hapi_source/target/ROOT.war"
     [[ -n "${DATABASE_URL:-}" ]] || start_postgres

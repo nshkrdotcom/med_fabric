@@ -15,7 +15,7 @@ spot-check delivery proof.
 
 Full native and 1,740-second soak runs require `--artifacts` with all six exact
 archive identities and the two prepared Weld identities, as described in the
-[release guide](releasing_exam.md#candidate-construction-and-installed-proof). The
+[release guide](releasing_exam.md#exact-artifacts-genuine-locks-and-installed-consumers). The
 runner creates external Hex consumers and rechecks their installed bytes before
 starting each role. The direct acceptance entry point receives those directories
 through `--installed-consumers`; it cannot label source-only full or long soak
