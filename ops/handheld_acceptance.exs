@@ -14,6 +14,7 @@ defmodule MedFabric.HandheldAcceptance do
   @checkpoint_suite "checkpoint-recovery"
   @command_suite "command-recovery"
   @restart_suite "paired-restart"
+  @cold_suite "cold-reconnect"
   @limits %{
     pending_frames: 16,
     pending_bytes: 262_144,
@@ -110,13 +111,14 @@ defmodule MedFabric.HandheldAcceptance do
                       "paired-baseline",
                       @checkpoint_suite,
                       @command_suite,
-                      @restart_suite
+                      @restart_suite,
+                      @cold_suite
                     ]) and
         preview in ["off", "isolated"],
       """
       Usage: elixir ops/handheld_acceptance.exs
         --suite paired|spot-check|browser-microphone|paired-faults|paired-baseline|
-                checkpoint-recovery|command-recovery|paired-restart|all|soak|fault
+                checkpoint-recovery|command-recovery|paired-restart|cold-reconnect|all|soak|fault
         --preview off|isolated [--fhir hapi] [--run-dir DIR] [--report FILE]
         [--seconds 3..1740] [--reconnect-at 400|1700] [--fault SEAM]
         [--installed-consumers DIR]
@@ -181,6 +183,7 @@ defmodule MedFabric.HandheldAcceptance do
         @checkpoint_suite => 120_000,
         @command_suite => 120_000,
         @restart_suite => 240_000,
+        @cold_suite => 240_000,
         "spot-check" => 300_000,
         "browser-microphone" => 300_000,
         "all" => 1_500_000,
@@ -286,6 +289,7 @@ defmodule MedFabric.HandheldAcceptance do
 
   defp run_suite!(@command_suite, lab, _, _), do: command_recovery!(lab)
   defp run_suite!(@restart_suite, lab, _, _), do: source_reset_and_restart!(lab)
+  defp run_suite!(@cold_suite, lab, _, _), do: cold_reconnect!(lab)
 
   defp run_suite!("fault", lab, _, _) do
     fault = Process.get(:mf_selected_fault)
@@ -844,10 +848,10 @@ defmodule MedFabric.HandheldAcceptance do
     scripts =
       case role do
         "exam" ->
-          ~w(ops/run_exam.exs ops/handheld/fault_build.exs)
+          ~w(ops/run_exam.exs ops/handheld/fault_build.exs ops/handheld/cold_reconnect_seed.exs)
 
         "handheld" ->
-          ~w(apps/handheld/integration/local_monitor_fault.exs apps/handheld/integration/network_denials.exs ops/handheld/soak_client.exs)
+          ~w(apps/handheld/integration/local_monitor_fault.exs apps/handheld/integration/network_denials.exs ops/handheld/soak_client.exs ops/handheld/cold_reconnect_client.exs)
 
         "preview" ->
           []
@@ -2300,6 +2304,117 @@ defmodule MedFabric.HandheldAcceptance do
 
     check!(Regex.match?(~r/\A[0-9a-f]{64}\z/, repeat), "Expected one reserved repeat acquisition")
     repeat
+  end
+
+  defp cold_reconnect!(lab) do
+    config = Map.merge(lab.client, %{"boot" => Demo.token(12), "profile" => "paired_exam"})
+    spool = at(lab, "spool/#{config["acquisition"]}")
+    client_config = at(lab, "cold-client.json")
+    save(client_config, config)
+
+    cold_client!(lab, client_config, "describe")
+    hello = read(Path.join(spool, "cold-hello.json"))
+    save(at(lab, "qualification/cold-hello.json"), hello)
+
+    ProcessLab.stop!(lab.server, "TERM")
+    seed_timing = at(lab, "qualification/seed-timings.jsonl")
+    save(at(lab, "server.json"), Map.put(lab.cfg, "checkpoint_timings", seed_timing))
+
+    seed =
+      isolate!(
+        lab,
+        "exam",
+        "mix",
+        [
+          "run",
+          "--no-start",
+          Path.join(@root, "ops/handheld/cold_reconnect_seed.exs"),
+          at(lab, "server.json"),
+          at(lab, "qualification")
+        ],
+        nil
+      )
+
+    ProcessLab.await_success!(seed, 120_000)
+    prefix = read(at(lab, "qualification/cold-prefix.json"))
+    save(Path.join(spool, "cold-prefix.json"), prefix)
+
+    # A new server performs ordinary startup reconciliation. Its ingress has
+    # never owned the old writer. The OS page cache may contain the history.
+    cold_timing = at(lab, "qualification/cold-timings.jsonl")
+    lab = put_in(lab.cfg["checkpoint_timings"], cold_timing)
+    save(at(lab, "server.json"), lab.cfg)
+    lab = start_server!(lab)
+    cold_client!(lab, client_config, "open")
+    result = read(Path.join(spool, "cold-open.json"))
+    verify_cold_projection!(lab, config["acquisition"], result["receipt"])
+    collector = drain_collector(cold_timing)
+
+    check!(
+      collector["status"] == "complete" and collector["dropped_events"] == 0,
+      "Cold reconnect timing evidence was incomplete"
+    )
+
+    stages = cold_stages!(cold_timing)
+
+    scenario(
+      "cold-reconnect",
+      Map.merge(result, %{
+        groups: prefix["groups"],
+        prefix_predecessor: prefix["receipt"],
+        collector: collector,
+        server_stages: stages
+      })
+    )
+
+    lab
+  end
+
+  defp cold_client!(lab, config, mode) do
+    child =
+      isolate!(
+        lab,
+        "handheld",
+        "mix",
+        [
+          "run",
+          Path.join(@root, "ops/handheld/cold_reconnect_client.exs"),
+          mode,
+          config
+        ],
+        config
+      )
+
+    ProcessLab.await_success!(child, 40_000)
+  end
+
+  defp verify_cold_projection!(lab, acquisition, receipt) do
+    check!(Regex.match?(~r/\A[a-z0-9-]+\z/, acquisition), "Invalid diagnostic acquisition")
+
+    projected =
+      sql!(lab, """
+      SELECT receipt::text FROM stream_attempts
+      WHERE acquisition_id='#{acquisition}' AND stream='audio' AND generation=2
+      """)
+
+    check!(JSON.decode!(projected) == receipt, "Wire receipt differs from durable SQL projection")
+  end
+
+  defp cold_stages!(path) do
+    wanted = ~w(prefix_confirmation successor_open authorization projection first_durable)
+
+    stages =
+      path
+      |> File.stream!()
+      |> Stream.map(&JSON.decode!/1)
+      |> Enum.filter(&(&1["stage"] in wanted and &1["stream"] == "audio"))
+
+    check!(
+      Enum.all?(wanted, fn name -> Enum.any?(stages, &(&1["stage"] == name)) end),
+      "Missing cold reconnect timing stage"
+    )
+
+    stages
   end
 
   defp paired_restart!(lab, repeat) do
