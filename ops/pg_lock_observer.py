@@ -54,6 +54,13 @@ def status(path, value):
     temporary.replace(path)
 
 
+def psql_command():
+    command = ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"]
+    if url := os.environ.get("DATABASE_URL"):
+        command.extend(["--dbname", url])
+    return command
+
+
 def observe(output, stop, interval_ms=150, max_bytes=64 * 1024 * 1024):
     output = Path(output)
     if output.exists() or output.is_symlink():
@@ -71,11 +78,9 @@ def observe(output, stop, interval_ms=150, max_bytes=64 * 1024 * 1024):
         signal.signal(number, terminate)
     env = {**os.environ, "PGAPPNAME": "med-qualification-lock-observer",
            "PGOPTIONS": "-c statement_timeout=500 -c lock_timeout=150"}
-    if os.environ.get("DATABASE_URL"):
-        env["PGDATABASE"] = os.environ["DATABASE_URL"]
     error_path = Path(str(output) + ".stderr.log")
     with error_path.open("wb") as errors, output.open("xb") as evidence:
-        process = subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"], env=env,
+        process = subprocess.Popen(psql_command(), env=env,
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
         selector = selectors.DefaultSelector()
         selector.register(process.stdout, selectors.EVENT_READ)
@@ -140,8 +145,6 @@ def self_test(evidence):
     evidence.mkdir(mode=0o700)
     env = {**os.environ, "PGAPPNAME": "med-qualification-lock-probe",
            "PGOPTIONS": "-c statement_timeout=10000 -c lock_timeout=0"}
-    if os.environ.get("DATABASE_URL"):
-        env["PGDATABASE"] = os.environ["DATABASE_URL"]
     name = "med_lock_probe_" + secrets.token_hex(12)
     sessions = []
     observer = None
@@ -149,7 +152,7 @@ def self_test(evidence):
     def session(role):
         errors = (evidence / (role + ".stderr.log")).open("wb")
         logs.append(errors)
-        process = subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"],
+        process = subprocess.Popen(psql_command(),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, env=env)
         sessions.append(process)
         return process
@@ -226,7 +229,7 @@ def self_test(evidence):
                 except subprocess.TimeoutExpired: process.kill(); process.wait(timeout=2)
         for log in logs: log.close()
         # Only the unique table this invocation created is reclaimed.
-        subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-c", f"DROP TABLE IF EXISTS {name}"],
+        subprocess.run([*psql_command(), "-c", f"DROP TABLE IF EXISTS {name}"],
                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=5)
 
 
