@@ -184,11 +184,12 @@ PYLOCKS
       run ops/qc_services.sh run --keep-failure -- bash "$self" __service "$attempt" ;;
     fabric-installed-exam|fabric-installed-handheld|fabric-installed-preview)
       installed
-      role=${id#fabric-installed-}
-      contract_args=("$role")
-      [[ $role != handheld ]] || contract_args+=(tests "$fabric")
-      (cd "$attempt/consumers/$role"; run env MIX_ENV=prod mix run --no-start \
-        "$fabric/ops/installed_contracts.exs" "${contract_args[@]}") ;;
+      # Installation already verifies each contract before attaching runtime
+      # configuration. Only Handheld adds an installed behavioral suite here.
+      if [[ $id == fabric-installed-handheld ]]; then
+        (cd "$attempt/consumers/handheld"; run env MIX_ENV=prod mix run --no-start \
+          "$fabric/ops/installed_contracts.exs" handheld tests "$fabric")
+      fi ;;
     fabric-browser|fabric-browser-relay)
       installed
       run ops/qc_services.sh run --keep-failure -- bash "$self" __service "$attempt" ;;
