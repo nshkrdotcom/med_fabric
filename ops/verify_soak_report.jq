@@ -109,6 +109,12 @@ def audio_point:
   (.ssrc | type == "string" and test("^[0-9]+$")) and
   (.packets | natural) and (.bytes | natural) and (.decodedSamples | natural) and
   (.concealedSamples == null or (.concealedSamples | natural));
+def audio_content($silence):
+  type == "array" and length == 8 and
+  all(.[]; (.rms | type == "number" and . >= 0) and
+    (.correlation | type == "number" and . >= 0 and . <= 1.000001)) and
+  (if $silence then all(.[]; .rms <= 0.01)
+   else ([.[] | select(.rms > 0.01 and .correlation >= 0.55)] | length >= 5) end);
 def audio_delta($previous; $point):
   $point.trackId == $previous.trackId and $point.ssrc == $previous.ssrc and
   $point.packets > $previous.packets and $point.bytes > $previous.bytes and
@@ -118,12 +124,8 @@ def audio_delta($previous; $point):
     (($point.decodedSamples - $previous.decodedSamples) >
       ($point.concealedSamples - $previous.concealedSamples))
    else true end) and
-  (if $point.verdict.status == "silence" then
-    ($point.content.rms | type == "number" and . >= 0 and . <= 0.01)
-   else
-    ($point.content.rms | type == "number" and . > 0.01) and
-    ($point.content.correlation | type == "number" and . >= 0.55 and . <= 1.000001)
-   end);
+  ($point.contentSampleRate | type == "number" and . > 0) and
+  ($point.content | audio_content($point.verdict.status == "silence"));
 def preview_evidence:
   .status == "complete" and .stopped == true and
   has("firstFailure") and .firstFailure == null and

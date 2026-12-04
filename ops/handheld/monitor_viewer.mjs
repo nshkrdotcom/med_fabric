@@ -62,7 +62,7 @@ try {
     window.medSawtoothContent = (0, eval)("(" + oracle + ")");
     const audio = document.querySelector("#monitor-" + id + " audio");
     const context = new AudioContext();
-    const analyser = context.createAnalyser(); analyser.fftSize = 4096;
+    const analyser = context.createAnalyser(); analyser.fftSize = 32768;
     const source = context.createMediaStreamSource(audio.srcObject);
     const mute = context.createGain(); mute.gain.value = 0;
     source.connect(analyser).connect(mute).connect(context.destination);
@@ -107,12 +107,16 @@ try {
         if (candidates.length !== 1) return {connected: true};
         const audio = candidates[0], {context, analyser} = window.medContentProbe;
         const values = new Float32Array(analyser.fftSize); analyser.getFloatTimeDomainData(values);
+        const content = [];
+        for (let start = 0; start < values.length; start += 4096) {
+          content.push(window.medSawtoothContent(values.subarray(start, start + 4096), context.sampleRate));
+        }
         return {connected: true, trackId: track.id, ssrc: String(audio.ssrc),
           decodedSamples: audio.totalSamplesReceived || 0,
           concealedSamples: audio.concealedSamples ?? null,
           packets: audio.packetsReceived || 0, bytes: audio.bytesReceived || 0,
           lost: audio.packetsLost || 0, jitterSeconds: audio.jitter || 0,
-          content: window.medSawtoothContent(Array.from(values), context.sampleRate)};
+          content, contentSampleRate: context.sampleRate};
       }, id);
       sample.elapsedMs = Math.round(performance.now() - started);
       if (!sample.connected && await sourceDone()) { sourceCompleted = true; break; }

@@ -21,7 +21,8 @@ def preview_report():
             connected=True, trackId='selected-track', ssrc='42',
             elapsedMs=second * 1000, packets=(second + 1) * 50,
             bytes=(second + 1) * 10000, decodedSamples=(second + 1) * 48000,
-            concealedSamples=0, content=dict(rms=0.3, correlation=0.95),
+            concealedSamples=0, contentSampleRate=44100,
+            content=[dict(rms=0.3, correlation=0.95) for _ in range(8)],
             verdict=verdict))
     return dict(stopped=True, elapsedMs=1710000, observations=observations,
                 status='complete', firstFailure=None, stopReason='source_complete')
@@ -190,8 +191,9 @@ class SoakReportTest(unittest.TestCase):
         for field, bad in [('packets', 50), ('bytes', 10000),
                            ('decodedSamples', 48000), ('concealedSamples', 48000),
                            ('trackId', ''), ('ssrc', ''), ('connected', False),
-                           ('content', dict(rms=0, correlation=0)),
-                           ('content', dict(rms=0.3, correlation=0.1))]:
+                           ('content', [dict(rms=0, correlation=0)] * 8),
+                           ('content', [dict(rms=0.3, correlation=0.1)] * 8),
+                           ('content', [dict(rms=0.3, correlation=0.95)] * 7)]:
             with self.subTest(field=field):
                 changed = report()
                 changed['preview_role_isolation_verified'] = True

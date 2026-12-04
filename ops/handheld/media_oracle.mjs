@@ -18,12 +18,16 @@ export function assessMedia(previous, point, source = {}) {
     return {status: "media_failed", cause: "rtp_stalled", ...progress};
   if (concealed != null && samples <= concealed)
     return {status: "media_failed", cause: "concealment_only", ...progress};
+  const windows = Array.isArray(point.content) ? point.content : [];
   if (source.silence === true) {
-    if (!(point.content?.rms <= 0.01))
+    if (!(windows.length === 8 && windows.every(window => window.rms <= 0.01)))
       return {status: "media_failed", cause: "unexpected_non_silence", ...progress};
     return {status: "silence", ...progress};
   }
-  if (!(point.content?.rms > 0.01 && point.content?.correlation >= 0.55))
+  // Cover most of the RTP observation interval. A single window may land
+  // entirely inside concealment even while the interval carries real audio.
+  const matches = windows.filter(window => window.rms > 0.01 && window.correlation >= 0.55);
+  if (!(windows.length === 8 && matches.length >= 5))
     return {status: "media_failed", cause: "synthetic_content_mismatch", ...progress};
   return {status: "progress", ...progress};
 }
@@ -33,25 +37,22 @@ export function assessMedia(previous, point, source = {}) {
 export function sawtoothContent(values, sampleRate) {
   if (!values.length || !(sampleRate > 0)) return {rms: 0, correlation: 0};
   const mean = values.reduce((a, b) => a + b, 0) / values.length;
-  const energy = values.reduce((a, b) => a + (b - mean) ** 2, 0);
+  const centered = Float64Array.from(values, value => value - mean);
+  const energy = centered.reduce((sum, value) => sum + value * value, 0);
+  const offsets = centered.map((_, i) => (i * 37 * 48000 / sampleRate) % 65536);
   let correlation = 0;
   for (let phase = 0; phase < 65536; phase += 512) {
-    let referenceMean = 0;
-    const reference = values.map((_, i) => {
-      const x = ((phase + i * 37 * 48000 / sampleRate) % 65536 - 32768) / 32768;
-      referenceMean += x;
-      return x;
-    });
-    referenceMean /= reference.length;
-    let cross = 0, referenceEnergy = 0;
-    for (let i = 0; i < reference.length; i++) {
-      const x = reference[i] - referenceMean;
-      cross += (values[i] - mean) * x;
-      referenceEnergy += x * x;
+    let cross = 0, sum = 0, squared = 0;
+    for (let i = 0; i < offsets.length; i++) {
+      const shifted = phase + offsets[i];
+      const x = shifted >= 65536 ? shifted - 65536 : shifted;
+      cross += centered[i] * x;
+      sum += x;
+      squared += x * x;
     }
+    const referenceEnergy = squared - sum * sum / offsets.length;
     if (energy > 0 && referenceEnergy > 0)
       correlation = Math.max(correlation, cross / Math.sqrt(energy * referenceEnergy));
   }
-  return {rms: Math.sqrt(energy / values.length), correlation, sampleRate,
-    oracle: "independent_rdp1_sawtooth"};
+  return {rms: Math.sqrt(energy / values.length), correlation};
 }
