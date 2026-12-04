@@ -3,9 +3,9 @@ Code.require_file("support/fixture.exs", __DIR__)
 defmodule MedFabric.Store.EffectLockOrderTest do
   use ExUnit.Case, async: true
   alias MedEx.{Receipt, Serialization}
+  alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedFabric.Store.{DeviceSessions, Postgres}
   alias MedFabric.Store.IntegrationFixture, as: F
-  alias MedFabric.Store.AcquisitionSessions, as: S
 
   setup do
     fixture = F.database()

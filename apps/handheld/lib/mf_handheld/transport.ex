@@ -233,26 +233,21 @@ defmodule MedFabric.Handheld.Transport do
   defp now, do: System.monotonic_time(:millisecond)
 
   defp correlated_reply(socket, operation, deadline) do
-    remaining = deadline - System.monotonic_time(:millisecond)
-
-    if remaining <= 0 do
-      {:error, :timeout}
-    else
-      case recv(socket, remaining) do
-        {:ok, %{"operation_id" => ^operation} = reply} ->
-          with {:ok, _} <- remaining(deadline), do: {:ok, reply}
-
-        {:ok, %{"type" => "durable"} = reply} when not is_map_key(reply, "operation_id") ->
-          correlated_reply(socket, operation, deadline)
-
-        {:ok, _} ->
-          {:error, :stale_operation}
-
-        error ->
-          error
-      end
+    with {:ok, time_left} <- remaining(deadline),
+         {:ok, reply} <- recv(socket, time_left) do
+      match_reply(socket, operation, deadline, reply)
     end
   end
+
+  defp match_reply(_socket, operation, deadline, %{"operation_id" => operation} = reply) do
+    with {:ok, _} <- remaining(deadline), do: {:ok, reply}
+  end
+
+  defp match_reply(socket, operation, deadline, %{"type" => "durable"} = reply)
+       when not is_map_key(reply, "operation_id"),
+       do: correlated_reply(socket, operation, deadline)
+
+  defp match_reply(_, _, _, _), do: {:error, :stale_operation}
 
   def operation_id, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
   def close({pid, _}), do: :gun.close(pid)

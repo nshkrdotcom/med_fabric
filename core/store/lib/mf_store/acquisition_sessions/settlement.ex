@@ -1,10 +1,11 @@
 defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   @moduledoc false
-  alias MedFabric.Store.AcquisitionSessions, as: S
-  alias MedFabric.Store.AcquisitionSessions.Policy
   alias MedEx.{CanonicalJSON, ContractRules, Serialization}
   alias MedEx.Storage.RootAuthority
+  alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.AcquisitionSessions.Policy
   alias MedFabric.Store.{DeviceCommands, MeasurementEvents, Postgres}
+
   @max_attempts 33
   @snapshot_bytes 16_777_216
   @fact_rows 16_384

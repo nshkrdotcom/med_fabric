@@ -52,21 +52,19 @@ defmodule MedFabric.Store.Postgres do
     else
       options = [queue: false, timeout: min(remaining, 2_000)]
 
-      case Postgrex.query(pool(db), "SELECT 1", [], options) do
-        {:ok, %{rows: [[1]]}} ->
-          if System.monotonic_time(:millisecond) < cutoff,
-            do: :ok,
-            else: {:error, :admission_expired}
-
-        _ ->
-          {:error, :backend_unavailable}
-      end
+      check_effect_connection(Postgrex.query(pool(db), "SELECT 1", [], options), cutoff)
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :backend_unavailable}
   catch
     :exit, _ -> {:error, :backend_unavailable}
   end
+
+  defp check_effect_connection({:ok, %{rows: [[1]]}}, cutoff) do
+    if System.monotonic_time(:millisecond) < cutoff, do: :ok, else: {:error, :admission_expired}
+  end
+
+  defp check_effect_connection(_, _cutoff), do: {:error, :backend_unavailable}
 
   defp permit(%__MODULE__{lane: :control, admission: {acquire, release}}, ids, class)
        when is_function(acquire, 2) and is_function(release, 1), do: acquire.(ids, class)

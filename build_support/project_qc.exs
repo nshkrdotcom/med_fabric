@@ -163,7 +163,7 @@ defmodule MedFabric.Build.ProjectQC do
   end
 
   defp receipt_fixture! do
-    if Mix.Project.config()[:app] == :mf_exam do
+    if Mix.Project.config()[:app] in [:mf_exam, :mf_handheld] do
       helper = Path.join(__DIR__, "receipt_fixture.sh")
 
       default =

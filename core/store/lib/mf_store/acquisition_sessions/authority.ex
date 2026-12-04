@@ -1,9 +1,9 @@
 defmodule MedFabric.Store.AcquisitionSessions.Authority do
   @moduledoc false
-  alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedEx.Serialization
-  alias MedFabric.Store.Postgres
+  alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedFabric.Store.AcquisitionSessions.Policy
+  alias MedFabric.Store.Postgres
 
   def authorize_encounter!(tx, id, actor, role, access, mode \\ :update) do
     case S.rows(
@@ -291,34 +291,36 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
       scoped(
         db,
         bind,
-        fn tx, s ->
-          unless(Policy.capturing?(s), do: S.abort(tx, :frozen_evidence))
-
-          [[_lease_remaining]] =
-            S.rows(
-              tx,
-              "UPDATE acquisition_sessions SET " <>
-                "expires_at=LEAST(maximum_at,clock_timestamp()+interval '30 " <>
-                "seconds'),connection_state='active' WHERE id=$1 RETURNING " <>
-                "GREATEST(0,LEAST(30000,FLOOR(EXTRACT(EPOCH FROM " <>
-                "(expires_at-clock_timestamp()))*1000)))::integer",
-              [s.id]
-            )
-
-          stop =
-            S.rows(
-              tx,
-              "SELECT ordinal FROM acquisition_facts WHERE acquisition_id=$1 AND " <>
-                "kind='operator_stop' LIMIT 1",
-              [s.id]
-            ) != []
-
-          %{nonce: nonce, remaining_ms: authority_ms(tx, s.id), stop_requested: stop}
-        end,
+        fn tx, s -> renew(tx, s, nonce) end,
         :heartbeat
       )
     else
       {:error, :invalid_nonce}
     end
+  end
+
+  defp renew(tx, s, nonce) do
+    unless(Policy.capturing?(s), do: S.abort(tx, :frozen_evidence))
+
+    [[_lease_remaining]] =
+      S.rows(
+        tx,
+        "UPDATE acquisition_sessions SET " <>
+          "expires_at=LEAST(maximum_at,clock_timestamp()+interval '30 " <>
+          "seconds'),connection_state='active' WHERE id=$1 RETURNING " <>
+          "GREATEST(0,LEAST(30000,FLOOR(EXTRACT(EPOCH FROM " <>
+          "(expires_at-clock_timestamp()))*1000)))::integer",
+        [s.id]
+      )
+
+    stop =
+      S.rows(
+        tx,
+        "SELECT ordinal FROM acquisition_facts WHERE acquisition_id=$1 AND " <>
+          "kind='operator_stop' LIMIT 1",
+        [s.id]
+      ) != []
+
+    %{nonce: nonce, remaining_ms: authority_ms(tx, s.id), stop_requested: stop}
   end
 end

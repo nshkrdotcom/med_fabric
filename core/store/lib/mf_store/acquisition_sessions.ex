@@ -1,9 +1,8 @@
 defmodule MedFabric.Store.AcquisitionSessions do
   @moduledoc "Sole SQL owner for source-neutral admission, attempt reservations, durable facts and finalization. Every operation takes an explicit database or transaction."
   alias MedEx.{CanonicalJSON, Serialization}
+  alias MedFabric.Store.AcquisitionSessions.{Attempts, Authority, Effects, Policy, Settlement}
   alias MedFabric.Store.Postgres
-
-  alias MedFabric.Store.AcquisitionSessions.{Authority, Attempts, Effects, Policy, Settlement}
 
   @doc "Verify the actor has the requested encounter access inside the transaction."
   defdelegate authorize_encounter!(tx, id, actor, role, access, mode \\ :update), to: Authority

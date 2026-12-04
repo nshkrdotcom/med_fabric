@@ -1,10 +1,9 @@
 defmodule MedFabric.Store.AcquisitionSessions.Effects do
   @moduledoc false
-  alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedEx.{Closed, ContractRules, Receipt, Serialization}
-  alias MedFabric.Store.AcquisitionSessions.Policy
-
+  alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedFabric.Store.AcquisitionSessions.Authority
+  alias MedFabric.Store.AcquisitionSessions.Policy
 
   @doc "One bounded local open deadline, measured before authority checkout."
   def open_deadline(db, bind, budget \\ 30_000) do
@@ -100,32 +99,34 @@ defmodule MedFabric.Store.AcquisitionSessions.Effects do
 
   @doc "Project conclusive durable evidence after physical barriers under canonical locks."
   def project_effect(db, authorization, %Receipt{} = receipt, closed \\ nil) do
-    if authorization.owner != self() do
-      {:error, :effect_owner_required}
-    else
+    if authorization.owner == self() do
       S.settlement(db, authorization.id, fn tx, _ ->
         S.evidence_phase!(tx, authorization.id, :settlement)
-
-        case S.rows(
-               tx,
-               "SELECT receipt,attempt_state,generation,stream FROM stream_attempts WHERE " <>
-                 "acquisition_id=$1 AND fence=$2 FOR UPDATE",
-               [authorization.id, authorization.fence]
-             ) do
-          [[known, state, generation, stream]] ->
-            unless generation == authorization.generation and stream == authorization.stream and
-                     valid_projection?(authorization, receipt, closed) and
-                     (known == authorization.expected_receipt or
-                        known == Receipt.to_map(receipt)) and
-                     state in ["reserved", "open", "terminal_recorded", "terminal"],
-                   do: S.abort(tx, :effect_projection_conflict)
-
-            S.record_receipt(tx, authorization.fence, receipt, closed)
-
-          _ ->
-            S.abort(tx, :unknown_attempt)
-        end
+        project_locked(tx, authorization, receipt, closed)
       end)
+    else
+      {:error, :effect_owner_required}
+    end
+  end
+
+  defp project_locked(tx, authorization, receipt, closed) do
+    case S.rows(
+           tx,
+           "SELECT receipt,attempt_state,generation,stream FROM stream_attempts WHERE " <>
+             "acquisition_id=$1 AND fence=$2 FOR UPDATE",
+           [authorization.id, authorization.fence]
+         ) do
+      [[known, state, generation, stream]] ->
+        unless generation == authorization.generation and stream == authorization.stream and
+                 valid_projection?(authorization, receipt, closed) and
+                 (known == authorization.expected_receipt or known == Receipt.to_map(receipt)) and
+                 state in ["reserved", "open", "terminal_recorded", "terminal"],
+               do: S.abort(tx, :effect_projection_conflict)
+
+        S.record_receipt(tx, authorization.fence, receipt, closed)
+
+      _ ->
+        S.abort(tx, :unknown_attempt)
     end
   end
 

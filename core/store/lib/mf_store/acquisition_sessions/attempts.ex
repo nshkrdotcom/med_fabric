@@ -1,7 +1,8 @@
 defmodule MedFabric.Store.AcquisitionSessions.Attempts do
   @moduledoc false
-  alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedEx.{Closed, Receipt, Serialization}
+  alias MedFabric.Store.AcquisitionSessions, as: S
+
   @max_attempts 33
   @snapshot_bytes 16_777_216
   @closure_bytes 65_536
