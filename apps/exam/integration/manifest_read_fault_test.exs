@@ -9,6 +9,11 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
   for point <- [:open, :read], mutation <- [:replace, :grow, :truncate, :symlink] do
+    prefix =
+      if point == :open,
+        do: ":ok <- hook.(:after_initial_lstat),\n         {:ok, fd} <- ",
+        else: ""
+
     test "bounded FD read refuses #{mutation} at #{point}", %{tmp_dir: root} do
       context = %{artifact_dir: root}
       bytes = MedEx.CanonicalJSON.encode(%{"schema" => "fixture", "value" => "original"})
@@ -22,11 +27,7 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
       call = barrier_call(point)
       replacement = "MedFabric.SourceBarrier.before(#{inspect(point)}, fn -> #{call} end)"
 
-      prefix =
-        if point == :open,
-          do: ":ok <- hook.(:after_initial_lstat),\n         {:ok, fd} <- ",
-          else: ""
-
+      prefix = unquote(prefix)
       patches = [{prefix <> call, prefix <> replacement}]
 
       SourceBarrier.with_source(MedEx.Storage.Objects, patches, fn ->

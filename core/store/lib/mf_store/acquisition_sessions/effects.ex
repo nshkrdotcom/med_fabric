@@ -62,9 +62,9 @@ defmodule MedFabric.Store.AcquisitionSessions.Effects do
                do: S.abort(tx, :effect_identity_changed)
 
         # Admission already validated the canonical descriptor, and SQL makes it immutable.
-        %{"descriptor_ref" => descriptor_ref, "source_epoch" => epoch} = s.descriptors[stream]
-
-        with true <- ContractRules.digest?(descriptor_ref),
+        with %{"descriptor_ref" => descriptor_ref, "source_epoch" => epoch} <-
+               s.descriptors[stream],
+             true <- ContractRules.digest?(descriptor_ref),
              {:ok, source_epoch} <- Serialization.parse_uint64(epoch) do
           %{
             id: s.id,
