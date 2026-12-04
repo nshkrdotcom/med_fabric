@@ -175,7 +175,9 @@ defmodule MedFabric.Store.AcquisitionSessions do
     [[generation]] = rows(tx, "SELECT generation FROM acquisition_sessions WHERE id=$1", [id])
 
     remaining =
-      if phase in ["reserved", "capturing"], do: authority_ms(tx, id), else: disclosure_ms(tx, id)
+      if phase in ["reserved", "capturing"],
+        do: authority_ms(tx, id),
+        else: Authority.disclosure_ms(tx, id)
 
     unless remaining > 0, do: abort(tx, :authority_ended)
 
