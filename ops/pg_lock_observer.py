@@ -61,12 +61,13 @@ def psql_command():
 
 def psql_env(base_env, app_name, options):
     env = {**base_env, "PGAPPNAME": app_name, "PGOPTIONS": options}
-    url = base_env.get("DATABASE_URL")
+    url = env.pop("DATABASE_URL", None)
     if url:
         parsed = urlparse(url)
         if parsed.scheme not in ("postgres", "postgresql") or not parsed.path or parsed.path == "/":
             raise ValueError("Expected a PostgreSQL DATABASE_URL")
-        for key in ("PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE", "PGSSLMODE"):
+        for key in ("PGHOST", "PGHOSTADDR", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE",
+                    "PGSSLMODE", "PGSERVICE", "PGSERVICEFILE"):
             env.pop(key, None)
         env["PGDATABASE"] = unquote(parsed.path.lstrip("/"))
         query = parse_qs(parsed.query, keep_blank_values=False)
@@ -171,7 +172,6 @@ def self_test(evidence):
                    "-c statement_timeout=10000 -c lock_timeout=0")
     name = "med_lock_probe_" + secrets.token_hex(12)
     sessions = []
-    rolled_back = set()
     observer = None
     logs = []
     def session(role):
@@ -224,11 +224,9 @@ def self_test(evidence):
         if observed is None:
             raise AssertionError("Observer missed the known blocker PID or real lock waitstart")
         send(blocker, "ROLLBACK;")
-        rolled_back.add(blocker)
         if line(waiter) != "released":
             raise AssertionError("Waiter did not resume when the actual holder released")
         send(waiter, "ROLLBACK; SELECT 'closed';")
-        rolled_back.add(waiter)
         if line(waiter) != "closed":
             raise AssertionError("Waiter transaction did not close")
         stop.write_text("clean stop\n")
@@ -242,7 +240,6 @@ def self_test(evidence):
                   "blocker_pid":blocker_pid, "waiter_pid":waiter_pid,
                   "observed":observed, "observer":summary,
                   "fixture":"real two-session row lock on owned synthetic table"}
-        status(evidence / "result.json", report)
     finally:
         if observer is not None and observer.poll() is None:
             observer.terminate()
@@ -250,14 +247,15 @@ def self_test(evidence):
             except subprocess.TimeoutExpired: observer.kill(); observer.wait(timeout=2)
         for process in reversed(sessions):
             if process.poll() is None:
-                try: send(process, "\\q" if process in rolled_back else "ROLLBACK;\n\\q")
+                try: send(process, "\\q")
                 except (BrokenPipeError, OSError): pass
                 try: process.wait(timeout=2)
                 except subprocess.TimeoutExpired: process.kill(); process.wait(timeout=2)
         for log in logs: log.close()
         # Only the unique table this invocation created is reclaimed.
         subprocess.run([*psql_command(), "-c", f"DROP TABLE IF EXISTS {name}"],
-                       env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=5)
+                       env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=5, check=True)
+    status(evidence / "result.json", report)
 
 
 def main():

@@ -22,10 +22,13 @@ class ObserverPolicyTest(unittest.TestCase):
 
     def test_psql_env_parses_tcp_socket_and_credentials_without_cli_argv(self):
         self.assertNotIn('--dbname',module.psql_command())
-        base={'PGHOST':'stale','PGPORT':'9999','PGDATABASE':'stale',
+        base={'PGHOST':'stale','PGHOSTADDR':'192.0.2.1','PGSERVICE':'stale',
+              'PGPORT':'9999','PGDATABASE':'stale',
               'DATABASE_URL':'postgresql://alice:s%3Aecret@127.0.0.1:54321/med_dev?sslmode=disable'}
         env=module.psql_env(base,'app','opts')
         self.assertEqual(env['PGHOST'],'127.0.0.1')
+        self.assertNotIn('PGHOSTADDR',env)
+        self.assertNotIn('PGSERVICE',env)
         self.assertEqual(env['PGPORT'],'54321')
         self.assertEqual(env['PGUSER'],'alice')
         self.assertEqual(env['PGPASSWORD'],'s:ecret')
