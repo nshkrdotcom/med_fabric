@@ -106,7 +106,7 @@ defmodule MedFabric.Exam.DeliveryWorker do
         version: FhirClient.mapping_version(),
         resource: resource,
         bytes: bytes,
-        fingerprint: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower),
+        fingerprint: MedEx.Serialization.sha256(bytes),
         qualified: config.qualified,
         qualification_ref: config.qualification_ref
       })

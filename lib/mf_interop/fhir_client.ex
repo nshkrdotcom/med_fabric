@@ -210,8 +210,7 @@ defmodule MedFabric.Interop.FhirClient do
   def verify(_, _, _), do: {:unknown, :unconfirmed_remote_record}
 
   defp request(opts, request_opts) do
-    with {:ok, uri} <- URI.new(Keyword.fetch!(opts, :base_url)),
-         true <- uri.scheme in ["http", "https"] and is_binary(uri.host) and is_nil(uri.userinfo) do
+    with {:ok, uri} <- destination(opts) do
       Req.new(
         base_url: URI.to_string(uri),
         retry: false,
@@ -223,6 +222,17 @@ defmodule MedFabric.Interop.FhirClient do
       |> Req.merge(Keyword.take(opts, [:adapter, :receive_timeout]))
       |> Req.request(request_opts)
       |> decode_response()
+    end
+  rescue
+    # Once the transport is invoked, an exception cannot prove that the remote
+    # side effect did not happen. Only destination validation proves no submit.
+    _ in [ArgumentError, KeyError] -> {:error, :transport_unknown}
+  end
+
+  defp destination(opts) do
+    with {:ok, uri} <- URI.new(Keyword.fetch!(opts, :base_url)),
+         true <- uri.scheme in ["http", "https"] and is_binary(uri.host) and is_nil(uri.userinfo) do
+      {:ok, uri}
     else
       _ -> {:error, :destination_invalid}
     end

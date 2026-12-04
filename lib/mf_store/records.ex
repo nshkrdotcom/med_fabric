@@ -31,7 +31,7 @@ defmodule MedFabric.Store.Records do
                evidence["provenance"]["actor"] == actor,
              do: S.abort(tx, :invalid_manual_evidence)
 
-      digest = S.hash(MedEx.CanonicalJSON.encode(evidence))
+      digest = MedEx.Serialization.sha256(MedEx.CanonicalJSON.encode(evidence))
       {:ok, at, _} = DateTime.from_iso8601(evidence["effective_at"])
 
       case S.rows(tx, "SELECT encounter_id,actor,body FROM manual_evidence WHERE id=$1", [id]) do
@@ -68,7 +68,7 @@ defmodule MedFabric.Store.Records do
             encounter: enc,
             body: body,
             digest: digest,
-            verified: S.hash(MedEx.CanonicalJSON.encode(body)) == digest
+            verified: MedEx.Serialization.sha256(MedEx.CanonicalJSON.encode(body)) == digest
           }
 
         _ ->
@@ -123,8 +123,8 @@ defmodule MedFabric.Store.Records do
        }) do
     unless S.rows(
              tx,
-             "SELECT body FROM acquisition_manifests WHERE encounter_id=$1 AND acquisition_id=$2 AND digest=$3 FOR SHARE",
-             [enc, id, digest]
+             "SELECT body FROM acquisition_manifests WHERE encounter_id=$1 AND acquisition_id=$2 AND digest=$3 AND octet_length(body::text)<=$4 FOR SHARE",
+             [enc, id, digest, S.manifest_body_limit()]
            ) == [[body]], do: S.abort(tx, :evidence_changed)
 
     unless S.rows(tx, "SELECT id FROM reviews WHERE acquisition_id=$1", [id]) == [],

@@ -1,6 +1,6 @@
 # Handheld integration
 
-Exam 0.4.0 and Handheld 0.4.0 use `medfabric.acquisition.v3` and SDK API
+Exam 0.5.0 and Handheld 0.5.0 use `medfabric.acquisition.v3` and SDK API
 revision 3.
 The binary sample frame remains MEX1 revision 1 with its fixed 48-byte header.
 No older control, schema, artifact or spool reader is retained.
@@ -106,6 +106,25 @@ terminal receipt and reason with zero credits; it does not carry an index.
 Each audio/ECG profile lasts at most 1,800 seconds and admits at most 32 source
 attempts plus one closure attempt. Native byte, frame, journal and index budgets
 are enforced before storage work. A source retry cannot reuse a retired attempt
-within the same generation. Heavy successor import is verified outside SQL and
-bound to the exact target/root incarnation; identity publication still requires
-a fresh protected authority scope.
+within the same generation. Successor preparation references the exact verified
+predecessor chunk boundary outside SQL, without historical copies or links.
+Warm root-bound retirement proofs avoid confirmed payload reads and syncs;
+cold startup or mutation requires full independent verification. Identity
+publication still requires fresh authorization before SQL-free physical work.
+
+## Local open budgets and lock-free I/O
+
+Handheld's session owner derives one local open cutoff before spawning transport
+work, bounded by remaining authority and the six-second request allowance.
+Connect, TLS upgrade, request, reply and spool activation all check that cutoff.
+Workers report typed outcomes; only the session owner chooses a new generation
+or retry. Exam independently derives its cutoff from verified database authority
+and its local request cap. The unchanged acquisition-v3 wire carries no duration
+field and machines never compare monotonic timestamps.
+
+The root serializes takeover and retirement before waiting. Short Store
+authorization and post-barrier projection transactions surround storage work;
+no SQL lock spans writer open, checkpoint, terminal or settlement I/O. A
+completed 55P03 rollback permits one retry of only the failed control phase.
+An unknown outcome requires reconciliation, and a delayed open/ACK cannot
+activate old spool state or reclaim pending records.

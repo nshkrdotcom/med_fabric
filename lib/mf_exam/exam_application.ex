@@ -5,17 +5,17 @@ defmodule MedFabric.Exam.Application do
 
   alias MedFabric.Exam.{
     AcquisitionExpiry,
-    AcquisitionManifest,
+    AcquisitionRecovery,
     ClockObservations,
     DeliveryWorker,
     LogPrivacy,
     PreviewGateway
   }
 
-  alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres}
-  @asset_revision "0.4.0"
+  alias MedFabric.Store.{Encounters, Postgres}
+  @asset_revision "0.5.0"
   @asset_hashes %{
-    "exam.js" => "5e6f2a773166041b2347dc7b77fce8ae415e7872bf9f1860d7f7287670ba9f4d",
+    "exam.js" => "0b81feb069509b6f5dd850f209a975f9a8f156d2640403c1fa8a84843a3d264f",
     "acquisition.js" => "cf51b5f0e81758eed8e62d7b89df6a7f8d28a7c53df4a7629545a76e01299fd6",
     "acquisition_worklet.js" => "60490d56a062445d66606f9f6a4839c4b853833ed021e62d482bf86378c46f4b"
   }
@@ -89,7 +89,7 @@ defmodule MedFabric.Exam.Application do
   end
 
   def recover do
-    :ok = AcquisitionManifest.recover(Exam.context())
+    :ok = AcquisitionRecovery.startup(Exam.context())
     :ignore
   rescue
     _ -> {:error, :startup_recovery_failed}
@@ -122,7 +122,7 @@ defmodule MedFabric.Exam.Application do
                true <- size in 1..262_144,
                {:ok, bytes} <- File.read(path),
                true <- byte_size(bytes) == size do
-            AcquisitionSessions.hash(bytes) == expected
+            MedEx.Serialization.sha256(bytes) == expected
           else
             _ -> false
           end

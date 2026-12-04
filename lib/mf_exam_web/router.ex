@@ -174,7 +174,7 @@ defmodule MedFabric.ExamWeb.Router do
            Enum.find(["patient", "clinician"], &(entry[&1 <> "_actor"] == actor)),
          true <-
            Records.member?(
-             Exam.context().db,
+             Context.reads(Exam.context()),
              id,
              actor,
              if(role == "patient", do: :patient, else: :clinician),

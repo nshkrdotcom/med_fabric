@@ -55,7 +55,7 @@ defmodule MedFabric.Domain.Review do
          request_id: request_id,
          request: content,
          request_bytes: canonical,
-         request_digest: hash(canonical),
+         request_digest: MedEx.Serialization.sha256(canonical),
          decision_id: decision_id,
          decided_at: at,
          choice: choice,
@@ -218,6 +218,5 @@ defmodule MedFabric.Domain.Review do
   defp text?(s, max, empty \\ false),
     do: is_binary(s) and String.valid?(s) and byte_size(s) <= max and (empty or byte_size(s) > 0)
 
-  defp digest(value), do: value |> MedEx.CanonicalJSON.encode() |> hash()
-  defp hash(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+  defp digest(value), do: value |> MedEx.CanonicalJSON.encode() |> MedEx.Serialization.sha256()
 end

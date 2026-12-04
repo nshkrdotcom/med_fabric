@@ -5,9 +5,8 @@ defmodule MedFabric.Exam.PreviewGateway do
   alias MedFabric.Exam.{Context, DeviceRootLock, LogPrivacy}
   alias MedFabric.Store.{AcquisitionSessions, Postgres}
   @slots __MODULE__.Slots
-  @latest __MODULE__.Latest
-  @ready __MODULE__.Ready
   @cap 64
+  @cas_attempts 3
 
   def children(context, config),
     do: [
@@ -60,15 +59,13 @@ defmodule MedFabric.Exam.PreviewGateway do
   def init({context, config}) do
     Process.flag(:trap_exit, true)
 
-    for table <- [@slots, @latest, @ready],
-        do:
-          :ets.new(table, [
-            :named_table,
-            :public,
-            :set,
-            write_concurrency: true,
-            read_concurrency: true
-          ])
+    :ets.new(@slots, [
+      :named_table,
+      :public,
+      :set,
+      write_concurrency: true,
+      read_concurrency: true
+    ])
 
     parent = self()
 
@@ -78,6 +75,8 @@ defmodule MedFabric.Exam.PreviewGateway do
         ref = Process.monitor(pid)
         {pid, %{ref: ref, token: nil, timer: nil, retired: false}}
       end
+
+    Process.send_after(self(), :recover_wakes, 100)
 
     {:ok,
      %{
@@ -108,15 +107,11 @@ defmodule MedFabric.Exam.PreviewGateway do
   end
 
   def feed(token, raw) when is_reference(token) and is_binary(raw) and byte_size(raw) == 1968 do
-    with [{^token, _key, _bind, spec, _owner, expires}] <- :ets.lookup(@slots, token),
-         true <- now() < expires,
-         {:ok, frame} <- FrameV1.decode(raw),
+    with {:ok, frame} <- FrameV1.decode(raw),
          true <-
-           frame.stream_number == 3 and frame.source_epoch == spec.source_epoch and
-             frame.sample_count == 960 and byte_size(frame.payload) == 1920 do
-      :ets.update_element(@slots, token, {6, now() + 30_000})
-      :ets.insert(@latest, {token, now(), raw})
-      if :ets.insert_new(@ready, {token}), do: send(__MODULE__, {:ready, token})
+           frame.stream_number == 3 and frame.sample_count == 960 and
+             byte_size(frame.payload) == 1920 do
+      publish_slot(token, frame.source_epoch, raw, @cas_attempts)
     end
 
     :ok
@@ -125,6 +120,43 @@ defmodule MedFabric.Exam.PreviewGateway do
   end
 
   def feed(_, _), do: :ok
+
+  defp publish_slot(_token, _source_epoch, _raw, 0), do: :ok
+
+  defp publish_slot(token, source_epoch, raw, attempts) do
+    t = now()
+
+    case :ets.lookup(@slots, token) do
+      [{^token, version, _key, _bind, spec, _owner, expires, _latest, ready}]
+      when t < expires and spec.source_epoch == source_epoch ->
+        replace_publish_slot(token, version, source_epoch, raw, t, ready, attempts)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp replace_publish_slot(token, version, source_epoch, raw, t, ready, attempts) do
+    spec_replace = [
+      {
+        {token, version, :"$1", :"$2", :"$3", :"$4", :_, :_, :"$5"},
+        [],
+        [
+          {{{:const, token}, version + 1, :"$1", :"$2", :"$3", :"$4", t + 30_000,
+            {:const, {t, raw}}, true}}
+        ]
+      }
+    ]
+
+    case :ets.select_replace(@slots, spec_replace) do
+      1 ->
+        if not ready, do: send(__MODULE__, {:ready, token})
+        :ok
+
+      0 ->
+        publish_slot(token, source_epoch, raw, attempts - 1)
+    end
+  end
 
   def handle_call({:register, context, bind, spec, owner}, _, s) do
     key =
@@ -143,7 +175,7 @@ defmodule MedFabric.Exam.PreviewGateway do
       ref = Process.monitor(owner)
       expires = now() + 30_000
       timer = Process.send_after(self(), {:expire, token}, 30_000)
-      :ets.insert(@slots, {token, key, bind, spec, owner, expires})
+      :ets.insert(@slots, {token, 1, key, bind, spec, owner, expires, nil, false})
 
       {:reply, {:ok, token},
        %{
@@ -186,6 +218,14 @@ defmodule MedFabric.Exam.PreviewGateway do
       _ ->
         {:reply, {:error, :request_cleanup_unknown}, s}
     end
+  end
+
+  def handle_info(:recover_wakes, s) do
+    # A publisher may exit after setting ready but before sending its wake.
+    # Select only the tokens, including any left pending after a contended take.
+    pending = :ets.select(@slots, [{{:"$1", :_, :_, :_, :_, :_, :_, :_, true}, [], [:"$1"]}])
+    Process.send_after(self(), :recover_wakes, 100)
+    {:noreply, dispatch(%{s | queue: Enum.uniq(s.queue ++ pending)})}
   end
 
   def handle_info({:ready, token}, s) do
@@ -244,9 +284,9 @@ defmodule MedFabric.Exam.PreviewGateway do
 
   def handle_info({:expire, token}, s) do
     case :ets.lookup(@slots, token) do
-      [{^token, _, _, _, _, expires}] ->
+      [{^token, _, _, _, _, _, expires, _, _}] ->
         if expires > now() do
-          Process.send_after(self(), {:expire, token}, expires - now())
+          Process.send_after(self(), {:expire, token}, max(0, expires - now()))
           {:noreply, s}
         else
           {:noreply, remove(s, token)}
@@ -293,17 +333,36 @@ defmodule MedFabric.Exam.PreviewGateway do
 
     if idle && token do
       {pid, w} = idle
-      :ets.delete(@ready, token)
-      candidate = :ets.take(@latest, token)
       s = %{s | queue: List.delete(s.queue, token)}
-
-      dispatch_candidate(s, pid, w, token, :ets.lookup(@slots, token), candidate)
+      dispatch_candidate(s, pid, w, token, take_slot(token, @cas_attempts))
     else
       s
     end
   end
 
-  defp dispatch_candidate(s, pid, worker, token, [row], [{token, at, raw}]) do
+  defp take_slot(_token, 0), do: :empty
+
+  defp take_slot(token, attempts) do
+    case :ets.lookup(@slots, token) do
+      [{^token, version, key, bind, spec, owner, expires, {at, raw}, _ready}] ->
+        spec_replace = [
+          {
+            {token, version, :"$1", :"$2", :"$3", :"$4", :"$5", :_, :_},
+            [],
+            [{{{:const, token}, version + 1, :"$1", :"$2", :"$3", :"$4", :"$5", nil, false}}]
+          }
+        ]
+
+        if :ets.select_replace(@slots, spec_replace) == 1,
+          do: {:ok, {token, key, bind, spec, owner, expires}, at, raw},
+          else: take_slot(token, attempts - 1)
+
+      _ ->
+        :empty
+    end
+  end
+
+  defp dispatch_candidate(s, pid, worker, token, {:ok, row, at, raw}) do
     if now() - at <= 200 do
       deadline = now() + 200
       timer = Process.send_after(self(), {:feed_deadline, pid, token}, 200)
@@ -319,12 +378,10 @@ defmodule MedFabric.Exam.PreviewGateway do
     end
   end
 
-  defp dispatch_candidate(s, _, _, _, _, _), do: dispatch(s)
+  defp dispatch_candidate(s, _, _, _, _), do: dispatch(s)
 
   defp remove(s, token) do
     :ets.delete(@slots, token)
-    :ets.delete(@latest, token)
-    :ets.delete(@ready, token)
     {remove, keep} = Enum.split_with(s.owners, fn {_, r} -> r.token == token end)
 
     Enum.each(remove, fn {ref, r} ->
@@ -400,7 +457,7 @@ defmodule MedFabric.Exam.PreviewGateway do
 
     unless s.state == "capturing" and s.generation == bind.generation and
              s.principal == bind.principal and
-             s.lease_hash == AcquisitionSessions.hash(bind.lease),
+             s.lease_hash == MedEx.Serialization.sha256(bind.lease),
            do: AcquisitionSessions.abort(tx, :preview_denied)
 
     AcquisitionSessions.authorize_source!(tx, s, :read)
@@ -434,7 +491,7 @@ defmodule MedFabric.Exam.PreviewGateway do
 
   def request(config, path, id, body, content_type, headers \\ [])
       when path in ["offer", "status", "close", "renew"] do
-    deadline = now() + if(path == "offer", do: 8_000, else: 2_000)
+    deadline = now() + signal_budget(path)
 
     with {:ok, token} <- GenServer.call(__MODULE__, {:signal_acquire, deadline}, 1_000) do
       # Status polling can race the sidecar's HTTP/1 idle timeout. Do not
@@ -459,6 +516,10 @@ defmodule MedFabric.Exam.PreviewGateway do
       LogPrivacy.failure("preview_signal_#{path}", reason, __STACKTRACE__)
       {:error, :preview_unavailable}
   end
+
+  defp signal_budget("offer"), do: 8_000
+  defp signal_budget("close"), do: 11_000
+  defp signal_budget(_), do: 2_000
 
   # Req into:function and HTTP1 keep the actual stream in this process. The
   # absolute watchdog terminates this owner even during connect/header waits;

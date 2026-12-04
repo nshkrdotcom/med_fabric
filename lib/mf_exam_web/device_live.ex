@@ -5,7 +5,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
   alias MedFabric.Exam
   alias MedFabric.Exam.{AcquisitionManifest, AcquisitionWorkflow, Context}
   alias MedFabric.ExamWeb.ProxyIdentity
-  alias MedFabric.Store.{DeviceCommands, DeviceSessions, Encounters}
+  alias MedFabric.Store.{AcquisitionSessions, DeviceCommands, DeviceSessions, Encounters}
 
   def mount(
         %{"encounter_id" => enc},
@@ -38,9 +38,10 @@ defmodule MedFabric.ExamWeb.DeviceLive do
          enc: enc,
          actor: actor,
          session: session,
-         devices: DeviceSessions.list(Exam.context().db),
+         devices: DeviceSessions.list(Context.reads(Exam.context())),
          rows: acquisition_rows(enc, actor, []),
          bands: %{},
+         opened_evidence: %{},
          message: nil
        )}
     else
@@ -107,18 +108,38 @@ defmodule MedFabric.ExamWeb.DeviceLive do
      )}
   end
 
+  defp event("open-evidence", %{"id" => id}, s) do
+    with %{digest: digest} when is_binary(digest) <- Enum.find(s.assigns.rows, &(&1.id == id)),
+         {:ok, manifest} <-
+           AcquisitionManifest.promoted(
+             Exam.context(),
+             s.assigns.enc,
+             id,
+             s.assigns.actor,
+             digest,
+             AcquisitionSessions.manifest_body_limit()
+           ) do
+      {:noreply, assign(s, opened_evidence: %{{id, digest} => manifest}, message: nil)}
+    else
+      _ -> {:noreply, assign(s, opened_evidence: %{}, message: "Evidence unavailable")}
+    end
+  end
+
+  defp event("close-evidence", _, s), do: {:noreply, assign(s, :opened_evidence, %{})}
+
   defp event("band", %{"acquisition_id" => id, "sample" => sample}, s) do
     result =
       with {:ok, index} <- Review.counter(sample),
            row when not is_nil(row) <- Enum.find(s.assigns.rows, &(&1.id == id)),
-           true <- is_map(row.manifest) and row.profile == "paired_exam",
+           true <- is_binary(row.digest) and row.profile == "paired_exam",
            {:ok, manifest} <-
              AcquisitionManifest.promoted(
                Exam.context(),
                s.assigns.enc,
                id,
                s.assigns.actor,
-               row.digest
+               row.digest,
+               AcquisitionSessions.manifest_body_limit()
              ) do
         AcquisitionWorkflow.band(manifest, index)
       else
@@ -192,6 +213,9 @@ defmodule MedFabric.ExamWeb.DeviceLive do
         <input name="site" placeholder="Site" required /><button>Authorize device</button>
       </form>
       <article :for={row <- @rows} id={"acquisition-#{row.id}"} data-acquisition={row.id} data-digest={row.digest} data-state={row.phase}>
+        <button :if={row.digest && !row.manifest && !Map.has_key?(@opened_evidence, {row.id, row.digest})} phx-click="open-evidence" phx-value-id={row.id}>Open evidence for review</button>
+        <button :if={Map.has_key?(@opened_evidence, {row.id, row.digest})} phx-click="close-evidence">Close evidence</button>
+        <% row = %{row | manifest: row.manifest || @opened_evidence[{row.id, row.digest}]} %>
         <h2>{row.profile}</h2><p>{row.site} · {row.phase}</p>
         <button :if={row.phase == "capturing"} phx-click="stop" phx-value-id={row.id}>Request source stop</button>
         <div :if={row.live} id={"live-ecg-#{row.id}"}>
@@ -221,12 +245,12 @@ defmodule MedFabric.ExamWeb.DeviceLive do
           <div :for={{name,stream} <- row.manifest["streams"]}>
             <h3>{name}</h3>
             <p :if={name == "ecg"}>Open a verified segment to view its ECG waveform.</p>
-            <div :for={segment <- Enum.sort_by(stream["index"]["segments"], &String.to_integer(&1["first_sample"]))}>
+            <div :for={segment <- Enum.sort_by(stream["index"]["segments"] || [], &String.to_integer(&1["first_sample"]))}>
               <audio :if={name == "audio"} controls preload="none" data-first-sample={segment["first_sample"]} src={"/encounters/#{@enc}/acquisitions/#{row.id}/segment/#{name}/#{segment["first_sample"]}/#{segment["sha256"]}?revision=#{row.digest}"}></audio>
               <a href={"/encounters/#{@enc}/acquisitions/#{row.id}/segment/#{name}/#{segment["first_sample"]}/#{segment["sha256"]}?revision=#{row.digest}"}>Verified segment {segment["first_sample"]}–{segment["end_sample"]}</a>
             </div>
             <p>Clock mapping: {stream["clock"]["state"]}. Source uncertainty remains part of the evidence.</p>
-            <p :for={span <- stream["index"]["spans"]}>{span["code"]}: samples {span["first_sample"]}–{span["end_sample"]}</p>
+            <p :for={span <- stream["index"]["spans"] || []}>{span["code"]}: samples {span["first_sample"]}–{span["end_sample"]}</p>
           </div>
           <form :if={row.profile == "paired_exam"} phx-submit="band">
             <input type="hidden" name="acquisition_id" value={row.id} /><label>Audio sample <input name="sample" inputmode="numeric" required /></label><button>Find corresponding ECG ranges</button>

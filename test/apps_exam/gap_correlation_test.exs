@@ -16,7 +16,6 @@ defmodule MedFabric.Exam.GapCorrelationTest do
       bind: %{},
       binding: binding,
       ledger: :untouched,
-      flush: nil,
       operation_id: "initial"
     }
 

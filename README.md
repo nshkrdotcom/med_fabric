@@ -7,24 +7,28 @@
 <p align="center">
   <a href="https://github.com/nshkrdotcom/med_fabric/tree/main/apps/exam"><img src="https://img.shields.io/badge/GitHub-mf__exam-345366" alt="GitHub source" /></a>
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/exam/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
+  <a href="https://hex.pm/packages/mf_exam"><img src="https://img.shields.io/hexpm/v/mf_exam" alt="mf_exam Hex version" /></a>
+  <a href="https://hexdocs.pm/mf_exam/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_exam HexDocs documentation" /></a>
 </p>
 
-> **Release status.** Med Fabric Exam is under active development. The planned
-> 0.5.0 release will include breaking changes to the acquisition protocol and
-> storage schema and will require a fresh database and evidence directory.
+> **Current contracts.** The `mf_exam` candidate is 0.5.0. Physical capture, stream indexes,
+> root markers and manifests use revision 4. Acquisition wire, receipt, SQL and
+> source spool contracts remain revision 3; no earlier storage reader is shipped.
 
-`mf_exam` 0.4.0 is the Phoenix/LiveView application for authenticated examination
+`mf_exam` 0.5.0 is the Phoenix/LiveView application for authenticated examination
 acquisition, evidence verification, clinical review and delivery of accepted
 observations to FHIR R4. It uses Fabric acquisition v3 and combines the private
-Domain, Store and Interop components in one Weld application.
+Domain, Store and Interop components in one Weld application. MedEx provides
+technical recording and verification; Exam implements the application protocol
+and clinical authority.
 
 ```elixir
-def deps, do: [{:mf_exam, "~> 0.4.0"}]
+def deps, do: [{:mf_exam, "~> 0.5.0"}]
 ```
 
 Exam requires Elixir `~> 1.20`, the qualified OTP toolchain, PostgreSQL,
-`med_ex ~> 0.5.0`, an immutable deployment UUID and a dedicated service-owned
-artifact root. Only the fresh revision-3 SQL/artifact namespace is supported.
+`med_ex ~> 0.6.0`, an immutable deployment UUID and a dedicated service-owned
+artifact root. Use fresh revision-3 SQL and revision-4 artifact namespaces.
 Startup refuses an incompatible schema, deployment identity or unexplained
 artifact inventory. It performs no destructive reset or migration.
 
@@ -39,8 +43,9 @@ artifact inventory. It performs no destructive reset or migration.
 
 Exam stages validated frames without SQL or filesystem work. For each protected
 checkpoint, it authorizes one immutable group, submits it under the original
-admission cutoff and waits separately for the bounded outcome while retaining
-authority locks. Only the
+admission cutoff after releasing all SQL locks, then projects the conclusive
+result in a second short transaction. The root stream gate retains physical
+custody throughout. Only the
 nine-field durable receipt can acknowledge source evidence. A stream terminal
 records that same receipt plus its disposition; final index verification occurs
 later in a bounded worker.
@@ -67,11 +72,13 @@ own per-acquisition permit. An uncertain owner death does not return capacity.
 Loss of the root lock, effective UID, trusted path or root identity stops the
 writable service VM.
 
-Run optional `mf_preview ~> 0.4.0` in a separate OS BEAM without capture
+Run optional `mf_preview ~> 0.5.0` in a separate OS BEAM without capture
 credentials. Exam uses independent bounded feed and signaling grants, exact
-source slots and absolute request deadlines. Unknown HTTP cleanup quarantines
-the slot until the optional subtree and pools restart. Diagnostic evidence does
-not depend on Preview. Direct talkback has independent cooperative renewal.
+source slots and absolute request deadlines. Unknown HTTP cleanup quarantines the slot until actual retirement. A separate
+root-owned authorization slot with uncertain database cleanup is not cleared by
+optional-subtree restart; controlled host recovery may be required. Raw capture
+and clinical review do not depend on Preview. Direct talkback has independent
+cooperative renewal; signaling cannot forcibly stop established direct P2P media.
 
 ## Guides and qualification
 
@@ -89,7 +96,7 @@ Release qualification requires formatting, compilation with warnings as errors,
 unit and real PostgreSQL integration tests, strict Credo, Dialyzer, ExDoc,
 installed-resource checks, browser/TLS/native faults and both complete native
 soaks. The strict release runner refuses missing prerequisites. Source checks
-alone do not qualify a deployment. See the repository release guide and the
-release engineering handoff for the exact run ledger.
+alone do not qualify a deployment. See the [coordinated release guide](https://github.com/nshkrdotcom/med_fabric/blob/main/guides/releasing_exam.md)
+for exact gates and retained evidence requirements.
 
 **License:** [MIT](LICENSE).

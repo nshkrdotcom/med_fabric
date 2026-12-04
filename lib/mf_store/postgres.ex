@@ -3,8 +3,8 @@ Postgrex.Types.define(MedFabric.Store.Postgres.Types, [], json: MedFabric.Store.
 defmodule MedFabric.Store.Postgres do
   @moduledoc "Native PostgreSQL connection and schema setup."
 
-  @enforce_keys [:pool, :root_owner, :lane]
-  defstruct @enforce_keys
+  @enforce_keys [:pool, :lane]
+  defstruct @enforce_keys ++ [admission: nil]
 
   def pool(%__MODULE__{pool: pool}), do: pool
   def pool(db), do: db
@@ -43,20 +43,48 @@ defmodule MedFabric.Store.Postgres do
     end
   end
 
-  defp permit(%__MODULE__{root_owner: owner, lane: :control}, ids, class),
-    do: GenServer.call(owner, {:control_permit, ids, class}, 1_000)
+  @doc "Transaction-free responsiveness probe on the effect pool within the original cutoff."
+  def effect_probe(db, cutoff) do
+    remaining = cutoff - System.monotonic_time(:millisecond)
+
+    if remaining <= 0 do
+      {:error, :admission_expired}
+    else
+      options = [queue: false, timeout: min(remaining, 2_000)]
+
+      check_effect_connection(Postgrex.query(pool(db), "SELECT 1", [], options), cutoff)
+    end
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :backend_unavailable}
+  catch
+    :exit, _ -> {:error, :backend_unavailable}
+  end
+
+  defp check_effect_connection({:ok, %{rows: [[1]]}}, cutoff) do
+    if System.monotonic_time(:millisecond) < cutoff, do: :ok, else: {:error, :admission_expired}
+  end
+
+  defp check_effect_connection(_, _cutoff), do: {:error, :backend_unavailable}
+
+  defp permit(%__MODULE__{lane: :control, admission: {acquire, release}}, ids, class)
+       when is_function(acquire, 2) and is_function(release, 1), do: acquire.(ids, class)
+
+  defp permit(%__MODULE__{lane: :control}, _, _),
+    do: {:error, :control_admission_required}
 
   defp permit(_, _, _), do: {:ok, nil}
-  defp release_permit(_, nil), do: :ok
 
-  defp release_permit(%__MODULE__{root_owner: owner}, token),
-    do: GenServer.call(owner, {:control_returned, token}, 1_000)
+  defp release_permit(%__MODULE__{lane: :control, admission: {_, release}}, token),
+    do: release.(token)
+
+  defp release_permit(_, nil), do: :ok
 
   def child_spec(opts),
     do: %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [opts]}}
 
   def start_link(opts) do
     {url, opts} = Keyword.pop!(opts, :url)
+    {ready_timeout, opts} = Keyword.pop(opts, :ready_timeout, 5_000)
     uri = URI.new!(url)
 
     unless uri.scheme in ["postgres", "postgresql"] and is_binary(uri.path) and
@@ -67,14 +95,50 @@ defmodule MedFabric.Store.Postgres do
     connection = Enum.map(URI.decode_query(uri.query || ""), &connection_option/1)
     location = if connection[:socket_dir], do: [], else: [hostname: uri.host || "localhost"]
 
-    Postgrex.start_link(
-      [
-        database: URI.decode(String.trim_leading(uri.path, "/")),
-        port: uri.port || 5432,
-        types: MedFabric.Store.Postgres.Types
-      ] ++
-        location ++ auth ++ connection ++ opts
-    )
+    with {:ok, pid} <-
+           Postgrex.start_link(
+             [
+               database: URI.decode(String.trim_leading(uri.path, "/")),
+               port: uri.port || 5432,
+               types: MedFabric.Store.Postgres.Types
+             ] ++
+               location ++ auth ++ connection ++ opts
+           ) do
+      await_ready(pid, ready_timeout)
+    end
+  end
+
+  defp await_ready(pid, timeout) do
+    case Postgrex.query(pid, "SELECT 1", [], timeout: timeout) do
+      {:ok, %{rows: [[1]]}} ->
+        {:ok, pid}
+
+      {:error, reason} ->
+        stop_unready(pid, reason)
+    end
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] -> stop_unready(pid, error)
+  catch
+    :exit, reason -> stop_unready(pid, reason)
+  end
+
+  defp stop_unready(pid, reason) do
+    ref = Process.monitor(pid)
+    Process.unlink(pid)
+
+    try do
+      GenServer.stop(pid, :normal, 1_000)
+    catch
+      :exit, _ -> Process.exit(pid, :kill)
+    end
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _} -> {:error, reason}
+    after
+      1_000 ->
+        Process.demonitor(ref, [:flush])
+        {:error, :database_startup_cleanup_unknown}
+    end
   end
 
   defp credentials(nil), do: []
@@ -108,12 +172,19 @@ defmodule MedFabric.Store.Postgres do
                deployment_uuid
              ),
          {:ok, bytes} <- File.read(path) do
-      checksum = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+      checksum = MedEx.Serialization.sha256(bytes)
 
       transaction(
         db,
         fn tx ->
-          query(tx, "SELECT pg_advisory_xact_lock(73160649)", [])
+          # Schema identity already scopes every migration/catalog query. Use
+          # its OID in this lock too, so independent schemas cannot starve each
+          # other's bounded bootstrap. The high word reserves our lock family.
+          query(
+            tx,
+            "SELECT pg_advisory_xact_lock((73160649::bigint << 32) | oid::bigint) FROM pg_catalog.pg_namespace WHERE nspname=current_schema()",
+            []
+          )
 
           tables =
             query(

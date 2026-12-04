@@ -24,7 +24,7 @@ defmodule MedFabric.Store.MeasurementEvents do
 
     id = event["event_id"]
     sequence = String.to_integer(event["gateway_sequence"])
-    fingerprint = S.hash(MedEx.CanonicalJSON.encode(event))
+    fingerprint = MedEx.Serialization.sha256(MedEx.CanonicalJSON.encode(event))
 
     case S.rows(
            tx,

@@ -45,3 +45,24 @@ environment setting. Both clean long soaks use the unchanged installed candidate
 Process kill, a return-value mock and bounded model checking prove different
 properties. None establishes physical power-loss durability. Retain exact command,
 status, source/archive identity, fault point and post-fault durable observation.
+
+## Revision-4 effect and maintenance interleavings
+
+| Fault or boundary | Required behavior and focused regression |
+| --- | --- |
+| ECG current-chunk fsync paused after admission | Heartbeat endpoint, sibling audio ACK and independent acquisition control complete before release; `effect_isolation_test.exs` |
+| Projection races settlement | Acquisition UPDATE precedes attempt UPDATE in both sessions; observer sees projection blocked on the acquisition while settlement obtains attempt NOWAIT; `effect_lock_order_test.exs` |
+| Completed heartbeat rollback is SQLSTATE 55P03 | Retry only the failed phase once in its original budget; successful renewal is not repeated after poll failure; `control_retry_test.exs` |
+| Normal old ingress DOWN during takeover | Wake the monitor, retain the original deadline and reconcile poisoned custody before one readmission attempt; root gate policy tests |
+| Caller disappears while takeover waits | Poison the incumbent/opening; a late response cannot reactivate the old connection |
+| Warm prefix file stamp or root incarnation changes | Discard the cached proof and perform bounded cold verification |
+| Highest chunk contains only a valid rollover preamble | Return the exact prior-chunk receipt, with no progress credited to the empty chunk |
+| Empty first chunk or preamble-only first chunk | Retain as an unpublished preparation until SQL accounting and quiescence are positively proved |
+| Disconnected stream has a non-null SQL receipt | Pin its complete predecessor chain before any reconnect |
+| Restored older SQL beside newer chunks | Refuse namespace reconciliation and preserve newer bytes for investigation |
+| Cleanup VM dies after an unlink | All pinned bytes remain; a fresh root owner reconciles and completes the receiptless cleanup idempotently |
+
+The source-barrier tests report original and instrumented source/BEAM identities.
+The external cleanup test terminates a real VM at the actual unlink boundary;
+it is a process-crash test, not a power-loss durability claim. Native installed
+qualification and both clean soaks remain separate required evidence.

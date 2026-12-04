@@ -86,6 +86,39 @@ defmodule MedFabric.Interop.FhirTransportTest do
     assert {:conflict, _} = FhirClient.deliver(r, base_url: @base, adapter: adapter(409, %{}))
   end
 
+  test "transport exceptions after invocation never prove noncommit" do
+    r = resource()
+    caller = self()
+
+    for error <- [ArgumentError.exception("transport failed"), KeyError.exception(key: :response)] do
+      adapter = fn _request ->
+        send(caller, :transport_invoked)
+        raise error
+      end
+
+      assert {:unknown, :possible_remote_effect} =
+               FhirClient.deliver(r, base_url: @base, adapter: adapter)
+
+      assert_received :transport_invoked
+
+      assert {:unknown, :reconciliation_unavailable} =
+               FhirClient.reconcile(r, base_url: @base, adapter: adapter)
+
+      assert_received :transport_invoked
+    end
+  end
+
+  test "invalid destinations are refused before invoking transport" do
+    adapter = fn _request -> flunk("invalid destination reached transport") end
+
+    for destination <- [nil, "http://[", "ftp://fhir.invalid", "http://user@fhir.invalid"] do
+      opts = if is_nil(destination), do: [], else: [base_url: destination]
+
+      assert {:noncommitted, :before_http} =
+               FhirClient.deliver(resource(), Keyword.put(opts, :adapter, adapter))
+    end
+  end
+
   test "exact JSON rejects duplicated keys and nonfinite decimals" do
     assert {:error, _} = JSON.decode(~s({"value":1,"value":2}))
     assert {:error, _} = JSON.decode("{} {}")
