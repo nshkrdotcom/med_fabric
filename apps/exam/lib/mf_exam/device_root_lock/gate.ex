@@ -34,27 +34,40 @@ defmodule MedFabric.Exam.DeviceRootLock.Gate do
   def poison(gate), do: gate |> Map.put(:poisoned, true) |> Map.put(:retiring, true)
 
   def admit(%{owner: owner, poisoned: false} = gate, opening, authorization, owner, now) do
-    permitted_open =
-      authorization.operation == :open and
-        (is_nil(authorization.connection) or
-           match?(%{connection: connection} when connection == authorization.connection, opening))
+    permitted_open = permitted_open?(opening, authorization)
 
+    with :ok <- check_binding(gate, opening, authorization, permitted_open),
+         :ok <- check_effect(gate, authorization, permitted_open, now),
+         do: {:ok, Map.put(gate, :last_effect_sequence, authorization.sequence)}
+  end
+
+  def admit(_, _, _, _, _), do: {:error, :gate_owner_required}
+
+  defp permitted_open?(opening, authorization) do
+    authorization.operation == :open and
+      (is_nil(authorization.connection) or
+         match?(%{connection: connection} when connection == authorization.connection, opening))
+  end
+
+  defp check_binding(%{owner: owner}, _, %{owner: other}, _) when owner != other,
+    do: {:error, :effect_owner_required}
+
+  defp check_binding(_, _, %{connection: nil}, _), do: :ok
+
+  defp check_binding(_, opening, authorization, true) do
+    if opening.generation == authorization.generation, do: :ok, else: {:error, :stale_binding}
+  end
+
+  defp check_binding(gate, _, authorization, false) do
     cond do
-      authorization.owner != owner ->
-        {:error, :effect_owner_required}
+      Map.get(gate, :connection) != authorization.connection -> {:error, :stale_connection}
+      Map.get(gate, :generation) != authorization.generation -> {:error, :stale_binding}
+      true -> :ok
+    end
+  end
 
-      not permitted_open and not is_nil(authorization.connection) and
-          Map.get(gate, :connection) != authorization.connection ->
-        {:error, :stale_connection}
-
-      not permitted_open and not is_nil(authorization.connection) and
-          Map.get(gate, :generation) != authorization.generation ->
-        {:error, :stale_binding}
-
-      permitted_open and not is_nil(authorization.connection) and
-          opening.generation != authorization.generation ->
-        {:error, :stale_binding}
-
+  defp check_effect(gate, authorization, permitted_open, now) do
+    cond do
       authorization.admit_by <= now ->
         {:error, :admission_expired}
 
@@ -66,9 +79,7 @@ defmodule MedFabric.Exam.DeviceRootLock.Gate do
         {:error, :owner_retiring}
 
       true ->
-        {:ok, Map.put(gate, :last_effect_sequence, authorization.sequence)}
+        :ok
     end
   end
-
-  def admit(_, _, _, _, _), do: {:error, :gate_owner_required}
 end

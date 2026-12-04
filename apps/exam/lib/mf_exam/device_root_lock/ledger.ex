@@ -31,51 +31,44 @@ defmodule MedFabric.Exam.DeviceRootLock.Ledger do
     do: not Enum.any?(s.resources, fn {_, r} -> r.id == id and r.active end)
 
   def reservation(s, owner, r) do
-    eligible = is_nil(s.maintenance) and reserve_eligible?(s, owner, r)
-    disk_fits = reserve_disk_fits?(s, r)
+    with :ok <- measurement(s.token, s.allocation_epoch, r.token, r.epoch) do
+      if is_nil(s.maintenance) and reserve_eligible?(s, owner, r) and reserve_disk_fits?(s, r),
+        do: reservation_capacity(s, r.purpose),
+        else: {:error, :root_resource_capacity}
+    end
+  end
 
+  defp reservation_capacity(s, purpose) do
     cond do
-      measurement(s.token, s.allocation_epoch, r.token, r.epoch) != :ok ->
-        measurement(s.token, s.allocation_epoch, r.token, r.epoch)
-
-      eligible and disk_fits and memory_fits?(s, :capture, map_size(s.playbacks)) ->
-        :ok
-
-      eligible and disk_fits and r.purpose != :capture and memory_fits?(s, :capture, 0) ->
-        {:error, :verification_busy}
-
-      true ->
-        {:error, :root_resource_capacity}
+      memory_fits?(s, :capture, map_size(s.playbacks)) -> :ok
+      purpose != :capture and memory_fits?(s, :capture, 0) -> {:error, :verification_busy}
+      true -> {:error, :root_resource_capacity}
     end
   end
 
   def verification(s, id, token, epoch, bytes, entries, prior_owner_alive) do
-    eligible =
-      is_nil(s.maintenance) and map_size(s.jobs) < verification_limit(s) and
-        not Map.has_key?(s.jobs, id)
+    with :ok <- measurement(s.token, s.allocation_epoch, token, epoch),
+         do: verification_capacity(s, id, bytes, entries, prior_owner_alive)
+  end
 
+  defp verification_capacity(s, id, bytes, entries, prior_owner_alive) do
+    reserved = Map.has_key?(s.jobs, id)
+    eligible = verification_available?(s, reserved)
     fits = verification_fits?(s, bytes, entries, map_size(s.playbacks))
 
     cond do
-      measurement(s.token, s.allocation_epoch, token, epoch) != :ok ->
-        measurement(s.token, s.allocation_epoch, token, epoch)
-
-      eligible and fits ->
-        :ok
-
-      eligible and verification_fits?(s, bytes, entries, 0) ->
-        {:error, :verification_busy}
-
-      Map.has_key?(s.jobs, id) and not prior_owner_alive ->
-        {:error, :verification_cleanup_unknown}
-
-      not fits ->
-        {:error, :verification_resource_capacity}
-
-      true ->
-        {:error, :verification_busy}
+      eligible and fits -> :ok
+      eligible and verification_fits?(s, bytes, entries, 0) -> {:error, :verification_busy}
+      reserved and not prior_owner_alive -> {:error, :verification_cleanup_unknown}
+      not fits -> {:error, :verification_resource_capacity}
+      true -> {:error, :verification_busy}
     end
   end
+
+  defp verification_available?(_s, true), do: false
+
+  defp verification_available?(s, false),
+    do: is_nil(s.maintenance) and map_size(s.jobs) < verification_limit(s)
 
   def reserve_eligible?(s, owner, r) do
     reserve_request_valid?(s, r) and reserve_capacity_open?(s, r) and

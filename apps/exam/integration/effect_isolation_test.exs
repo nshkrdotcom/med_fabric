@@ -9,8 +9,8 @@ defmodule MedFabric.Exam.EffectIsolationTest do
   alias MedFabric.Exam.{AcquisitionIngress, AcquisitionWire, IntegrationFixtures}
   alias MedFabric.ExamWeb.AcquisitionSocket
   alias MedFabric.SourceBarrier
-  alias MedFabric.Store.{DeviceSessions, Encounters}
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.{DeviceSessions, Encounters}
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
   test "paused ECG fsync leaves heartbeat, sibling audio and independent control runnable", %{

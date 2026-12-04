@@ -5,6 +5,7 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
   use ExUnit.Case, async: false
   alias MedEx.Receipt
   alias MedEx.Storage.File, as: Storage
+  alias MedEx.Storage.Journal
 
   alias MedFabric.Exam.{
     AcquisitionIngress,
@@ -14,8 +15,8 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     IntegrationFixtures
   }
 
-  alias MedFabric.Store.Postgres
   alias MedFabric.Store.AcquisitionSessions, as: S
+  alias MedFabric.Store.Postgres
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
   test "quiescent receiptless preparation is reclaimed and its quota epoch advances", %{
@@ -170,7 +171,7 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     File.chmod!(dir, 0o700)
 
     bytes =
-      MedEx.Storage.Journal.preamble(
+      Journal.preamble(
         1,
         %{fence: attempt.fence, journal_id: "unpublished-preparation", stream_id: "audio"}
       )

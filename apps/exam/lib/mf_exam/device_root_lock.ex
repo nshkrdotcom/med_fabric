@@ -2,7 +2,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   @moduledoc "Exclusive service-owned root, immutable deployment identity and local effect gates. Lock loss is fail-stop."
   use GenServer, shutdown: 35_000
   alias MedEx.Storage.EffectiveUID
-  alias MedFabric.Exam.LogPrivacy
+  alias MedFabric.Exam.{ChunkReclamation, LogPrivacy}
   alias MedFabric.Exam.DeviceRootLock.{Control, Filesystem, Gate, Ledger}
 
   @doc "Verify that a capture path and its ancestors satisfy local trust rules."
@@ -31,19 +31,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
     owner = context.root_owner
 
     with {:ok, token} <- GenServer.call(owner, :begin_maintenance, 5_000) do
-      result = MedFabric.Exam.ChunkReclamation.run(context, token)
-
-      case result do
-        {:ok, _} ->
-          GenServer.call(owner, {:maintenance_done, token}, 5_000)
-
-        {:error, :unaccounted_artifacts} ->
-          with :ok <- GenServer.call(owner, {:maintenance_done, token}, 5_000),
-               do: result
-
-        _ ->
-          result
-      end
+      finish_maintenance(owner, token, ChunkReclamation.run(context, token))
     end
   rescue
     error ->
@@ -52,6 +40,15 @@ defmodule MedFabric.Exam.DeviceRootLock do
   catch
     :exit, _ -> {:error, :maintenance_unknown}
   end
+
+  defp finish_maintenance(owner, token, {:ok, _}),
+    do: GenServer.call(owner, {:maintenance_done, token}, 5_000)
+
+  defp finish_maintenance(owner, token, {:error, :unaccounted_artifacts} = result) do
+    with :ok <- GenServer.call(owner, {:maintenance_done, token}, 5_000), do: result
+  end
+
+  defp finish_maintenance(_, _, result), do: result
 
   def maintenance_current?(pid, token),
     do: GenServer.call(pid, {:maintenance_current, token}, 5_000)
@@ -266,11 +263,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call({:source_quiescent, id}, _, s) do
-    if not Ledger.source_quiescent?(s, id) do
-      {:reply, {:error, :prior_effect_not_quiescent}, s}
-    else
-      if prior = s.sessions[id], do: Process.demonitor(prior.ref, [:flush])
+    if Ledger.source_quiescent?(s, id) do
+      demonitor_owner(s.sessions[id])
       {:reply, :ok, drop_latest(%{s | sessions: Map.delete(s.sessions, id)}, id)}
+    else
+      {:reply, {:error, :prior_effect_not_quiescent}, s}
     end
   end
 
@@ -637,19 +634,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
     if s.maintenance do
       {:reply, {:error, :root_maintenance}, s}
     else
-      case Gate.acquire(s.gates[key], pid) do
-        :new ->
-          if connection = s.connections[key], do: Process.demonitor(connection.ref, [:flush])
-          s = %{s | connections: Map.delete(s.connections, key)}
-          gate = Gate.new(pid, Process.monitor(pid))
-          {:reply, :ok, put_in(s.gates[key], gate)}
-
-        :owned ->
-          {:reply, :ok, s}
-
-        {:error, reason} ->
-          {:reply, {:error, reason}, s}
-      end
+      reply_gate(s, key, pid)
     end
   end
 
@@ -775,16 +760,35 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
+  defp reply_gate(s, key, pid) do
+    case Gate.acquire(s.gates[key], pid) do
+      :new ->
+        demonitor_owner(s.connections[key])
+        s = %{s | connections: Map.delete(s.connections, key)}
+        gate = Gate.new(pid, Process.monitor(pid))
+        {:reply, :ok, put_in(s.gates[key], gate)}
+
+      :owned ->
+        {:reply, :ok, s}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, s}
+    end
+  end
+
+  defp demonitor_owner(%{ref: ref}), do: Process.demonitor(ref, [:flush])
+  defp demonitor_owner(nil), do: :ok
+
   defp cancel_openings(s, ref) do
-    Enum.reduce(s.openings, s, fn {key, opening}, acc ->
-      if opening.ref == ref do
-        gate = acc.gates[key]
-        next = %{acc | openings: Map.delete(acc.openings, key)}
-        if gate, do: put_in(next.gates[key], Gate.poison(gate)), else: next
-      else
-        acc
-      end
+    Enum.reduce(s.openings, s, fn
+      {key, %{ref: ^ref}}, acc -> cancel_opening(acc, key)
+      _, acc -> acc
     end)
+  end
+
+  defp cancel_opening(s, key) do
+    next = %{s | openings: Map.delete(s.openings, key)}
+    if gate = s.gates[key], do: put_in(next.gates[key], Gate.poison(gate)), else: next
   end
 
   defp drop_latest(s, id) do

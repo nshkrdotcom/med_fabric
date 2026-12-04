@@ -392,78 +392,11 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     # its root stream gate while the immutable group performs physical I/O.
     started = System.monotonic_time(:microsecond)
     s = %{s | operation_id: operation_id()}
-    db = Context.effects(s.context)
 
     try do
-      admission =
-        with {:ok, authorization} <-
-               timed(:authorization, s, operation, fn ->
-                 S.authorize_effect(
-                   db,
-                   s.bind,
-                   s.attempt.fence,
-                   operation,
-                   s.receipt,
-                   now() + 2_000
-                 )
-               end),
-             :ok <- Postgres.effect_probe(db, authorization.admit_by),
-             :ok <- DeviceRootLock.admit_effect(s.context.root_owner, s.key, authorization),
-             do: {:ok, authorization}
-
-      result =
-        case admission do
-          {:ok, authorization} ->
-            with {:ok, value} <- commit_writer_effect(s, operation, authorization),
-                 {:ok, _} <-
-                   timed(:projection, s, operation, fn ->
-                     S.project_effect(db, authorization, value.receipt, value[:closed])
-                   end),
-                 do: {:ok, Map.delete(value, :closed)}
-
-          {:error, {:not_committed, reason}} ->
-            {:not_admitted, reason}
-
-          {:error, reason} ->
-            {:not_admitted, reason}
-        end
-
+      result = authorize_and_commit(s, operation)
       if operation == :checkpoint, do: checkpoint_timing(:checkpoint, started, s)
-
-      case result do
-        {:not_admitted, reason} ->
-          operation_timing(:failure, started, s, operation, {:error, {:not_committed, reason}})
-          {:refused, reason, s}
-
-        {:error, {:not_committed, reason}} ->
-          operation_timing(:failure, started, s, operation, {:error, {:not_committed, reason}})
-          {:refused, reason, s}
-
-        {:ok, %{receipt: receipt} = value} ->
-          if s.first_durable and operation == :checkpoint do
-            operation_timing(
-              :first_durable,
-              s.opened_at_us || started,
-              s,
-              operation,
-              {:ok, receipt}
-            )
-          end
-
-          s = if operation == :checkpoint, do: %{s | first_durable: false}, else: s
-
-          if s.latest && operation == :checkpoint,
-            do: AcquisitionWorkflow.publish(s.bind, s.spec, s.latest, s.preview_token)
-
-          if value.terminal and quiesce_closed(s) != :ok,
-            do: {:error, :retirement_unknown},
-            else: {:ok, value, clear_stage(%{s | receipt: receipt, latest: nil})}
-
-        failure ->
-          operation_timing(:failure, started, s, operation, failure)
-          LogPrivacy.failure("ingress_effect_#{elem(s.key, 1)}", failure)
-          {:error, :outcome_unknown}
-      end
+      effect_result(s, operation, started, result)
     rescue
       error in [DBConnection.ConnectionError, Postgrex.Error] ->
         operation_timing(:failure, started, s, operation, {:error, :database_unavailable})
@@ -477,6 +410,79 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     end
   end
 
+  defp authorize_and_commit(s, operation) do
+    db = Context.effects(s.context)
+
+    admission =
+      with {:ok, authorization} <-
+             timed(:authorization, s, operation, fn ->
+               S.authorize_effect(
+                 db,
+                 s.bind,
+                 s.attempt.fence,
+                 operation,
+                 s.receipt,
+                 now() + 2_000
+               )
+             end),
+           :ok <- Postgres.effect_probe(db, authorization.admit_by),
+           :ok <- DeviceRootLock.admit_effect(s.context.root_owner, s.key, authorization),
+           do: {:ok, authorization}
+
+    case admission do
+      {:ok, authorization} ->
+        project_writer_effect(db, s, operation, authorization)
+
+      {:error, {:not_committed, reason}} ->
+        {:not_admitted, reason}
+
+      {:error, reason} ->
+        {:not_admitted, reason}
+    end
+  end
+
+  defp project_writer_effect(db, s, operation, authorization) do
+    with {:ok, value} <- commit_writer_effect(s, operation, authorization),
+         {:ok, _} <-
+           timed(:projection, s, operation, fn ->
+             S.project_effect(db, authorization, value.receipt, value[:closed])
+           end),
+         do: {:ok, Map.delete(value, :closed)}
+  end
+
+  defp effect_result(s, operation, started, {:not_admitted, reason}),
+    do: effect_result(s, operation, started, {:error, {:not_committed, reason}})
+
+  defp effect_result(s, operation, started, {:error, {:not_committed, reason}}) do
+    operation_timing(:failure, started, s, operation, {:error, {:not_committed, reason}})
+    {:refused, reason, s}
+  end
+
+  defp effect_result(s, operation, started, {:ok, %{receipt: receipt} = value}) do
+    s = after_checkpoint(s, operation, started, receipt)
+
+    if value.terminal and quiesce_closed(s) != :ok,
+      do: {:error, :retirement_unknown},
+      else: {:ok, value, clear_stage(%{s | receipt: receipt, latest: nil})}
+  end
+
+  defp effect_result(s, operation, started, failure) do
+    operation_timing(:failure, started, s, operation, failure)
+    LogPrivacy.failure("ingress_effect_#{elem(s.key, 1)}", failure)
+    {:error, :outcome_unknown}
+  end
+
+  defp after_checkpoint(s, :checkpoint, started, receipt) do
+    if s.first_durable do
+      operation_timing(:first_durable, s.opened_at_us || started, s, :checkpoint, {:ok, receipt})
+    end
+
+    if s.latest, do: AcquisitionWorkflow.publish(s.bind, s.spec, s.latest, s.preview_token)
+    %{s | first_durable: false}
+  end
+
+  defp after_checkpoint(s, _, _, _), do: s
+
   defp commit_writer_effect(s, operation, authorization) do
     if now() >= authorization.admit_by do
       {:error, {:not_committed, :admission_expired}}
@@ -487,25 +493,25 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
       value =
         timed(:physical_commit, s, operation, fn ->
-          case operation do
-            :checkpoint ->
-              StreamWriter.checkpoint(s.writer, s.attempt.fence, deadlines)
-
-            :fail_conflict ->
-              StreamWriter.fail_conflict(s.writer, s.attempt.fence, deadlines)
-
-            {:finish, nil} ->
-              StreamWriter.finish(s.writer, s.attempt.fence, deadlines)
-
-            {:finish, reason} ->
-              StreamWriter.interrupt(s.writer, s.attempt.fence, reason, deadlines)
-          end
+          execute_writer(s.writer, s.attempt.fence, operation, deadlines)
         end)
 
       if operation == :checkpoint, do: checkpoint_timing(:writer_checkpoint, started, s)
       effect_value(s.receipt, operation, value)
     end
   end
+
+  defp execute_writer(writer, fence, :checkpoint, deadlines),
+    do: StreamWriter.checkpoint(writer, fence, deadlines)
+
+  defp execute_writer(writer, fence, :fail_conflict, deadlines),
+    do: StreamWriter.fail_conflict(writer, fence, deadlines)
+
+  defp execute_writer(writer, fence, {:finish, nil}, deadlines),
+    do: StreamWriter.finish(writer, fence, deadlines)
+
+  defp execute_writer(writer, fence, {:finish, reason}, deadlines),
+    do: StreamWriter.interrupt(writer, fence, reason, deadlines)
 
   defp effect_value(previous, operation, {:ok, %Receipt{} = receipt}) do
     with :ok <- Receipt.observe(previous, receipt),
@@ -546,17 +552,6 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   defp operation_timing(stage, started, s, operation, result) do
-    outcome =
-      case result do
-        {:ok, _} -> :ok
-        {:ok, _, _} -> :ok
-        :ok -> :ok
-        :submitted -> :submitted
-        {:error, {:not_committed, _}} -> :refused
-        {:error, _} when stage in [:authorization, :submission] -> :refused
-        _ -> :unknown
-      end
-
     :telemetry.execute(
       [:mf_exam, :acquisition_ingress, :operation],
       %{start_us: started, duration_us: System.monotonic_time(:microsecond) - started},
@@ -564,7 +559,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
         stage: stage,
         stream: elem(s.key, 1),
         operation: if(is_tuple(operation), do: elem(operation, 0), else: operation),
-        outcome: outcome,
+        outcome: effect_outcome(stage, result),
         cause: effect_cause(result),
         operation_id: s.operation_id,
         connection_id: opaque(s.bind && s.bind.connection),
@@ -572,6 +567,17 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       }
     )
   end
+
+  defp effect_outcome(_, {:ok, _}), do: :ok
+  defp effect_outcome(_, {:ok, _, _}), do: :ok
+  defp effect_outcome(_, :ok), do: :ok
+  defp effect_outcome(_, :submitted), do: :submitted
+  defp effect_outcome(_, {:error, {:not_committed, _}}), do: :refused
+
+  defp effect_outcome(stage, {:error, _}) when stage in [:authorization, :submission],
+    do: :refused
+
+  defp effect_outcome(_, _), do: :unknown
 
   defp effect_cause({:error, {:not_committed, reason}}), do: effect_cause({:error, reason})
   defp effect_cause({:error, {:database_busy, _}}), do: :database_busy
@@ -770,15 +776,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
            ),
          {:ok, %{writer: writer, receipt: receipt}} <-
            timed(:physical_commit, event, :open, fn ->
-             with {:ok, writer} <-
-                    StreamWriter.start_link(
-                      Keyword.merge(opts,
-                        admit_by: authorization.admit_by,
-                        wait_until: now() + @wait
-                      )
-                    ),
-                  {:ok, receipt} <- StreamWriter.receipt(writer, fence, @wait),
-                  do: {:ok, %{writer: writer, receipt: receipt}}
+             start_writer(opts, fence, authorization.admit_by)
            end),
          {:ok, _} <-
            timed(:projection, event, :open, fn ->
@@ -786,6 +784,14 @@ defmodule MedFabric.Exam.AcquisitionIngress do
            end) do
       {:ok, %{writer: writer, receipt: receipt}}
     end
+  end
+
+  defp start_writer(opts, fence, cutoff) do
+    opts = Keyword.merge(opts, admit_by: cutoff, wait_until: now() + @wait)
+
+    with {:ok, writer} <- StreamWriter.start_link(opts),
+         {:ok, receipt} <- StreamWriter.receipt(writer, fence, @wait),
+         do: {:ok, %{writer: writer, receipt: receipt}}
   end
 
   defp prepare_successor(opts, nil), do: {:ok, opts}

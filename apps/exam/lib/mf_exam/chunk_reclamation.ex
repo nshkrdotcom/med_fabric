@@ -18,16 +18,7 @@ defmodule MedFabric.Exam.ChunkReclamation do
       with true <- DeviceRootLock.maintenance_current?(context.root_owner, token),
            {:ok, catalog} <- Recovery.artifact_catalog(context.db, :maintenance),
            :ok <- AcquisitionRecovery.namespace(context, catalog) do
-        case candidates(catalog, pins(catalog)) do
-          [] ->
-            {:ok, 0}
-
-          _ ->
-            with {:ok, verified_pins} <- verify_receipt_pins(context, catalog, deadline),
-                 reachable = pins(catalog, verified_pins),
-                 removable = Enum.take(candidates(catalog, reachable), @attempt_limit),
-                 do: reclaim(context, removable, token, deadline)
-        end
+        reclaim_candidates(context, catalog, token, deadline)
       end
 
     case result do
@@ -47,6 +38,20 @@ defmodule MedFabric.Exam.ChunkReclamation do
 
       other ->
         other
+    end
+  end
+
+  defp reclaim_candidates(context, catalog, token, deadline) do
+    case candidates(catalog, pins(catalog)) do
+      [] -> {:ok, 0}
+      _ -> reclaim_verified(context, catalog, token, deadline)
+    end
+  end
+
+  defp reclaim_verified(context, catalog, token, deadline) do
+    with {:ok, verified} <- verify_receipt_pins(context, catalog, deadline) do
+      removable = Enum.take(candidates(catalog, pins(catalog, verified)), @attempt_limit)
+      reclaim(context, removable, token, deadline)
     end
   end
 
@@ -75,29 +80,31 @@ defmodule MedFabric.Exam.ChunkReclamation do
 
   defp verify_receipt_pins(context, catalog, deadline) do
     Enum.reduce_while(catalog.attempts, {:ok, MapSet.new()}, fn attempt, {:ok, pins} ->
-      if is_nil(attempt.receipt) do
-        {:cont, {:ok, pins}}
-      else
-        dir = attempt_dir(context, attempt)
-
-        with {:ok, spec} <- Serialization.stream_spec(attempt.descriptor),
-             {:ok, known} <- Receipt.parse(attempt.receipt),
-             {:ok, prefix} <-
-               Storage.recover(dir,
-                 stream: spec,
-                 fence: attempt.fence,
-                 known_receipt: known,
-                 root_owner: context.root_owner,
-                 timeout: remaining(deadline)
-               ),
-             true <- Receipt.exact_prefix?(known, prefix.receipt) do
-          ancestors = [prefix.receipt | prefix.provenance.ancestor_receipts]
-          {:cont, {:ok, Enum.reduce(ancestors, pins, &MapSet.put(&2, &1.fence))}}
-        else
-          _ -> {:halt, {:error, :receipt_not_exact}}
-        end
-      end
+      verify_attempt(context, attempt, deadline, pins)
     end)
+  end
+
+  defp verify_attempt(_, %{receipt: nil}, _, pins), do: {:cont, {:ok, pins}}
+
+  defp verify_attempt(context, attempt, deadline, pins) do
+    dir = attempt_dir(context, attempt)
+
+    with {:ok, spec} <- Serialization.stream_spec(attempt.descriptor),
+         {:ok, known} <- Receipt.parse(attempt.receipt),
+         {:ok, prefix} <-
+           Storage.recover(dir,
+             stream: spec,
+             fence: attempt.fence,
+             known_receipt: known,
+             root_owner: context.root_owner,
+             timeout: remaining(deadline)
+           ),
+         true <- Receipt.exact_prefix?(known, prefix.receipt) do
+      ancestors = [prefix.receipt | prefix.provenance.ancestor_receipts]
+      {:cont, {:ok, Enum.reduce(ancestors, pins, &MapSet.put(&2, &1.fence))}}
+    else
+      _ -> {:halt, {:error, :receipt_not_exact}}
+    end
   end
 
   defp reclaim(context, attempts, token, deadline) do
