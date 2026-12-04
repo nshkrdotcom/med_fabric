@@ -127,8 +127,16 @@ try {
   });
   const command = sourceProject ? "elixir" : "mix";
   const commandArgs = sourceProject ? ["-r", selector, "-S", "mix"] : [];
-  child = spawn(command, [...commandArgs, "run", "--no-start", fixture], {cwd: project,
-    env: {...process.env, MIX_ENV: "test", MF_PREVIEW_FIXTURE_INPUT: configPath}, stdio: ["pipe", "pipe", "pipe"]});
+  const env = {...process.env, MIX_ENV: "test"};
+  // A detached consumer has a fresh test build. Keep native compilation
+  // outside the deadline for the live fixture to come up.
+  child = spawn("timeout", ["--signal=TERM", "--kill-after=10s", "300s", command, ...commandArgs, "compile"],
+    {cwd: project, env, stdio: "inherit"});
+  childExit = once(child, "exit").then(([code, signal]) => ({code, signal}));
+  assert.equal((await childExit).code, 0, "Preview fixture test build completed");
+
+  child = spawn(command, [...commandArgs, "run", "--no-start", "--no-compile", fixture], {cwd: project,
+    env: {...env, MF_PREVIEW_FIXTURE_INPUT: configPath}, stdio: ["pipe", "pipe", "pipe"]});
   child.stdout.setEncoding("utf8"); child.stdout.on("data", stdout);
   child.stderr.on("data", () => {}); // Do not echo configuration or SDP.
   childExit = new Promise(resolveExit => {
