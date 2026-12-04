@@ -267,6 +267,26 @@ time.sleep(60)
         for pid in pids:
             self.assertFalse(Path(f"/proc/{pid}").exists(), f"owned PID {pid} survived timeout")
 
+    def test_fabric_preflight_uses_its_helpers_with_stale_sdk_directories(self):
+        for name in ("qualification", "extensions", "ops", "build_support"):
+            (self.root / name).mkdir()
+        helper = self.root / "ops/with_enospc_fixture.sh"
+        helper.write_text("owned fixture")
+        pin = self.root / "build_support/opus-SHA256SUMS"
+        pin.write_text(H.PINS["opus"]["sha256"])
+        archive = self.root / "opus.tar"
+        archive.write_text("archive fixture")
+        args = argparse.Namespace(root=str(self.root), repo="med_fabric")
+
+        with mock.patch.object(H, "run") as run:
+            self.assertTrue(H.probe_input("loop", args, self.root)["owned_mount_lifecycle"])
+            run.assert_called_once_with(["bash", str(helper), str(self.root), "true"], timeout=60)
+
+        with mock.patch.object(H, "verified_archive", return_value=archive), \
+             mock.patch.object(H, "binary_identity") as identify:
+            H.probe_input("opus-source", args, self.root)
+            identify.assert_called_once_with(archive)
+
     def test_existing_enospc_fixture_needs_no_new_mount_authority(self):
         mount = self.root / "mount"; mount.mkdir(mode=0o700)
         marker = {"schema": "medex.enospc_fixture.v2", "mount": str(mount), "source": "/dev/loop777",

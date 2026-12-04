@@ -733,7 +733,7 @@ def probe_input(name, args, evidence):
                 "required_modes": ["private-source", "default-installed"]}
     if name == "opus-source":
         path = verified_archive("opus")
-        pin = root / ("extensions/med_ex_opus/c_src/vendor/SHA256SUMS" if (root / "extensions").exists() else "build_support/opus-SHA256SUMS")
+        pin = root / ("extensions/med_ex_opus/c_src/vendor/SHA256SUMS" if args.repo == "med_ex" else "build_support/opus-SHA256SUMS")
         require(PINS["opus"]["sha256"] in pin.read_text(), "Opus vendor pin mismatch")
         return binary_identity(path)
     if name == "opus-decoder":
@@ -775,7 +775,7 @@ def probe_input(name, args, evidence):
     if name == "loop":
         if getattr(args, "enospc_root", None) is not None:
             return existing_enospc_fixture(args.enospc_root)
-        helper = root / ("qualification/with_enospc_fixture.sh" if (root / "qualification").exists() else "ops/with_enospc_fixture.sh")
+        helper = root / ("qualification/with_enospc_fixture.sh" if args.repo == "med_ex" else "ops/with_enospc_fixture.sh")
         run(["bash", str(helper), str(evidence), "true"], timeout=60)
         return {"fixture_sha256": sha(helper), "owned_mount_lifecycle": True}
     if name == "soak":
