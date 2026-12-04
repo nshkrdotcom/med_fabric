@@ -687,7 +687,6 @@ defmodule MedFabric.Exam.AcquisitionIngress do
            owner: self(),
            admit_by: deadline,
            wait_until: now() + @wait,
-           timeout: max(1, deadline - now()),
            fence: attempt.fence,
            stream: spec,
            artifact_dir: AcquisitionManifest.attempt_dir(context, bind.id, name, attempt.fence),
@@ -789,7 +788,9 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   defp prepare_successor(opts, nil), do: {:ok, opts}
 
   defp prepare_successor(opts, _prior) do
-    with {:ok, prepared} <- Storage.prepare_successor(opts[:artifact_dir], opts),
+    preparation = Keyword.put(opts, :timeout, max(1, opts[:admit_by] - now()))
+
+    with {:ok, prepared} <- Storage.prepare_successor(opts[:artifact_dir], preparation),
          do: {:ok, Keyword.put(opts, :predecessor, prepared)}
   end
 
