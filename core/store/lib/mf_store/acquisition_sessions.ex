@@ -5,45 +5,83 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
   alias MedFabric.Store.AcquisitionSessions.{Authority, Attempts, Effects, Policy, Settlement}
 
+  @doc "Verify the actor has the requested encounter access inside the transaction."
   defdelegate authorize_encounter!(tx, id, actor, role, access, mode \\ :update), to: Authority
+  @doc "Verify encounter access and a live browser session inside the transaction."
   defdelegate authorize_browser!(tx, id, enc, actor, role, access, mode \\ :update), to: Authority
+  @doc "Run a transaction under current capture authority and the requested lock scope."
   defdelegate scoped(db, bind, fun, mode \\ :share), to: Authority
+  @doc "Check whether the capture binding still has current authority."
   defdelegate current?(db, bind), to: Authority
+  @doc "Check whether the binding may still read acquisition status."
   defdelegate status_current?(db, bind), to: Authority
+  @doc "Run a transaction under the binding's current status authority."
   defdelegate status_scoped(db, bind, fun), to: Authority
+
+  @doc "Run a status transaction under the requested lock mode."
   defdelegate status_scoped(db, bind, fun, mode), to: Authority
+  @doc "Read the acquisition and session snapshot under the requested lock mode."
   defdelegate snapshot!(tx, id, mode), to: Authority
+  @doc "Verify that the locked source still has authority."
   defdelegate authorize_source!(tx, s, mode \\ :share), to: Authority
+  @doc "Read remaining capture authority after the relevant rows are locked."
   defdelegate authority_ms(tx, id), to: Authority
+  @doc "Renew the current acquisition connection within its authority limit."
   defdelegate heartbeat(db, bind, nonce), to: Authority
 
+  @doc "Compute one local open cutoff before source authority checkout."
   defdelegate open_deadline(db, bind, budget \\ 30_000), to: Effects
+  @doc "Authorize an immutable operation before any physical submission."
   defdelegate authorize_effect(db, bind, fence, operation, prior, cutoff), to: Effects
+  @doc "Authorize terminal work under settlement authority."
   defdelegate authorize_settlement(db, id, fence, operation, prior, cutoff), to: Effects
+  @doc "Project conclusive physical evidence under the canonical SQL lock order."
   defdelegate project_effect(db, authorization, receipt, closed \\ nil), to: Effects
 
+  @doc "Reserve the bound stream under its write scope."
   defdelegate reserve_stream(db, bind, stream, digest), to: Attempts
+  @doc "Reserve or reuse an acquisition attempt inside a write transaction."
   defdelegate reserve_attempt(tx, s, stream), to: Attempts
+  @doc "Reserve or reuse an attempt for terminal settlement."
   defdelegate reserve_settlement_attempt(tx, s, stream), to: Attempts
+  @doc "Read and lock the attempt history for this acquisition and stream."
   defdelegate attempts(tx, id, stream), to: Attempts
+  @doc "Record a durable receipt using the acquisition-before-attempt lock order."
   defdelegate record_receipt(tx, fence, receipt, closed \\ nil), to: Attempts
+  @doc "Mark nonterminal attempt custody as quiescent or unknown."
   defdelegate mark_attempt(tx, fence, state), to: Attempts
 
+  @doc "Close acquisition admission and request settlement."
   defdelegate stop(db, enc, id, actor), to: Settlement
+  @doc "Read the terminal result for the matching final inventory."
   defdelegate completed(db, bind, final), to: Settlement
+  @doc "Record the accepted final inventory for the current binding."
   defdelegate accept_final(db, bind, final, clock), to: Settlement
+  @doc "Freeze the bounded finalization input inside the settlement transaction."
   defdelegate freeze(tx, s), to: Settlement
+  @doc "Claim the frozen finalization input for verification."
   defdelegate begin_verification(db, id, deadline), to: Settlement
+  @doc "Record a known verification resource refusal."
   defdelegate verification_resource_refused(db, id, reason), to: Settlement
+  @doc "Record verification failure and its retry disposition."
   defdelegate verification_failed(db, id, reason, transient?), to: Settlement
+  @doc "Retain the verification claim when its outcome is unknown."
   defdelegate verification_uncertain(db, id, reason), to: Settlement
+  @doc "Request verification again for the expected frozen digest."
   defdelegate retry_verification(db, enc, id, actor, expected_digest), to: Settlement
+  @doc "Promote verified native evidence into the acquisition manifest."
   defdelegate promote(db, id, proof, deadline), to: Settlement
+  @doc "Block acquisition progress pending reconciliation."
   defdelegate block_acquisition(db, id, reason), to: Settlement
+  @doc "List acquisitions eligible for expiry processing."
   defdelegate expiring(db), to: Settlement
+  @doc "Expire reservations that never acquired source authority."
   defdelegate expire_unadmitted(db), to: Settlement
+  @doc "Close authority and claim an expired acquisition for settlement."
   defdelegate expire(db, id), to: Settlement
+  @doc "Finish expiry processing after the source has quiesced."
   defdelegate finish_expiry(db, id, clock), to: Settlement
+  @doc "Keep the acquisition pending for later settlement."
   defdelegate settlement_pending(db, id), to: Settlement
 
   @profiles ["paired_exam", "plx_spot_check", "browser_microphone"]

@@ -5,6 +5,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   alias MedFabric.Exam.LogPrivacy
   alias MedFabric.Exam.DeviceRootLock.{Control, Filesystem, Gate, Ledger}
 
+  @doc "Verify that a capture path and its ancestors satisfy local trust rules."
   defdelegate trusted_path(path), to: Filesystem
 
   def start_link(opts) do
