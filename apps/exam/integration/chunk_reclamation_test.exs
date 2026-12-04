@@ -14,6 +14,7 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     IntegrationFixtures
   }
 
+  alias MedFabric.Store.Postgres
   alias MedFabric.Store.AcquisitionSessions, as: S
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
@@ -84,17 +85,28 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
   } do
     c = IntegrationFixtures.context(root)
     {bind, spec, _, _} = IntegrationFixtures.browser(c)
-    receipt = durable(c, bind, spec, 0)
-    path = chunk(c, bind.id, receipt.fence)
-    before = File.read!(path)
-    # Restore the pre-attempt SQL cut while keeping the later physical files.
-    S.rows(c.db, "DELETE FROM stream_attempts WHERE fence=$1", [receipt.fence])
 
-    assert {:error, :unaccounted_stream_artifacts} =
-             IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)
+    assert {:ok, :ok} =
+             Postgrex.transaction(Postgres.pool(c.db), fn snapshot ->
+               Postgrex.query!(
+                 snapshot,
+                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+                 []
+               )
 
-    assert {:error, :maintenance_busy} = DeviceRootLock.maintain(c)
-    assert File.read!(path) == before
+               assert [[0]] = S.rows(snapshot, "SELECT count(*) FROM stream_attempts", [])
+
+               receipt = durable(c, bind, spec, 0)
+               path = chunk(c, bind.id, receipt.fence)
+               before = File.read!(path)
+
+               assert {:error, :unaccounted_stream_artifacts} =
+                        AcquisitionRecovery.startup(%{c | db: snapshot})
+
+               assert {:error, :maintenance_busy} = DeviceRootLock.maintain(c)
+               assert File.read!(path) == before
+               :ok
+             end)
   end
 
   @tag timeout: 60_000
@@ -185,6 +197,7 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     Code.require_file(#{inspect(source_barrier)})
     {:ok, db} = MedFabric.Store.Postgres.start_link(url: System.fetch_env!("DATABASE_URL"),
       parameters: [search_path: #{inspect(schema)}], pool_size: 4)
+    Postgrex.query!(db, "SELECT 1", [], timeout: 2_000)
     {:ok, owner} = MedFabric.Exam.DeviceRootLock.start_link(name: nil,
       root: #{inspect(root)}, deployment_uuid: "00000000-0000-4000-8000-000000000002")
     context = %MedFabric.Exam.Context{db: db, effect_db: db, root_owner: owner,
