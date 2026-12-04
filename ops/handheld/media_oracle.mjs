@@ -32,6 +32,16 @@ export function assessMedia(previous, point, source = {}) {
   return {status: "progress", ...progress};
 }
 
+export function observeMedia(previous, point, source, outage) {
+  const verdict = assessMedia(previous, point, source);
+  if (verdict.status === "media_failed" && outage &&
+      verdict.cause !== "invalid_interval" &&
+      point.atMs >= outage.started && point.atMs < outage.deadline) {
+    return {...verdict, status: "controlled_transport_outage"};
+  }
+  return verdict;
+}
+
 // Independent RDP1 source: sample step 37 modulo 65536 at 48 kHz.
 // Phase and gain are unknown across RTP startup; normalized correlation is not.
 export function sawtoothContent(values, sampleRate) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {assessMedia, sawtoothContent} from "./media_oracle.mjs";
+import {assessMedia, observeMedia, sawtoothContent} from "./media_oracle.mjs";
 const signal = {rms:0.3,correlation:0.9};
 const silence = {rms:0,correlation:0};
 const point = {connected:true,trackId:"t1",ssrc:"42",elapsedMs:1000,packets:50,
@@ -11,6 +11,15 @@ test("real packets, bytes and nonconcealed synthetic samples advance", () => {
 });
 test("samples rising while RTP packets stall fails", () => {
   assert.equal(assessMedia(point,{...next,packets:50,bytes:10000}).cause,"rtp_stalled");
+});
+test("a controlled transport outage records its cause only within the declared window", () => {
+  const stalled = {...next,packets:50,bytes:10000,atMs:4001};
+  const window = {started:4000,deadline:24000};
+  assert.equal(observeMedia(point,stalled,{},null).status,"media_failed");
+  const recorded = observeMedia(point,stalled,{},window);
+  assert.equal(recorded.status,"controlled_transport_outage");
+  assert.equal(recorded.cause,"rtp_stalled");
+  assert.equal(observeMedia(point,{...stalled,atMs:24000},{},window).status,"media_failed");
 });
 test("concealment alone and byte stalls fail", () => {
   assert.equal(assessMedia(point,{...next,concealedSamples:48000}).cause,"concealment_only");

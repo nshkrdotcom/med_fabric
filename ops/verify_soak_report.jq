@@ -73,6 +73,7 @@ def reconnect_evidence:
     $reconnect.executable_kind == "installed-candidate" and
     $reconnect.status == "complete" and $reconnect.source_continued == true and
     ($reconnect.capture_ms | natural and . >= ($requested * 1000)) and
+    ($reconnect.started_at_ms | natural and . > 0) and
     ($reconnect.outage_ms | natural and . >= 1100) and
     ($reconnect.settled_capture_ms | natural) and
     ($reconnect.settled_capture_ms - $reconnect.capture_ms) >= $reconnect.outage_ms and
@@ -126,18 +127,21 @@ def audio_delta($previous; $point):
    else true end) and
   ($point.contentSampleRate | type == "number" and . > 0) and
   ($point.content | audio_content($point.verdict.status == "silence"));
-def preview_evidence:
+def preview_evidence($outage):
+  .startedAt as $started |
   .status == "complete" and .stopped == true and
   has("firstFailure") and .firstFailure == null and
   (.stopReason == "source_complete" or .stopReason == "coordinator") and
   (.elapsedMs | type == "number" and . >= 1700000) and
+  ($started | natural and . > 0) and
   (.observations | type == "array" and length >= 2) and
   (reduce .observations[] as $point
-    ({previous: null, valid: true, active_ms: 0};
+    ({previous: null, valid: true, active_ms: 0, last_outage: null, resumed_at: null};
      ($point.verdict.status) as $status |
      ($point.elapsedMs - (.previous.elapsedMs // $point.elapsedMs)) as $interval |
      .valid = (.valid and
        ($point.elapsedMs | natural) and
+       ($point.atMs == ($started + $point.elapsedMs)) and
        (.previous == null or ($interval > 0 and $interval <= 5000)) and
        (if $status == "startup" then
           .previous == null and ($point | audio_point)
@@ -146,6 +150,12 @@ def preview_evidence:
           ($point.trackId != .previous.trackId or $point.ssrc != .previous.ssrc)
         elif $status == "upstream_inactive" then
           true
+        elif $status == "controlled_transport_outage" then
+          $outage != null and .previous != null and
+          $point.atMs >= $outage.started_at_ms and
+          $point.atMs < ($outage.started_at_ms + 20000) and
+          ($point.verdict.cause as $cause | ["peer_disconnected", "missing_audio_identity",
+            "rtp_stalled", "concealment_only", "synthetic_content_mismatch"] | index($cause) != null)
         elif $status == "progress" or $status == "silence" then
           .previous != null and ($point | audio_point) and
           audio_delta(.previous; $point) and
@@ -155,8 +165,14 @@ def preview_evidence:
           $point.verdict.samples == ($point.decodedSamples - .previous.decodedSamples)
         else false end)) |
      .active_ms += (if $status == "progress" or $status == "silence" then $interval else 0 end) |
+     (if $status == "controlled_transport_outage" then
+        .last_outage = $point.atMs | .resumed_at = null
+      elif $status == "progress" and .last_outage != null and .resumed_at == null then
+        .resumed_at = $point.atMs
+      else . end) |
      .previous = $point) |
-    .valid and .active_ms >= 1600000 and .previous.elapsedMs >= 1700000);
+    .valid and .active_ms >= 1600000 and .previous.elapsedMs >= 1700000 and
+    (.last_outage == null or (.resumed_at != null and .resumed_at < ($outage.started_at_ms + 20000))));
 
 installed_evidence and
 .schema == "medfabric.acceptance.v2" and .storage_revision == 4 and .runner == "elixir-native" and
@@ -196,5 +212,5 @@ installed_evidence and
       .visits <= 2 * .source_records and .remaining_bytes == 0)) and
     $r.max_visits == ($r.source_records * 2) and $r.visits <= $r.max_visits) and
   (if $preview == "isolated" then
-    .preview_role_isolation_verified == true and ($soak.preview | preview_evidence)
+    .preview_role_isolation_verified == true and ($soak.preview | preview_evidence($soak.forced_reconnect))
    else $preview == "off" and $soak.preview.enabled == false end))

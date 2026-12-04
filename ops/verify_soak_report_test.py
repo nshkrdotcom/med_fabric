@@ -9,6 +9,7 @@ REQUIRED_STAGES = (
     'checkpoint', 'writer_checkpoint', 'authorization', 'submission',
     'physical_commit', 'projection', 'successor_open', 'first_durable',
 )
+VIEWER_START_MS = 100000
 
 
 def preview_report():
@@ -19,12 +20,13 @@ def preview_report():
             samples=48000, concealed=0)
         observations.append(dict(
             connected=True, trackId='selected-track', ssrc='42',
-            elapsedMs=second * 1000, packets=(second + 1) * 50,
+            elapsedMs=second * 1000, atMs=VIEWER_START_MS + second * 1000,
+            packets=(second + 1) * 50,
             bytes=(second + 1) * 10000, decodedSamples=(second + 1) * 48000,
             concealedSamples=0, contentSampleRate=44100,
             content=[dict(rms=0.3, correlation=0.95) for _ in range(8)],
             verdict=verdict))
-    return dict(stopped=True, elapsedMs=1710000, observations=observations,
+    return dict(stopped=True, startedAt=VIEWER_START_MS, elapsedMs=1710000, observations=observations,
                 status='complete', firstFailure=None, stopReason='source_complete')
 
 
@@ -42,6 +44,7 @@ def reconnect_report(at=1700):
                 local_spool_observed=observed, server_durable=wire,
                 confirmed_wire=wire, generation=generation)
     return dict(at_seconds=at, capture_ms=at * 1000, outage_ms=1100,
+                started_at_ms=VIEWER_START_MS + at * 1000,
                 settled_capture_ms=(at + 6) * 1000, status='complete',
                 mechanism='owned_tls_proxy_disconnect', executable_kind='installed-candidate',
                 source_continued=True, **phases)
@@ -201,6 +204,29 @@ class SoakReportTest(unittest.TestCase):
                 preview['observations'][1][field] = bad
                 changed['scenarios']['soak']['preview'] = preview
                 self.check(changed, False, 'isolated')
+
+    def test_transport_outage_requires_declared_window_and_timely_preview_recovery(self):
+        value = report()
+        value['preview_role_isolation_verified'] = True
+        soak = value['scenarios']['soak']
+        soak['forced_reconnect'] = reconnect_report(400)
+        timing = dict(count=1, p50_us=10, p95_us=20, p99_us=20, max_us=20)
+        soak['performance']['sampled_timings'].extend(
+            dict(timing, stream=stream, stage=stage)
+            for stream in ('audio', 'ecg')
+            for stage in ('retirement', 'prefix_confirmation'))
+        soak['preview'] = preview_report()
+        points = soak['preview']['observations']
+        cut = dict(status='controlled_transport_outage', cause='rtp_stalled')
+        points[401]['verdict'] = cut
+        self.check(value, True, 'isolated', reconnect=400)
+
+        points[399]['verdict'] = cut
+        self.check(value, False, 'isolated', reconnect=400)
+        points[399] = preview_report()['observations'][399]
+        for point in points[402:420]:
+            point['verdict'] = cut
+        self.check(value, False, 'isolated', reconnect=400)
 
     def test_failure_is_preserved_even_if_capture_passed_and_counters_recover(self):
         changed = report()

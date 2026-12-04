@@ -15,6 +15,7 @@ defmodule MedFabric.HandheldAcceptance do
   @command_suite "command-recovery"
   @restart_suite "paired-restart"
   @cold_suite "cold-reconnect"
+  @reconnect_budget_ms 20_000
   @limits %{
     pending_frames: 16,
     pending_bytes: 262_144,
@@ -1615,6 +1616,8 @@ defmodule MedFabric.HandheldAcceptance do
 
   defp observe_outage!(lab, cfg, point, at) do
     before = reconnect_coordinates(lab, cfg, false)
+    wall_start = System.system_time(:millisecond)
+    save(at(lab, "qualification/forced-outage.json"), %{started_at_ms: wall_start})
     start = System.monotonic_time(:millisecond)
 
     during =
@@ -1635,6 +1638,7 @@ defmodule MedFabric.HandheldAcceptance do
     data = %{
       at_seconds: at,
       capture_ms: point.capture_ms,
+      started_at_ms: wall_start,
       outage_ms: elapsed,
       mechanism: "owned_tls_proxy_disconnect",
       executable_kind: "installed-candidate",
@@ -1675,7 +1679,7 @@ defmodule MedFabric.HandheldAcceptance do
           after_open[role].confirmed_wire >= previous.during[role].local_spooled_lower_bound
       end)
 
-    late = point.capture_ms - previous.capture_ms > 20_000
+    late = point.capture_ms - previous.capture_ms > @reconnect_budget_ms
 
     if late do
       update_soak_reconnect(%{
@@ -1696,7 +1700,7 @@ defmodule MedFabric.HandheldAcceptance do
       })
     else
       check!(
-        point.capture_ms - previous.capture_ms <= 20_000,
+        point.capture_ms - previous.capture_ms <= @reconnect_budget_ms,
         "Forced reconnect failed to replay both streams within 20 seconds"
       )
     end
@@ -1979,8 +1983,8 @@ defmodule MedFabric.HandheldAcceptance do
     if lab.preview? do
       ready = at(lab, "soak-viewer.ready")
 
-      process =
-        launch!(lab, "soak-rtc-viewer", "node", [
+      arguments =
+        [
           Path.join(@root, "ops/handheld/monitor_viewer.mjs"),
           at(lab, "server.json"),
           cfg["acquisition"],
@@ -1989,7 +1993,12 @@ defmodule MedFabric.HandheldAcceptance do
           viewer_metrics,
           to_string(seconds),
           at(lab, "spool/" <> cfg["acquisition"])
-        ])
+        ] ++
+          if Process.get(:mf_reconnect_at),
+            do: [at(lab, "qualification/forced-outage.json"), to_string(@reconnect_budget_ms)],
+            else: []
+
+      process = launch!(lab, "soak-rtc-viewer", "node", arguments)
 
       ProcessLab.wait!(
         fn -> File.regular?(ready) end,

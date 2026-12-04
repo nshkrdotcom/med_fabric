@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import {access, readFile, writeFile} from "node:fs/promises";
 import {setTimeout as delay} from "node:timers/promises";
 import {chromium} from "playwright";
-import {assessMedia, sawtoothContent} from "./media_oracle.mjs";
+import {observeMedia, sawtoothContent} from "./media_oracle.mjs";
 
-const [file, id, ready, stop, metrics, seconds = "60", sourceRoot] = process.argv.slice(2);
+const [file, id, ready, stop, metrics, seconds = "60", sourceRoot, outageFile, outageBudget] = process.argv.slice(2);
 const cfg = JSON.parse(await readFile(file, "utf8")), encounter = cfg.encounters[0];
 const root = `http://localhost:${cfg.http_port}/encounters/${encounter.exam}`;
 const browser = await chromium.launch({args: ["--autoplay-policy=no-user-gesture-required"]});
@@ -58,17 +58,15 @@ try {
     console.error("preview-diagnostic", JSON.stringify({id, stage, loginStatus, devicesStatus, responses, playback}));
     throw new Error("Preview viewer failed at " + stage);
   }
-  await page.evaluate(({id, oracle}) => {
+  await page.evaluate(oracle => {
     window.medSawtoothContent = (0, eval)("(" + oracle + ")");
-    const audio = document.querySelector("#monitor-" + id + " audio");
     const context = new AudioContext();
     const analyser = context.createAnalyser(); analyser.fftSize = 32768;
-    const source = context.createMediaStreamSource(audio.srcObject);
     const mute = context.createGain(); mute.gain.value = 0;
-    source.connect(analyser).connect(mute).connect(context.destination);
-    window.medContentProbe = {context, analyser};
+    analyser.connect(mute).connect(context.destination);
+    window.medContentProbe = {context, analyser, source: null, stream: null};
     return context.resume();
-  }, {id, oracle: sawtoothContent.toString()});
+  }, sawtoothContent.toString());
   await writeFile(ready, "received selected synthetic monitor stream\n");
   if (!stop) {
     await page.waitForFunction(id => {
@@ -78,8 +76,9 @@ try {
   } else {
     const observations = [];
     const started = performance.now();
+    const startedAt = Date.now();
     const deadline = started + (Number(seconds) + 120) * 1000;
-    let previous = null;
+    let previous = null, outage = null;
     const sourceDone = async () => {
       if (!sourceRoot) return false;
       const marks = await Promise.all(["audio", "ecg"].map(name =>
@@ -94,18 +93,27 @@ try {
       if (done || sourceCompleted) break;
       const sourceState = sourceRoot ? await readFile(`${sourceRoot}/audio/source.json`, "utf8")
         .then(bytes => JSON.parse(bytes)).catch(() => null) : null;
+      if (sourceState?.done && !sourceState.interruption) { sourceCompleted = true; break; }
       const sample = await page.evaluate(async id => {
         const monitor = document.getElementById("monitor-" + id);
         const peer = monitor?.medExPeer;
         if (!peer || peer.connectionState !== "connected") return {connected: false};
-        const track = monitor.querySelector("audio")?.srcObject?.getAudioTracks()[0];
+        const stream = monitor.querySelector("audio")?.srcObject;
+        const track = stream?.getAudioTracks()[0];
         const receiver = peer.getReceivers().find(item => item.track?.id === track?.id);
         if (!receiver) return {connected: true};
         const reports = [...(await receiver.getStats()).values()];
         const candidates = reports.filter(s => s.type === "inbound-rtp" && s.kind === "audio" &&
           (!s.trackIdentifier || s.trackIdentifier === track.id));
         if (candidates.length !== 1) return {connected: true};
-        const audio = candidates[0], {context, analyser} = window.medContentProbe;
+        const audio = candidates[0], probe = window.medContentProbe;
+        const {context, analyser} = probe;
+        if (probe.stream !== stream) {
+          probe.source?.disconnect();
+          probe.source = context.createMediaStreamSource(stream);
+          probe.source.connect(analyser);
+          probe.stream = stream;
+        }
         const values = new Float32Array(analyser.fftSize); analyser.getFloatTimeDomainData(values);
         const content = [];
         for (let start = 0; start < values.length; start += 4096) {
@@ -119,25 +127,32 @@ try {
           content, contentSampleRate: context.sampleRate};
       }, id);
       sample.elapsedMs = Math.round(performance.now() - started);
+      sample.atMs = startedAt + sample.elapsedMs;
       if (!sample.connected && await sourceDone()) { sourceCompleted = true; break; }
+      if (outageFile && !outage) {
+        const marker = await readFile(outageFile, "utf8").then(JSON.parse).catch(error => {
+          if (error.code !== "ENOENT") throw error;
+        });
+        if (marker) outage = {started: marker.started_at_ms, deadline: marker.started_at_ms + Number(outageBudget)};
+      }
       const active = !sourceState || !previousSource || sourceState.sample > previousSource.sample;
-      sample.verdict = assessMedia(previous, sample, {active, done: sourceState?.done});
+      sample.verdict = observeMedia(previous, sample, {active, done: sourceState?.done}, outage);
       if (sample.verdict.status === "media_failed") firstFailure ||= sample.verdict;
       observations.push(sample); previous = sample; previousSource = sourceState;
-      await writeFile(metrics, JSON.stringify({startedAt: Date.now() - sample.elapsedMs,
+      await writeFile(metrics, JSON.stringify({startedAt,
         elapsedMs: sample.elapsedMs, observations, firstFailure, status:"incomplete"}));
       if (firstFailure) break;
       await delay(1000);
     }
     if (firstFailure) {
-      await writeFile(metrics, JSON.stringify({elapsedMs: performance.now() - started,
+      await writeFile(metrics, JSON.stringify({startedAt, elapsedMs: performance.now() - started,
         observations, firstFailure, status:"failed", stopped:true, stopReason:"media_failure"}));
       throw Error("Preview media failed: " + firstFailure.cause);
     }
     assert.ok(sourceCompleted || await access(stop).then(() => true, () => false),
       "actual source completion or capture coordinator stopped viewer");
     assert.ok(observations.length >= 2, "multiple actual media observations");
-    await writeFile(metrics, JSON.stringify({elapsedMs: performance.now() - started,
+    await writeFile(metrics, JSON.stringify({startedAt, elapsedMs: performance.now() - started,
       observations, status:"complete", firstFailure:null, stopped: true, stopReason: sourceCompleted ? "source_complete" : "coordinator"}));
   }
 } finally { await browser.close(); }
