@@ -343,10 +343,11 @@ defmodule MedFabric.Store.AcquisitionSessions do
     state = rows(tx, "SELECT state FROM acquisitions WHERE id=$1 FOR UPDATE", [id])
     frozen = rows(tx, "SELECT frozen_at FROM acquisition_sessions WHERE id=$1 FOR SHARE", [id])
 
-    allowed = case {state, frozen} do
-      {[[phase]], [[at]]} -> Policy.evidence_writable?(phase, at, kind)
-      _ -> false
-    end
+    allowed =
+      case {state, frozen} do
+        {[[phase]], [[at]]} -> Policy.evidence_writable?(phase, at, kind)
+        _ -> false
+      end
 
     unless allowed, do: abort(tx, :frozen_evidence)
     :ok

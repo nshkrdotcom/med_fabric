@@ -16,11 +16,14 @@ defmodule MedFabric.Exam.DeviceRootLock.Control do
         permit.class != class or MapSet.disjoint?(permit.ids, requested)
       end)
   end
+
   def release(permits, token, owner) do
     case permits[token] do
       %{owner: ^owner, ref: ref, poisoned: false} ->
         {:ok, ref, Map.delete(permits, token)}
-      _ -> {:error, :checkout_cleanup_unknown}
+
+      _ ->
+        {:error, :checkout_cleanup_unknown}
     end
   end
 

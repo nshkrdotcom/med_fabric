@@ -2,6 +2,7 @@ defmodule MedFabric.Handheld.Paired do
   @moduledoc "Reference peripheral acquisition runs independently of server connectivity."
   alias MedEx.{Receipt, Serialization, StreamCursor, StreamSpec}
   alias MedEx.Wire.{Credit, FrameV1}
+
   alias MedFabric.Handheld.{
     DeviceControl,
     Monitor,
@@ -11,6 +12,7 @@ defmodule MedFabric.Handheld.Paired do
     Transport,
     Wire
   }
+
   alias MedFabric.Handheld.Spool.Plan
 
   def sources(c) do

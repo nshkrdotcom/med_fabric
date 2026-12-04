@@ -78,8 +78,10 @@ Transport.close(bad)
 {result, duplicate} = open.(fields.(old))
 denied.(result)
 Transport.close(duplicate)
+
 {:ok, replacement} =
   Transport.connect(config, "control", System.monotonic_time(:millisecond) + 6_000)
+
 {:ok, %{"type" => "admitted"} = new} = Transport.request(replacement, "hello", hello)
 true = old["binding"]["generation"] != new["binding"]["generation"]
 
@@ -104,6 +106,7 @@ Transport.close(replacement)
 readmit = fn ->
   {:ok, control} =
     Transport.connect(config, "control", System.monotonic_time(:millisecond) + 6_000)
+
   {:ok, %{"type" => "admitted"} = admission} = Transport.request(control, "hello", hello)
   {control, admission}
 end
@@ -138,6 +141,7 @@ Transport.close(final_control)
 revoke_id = config["revoke_acquisition"]
 revoke_descriptors = descriptors_for.(revoke_id)
 revoke_hello = %{hello | "acquisition" => revoke_id, "descriptors" => revoke_descriptors}
+
 {:ok, revoke_control} =
   Transport.connect(config, "control", System.monotonic_time(:millisecond) + 6_000)
 

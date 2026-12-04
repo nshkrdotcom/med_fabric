@@ -31,11 +31,16 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
     with {:ok, token} <- GenServer.call(owner, :begin_maintenance, 5_000) do
       result = MedFabric.Exam.ChunkReclamation.run(context, token)
+
       case result do
-        {:ok, _} -> GenServer.call(owner, {:maintenance_done, token}, 5_000)
+        {:ok, _} ->
+          GenServer.call(owner, {:maintenance_done, token}, 5_000)
+
         {:error, :unaccounted_artifacts} ->
           GenServer.call(owner, {:maintenance_done, token}, 5_000)
-        _ -> result
+
+        _ ->
+          result
       end
     end
   rescue
@@ -128,7 +133,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
         {^port, {:data, "locked\n"}} ->
           if EffectiveUID.resolve() == {:ok, uid} and
                Filesystem.root_identity(root) == {:ok, root_identity} and
-                 Filesystem.trusted_path(root, uid) == :ok and
+               Filesystem.trusted_path(root, uid) == :ok and
                Filesystem.secure_file_identity(path, uid) == {:ok, lock_identity} and
                Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) ==
                  {:ok, marker_identity} do
@@ -298,7 +303,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
       {:ok, ref, permits} ->
         Process.demonitor(ref, [:flush])
         {:reply, :ok, %{s | permits: permits}}
-      error -> {:reply, error, s}
+
+      error ->
+        {:reply, error, s}
     end
   end
 
@@ -355,7 +362,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
       :ok ->
         next = track_consumer(s, owner)
         {:reply, :ok, put_in(next.jobs[id], %{owner: owner, ref: Process.monitor(owner)})}
-      error -> {:reply, error, s}
+
+      error ->
+        {:reply, error, s}
     end
   end
 
@@ -444,6 +453,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def handle_call(:begin_maintenance, {owner, _}, s) do
     assert_root_trusted!(s)
     now = System.monotonic_time(:millisecond)
+
     if Ledger.maintenance_eligible?(s, now) do
       token = make_ref()
       claim = %{owner: owner, token: token, ref: Process.monitor(owner)}
@@ -463,14 +473,21 @@ defmodule MedFabric.Exam.DeviceRootLock do
       %{owner: ^owner, token: ^token, ref: ref} ->
         Process.demonitor(ref, [:flush])
         {:reply, :ok, %{s | maintenance: nil, allocation_epoch: s.allocation_epoch + 1}}
-      _ -> {:reply, {:error, :maintenance_owner_required}, s}
+
+      _ ->
+        {:reply, {:error, :maintenance_owner_required}, s}
     end
   end
 
   def handle_call({:begin_open, key, ingress, bind}, {caller, _}, s) do
     assert_root_trusted!(s)
-    incoming = %{owner: ingress, caller: caller, connection: bind.connection,
-      generation: bind.generation}
+
+    incoming = %{
+      owner: ingress,
+      caller: caller,
+      connection: bind.connection,
+      generation: bind.generation
+    }
 
     gate = s.gates[key]
     alive = not is_nil(gate) and Process.alive?(gate.owner)
@@ -503,8 +520,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
           {:reply, :ok, %{s | openings: Map.delete(s.openings, key)}}
         end
 
-      nil -> {:reply, :ok, s}
-      _ -> {:reply, {:error, :stream_open_busy}, s}
+      nil ->
+        {:reply, :ok, s}
+
+      _ ->
+        {:reply, {:error, :stream_open_busy}, s}
     end
   end
 
@@ -513,8 +533,14 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
     result =
       if key == {authorization.id, authorization.stream},
-        do: Gate.admit(s.gates[key], s.openings[key], authorization, owner,
-          System.monotonic_time(:millisecond)),
+        do:
+          Gate.admit(
+            s.gates[key],
+            s.openings[key],
+            authorization,
+            owner,
+            System.monotonic_time(:millisecond)
+          ),
         else: {:error, :effect_identity_changed}
 
     case result do
@@ -544,10 +570,12 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call({:handoff, key, fence}, _, s) do
-    result = case s.handoffs[key] do
-      %{fence: ^fence} = prefix -> prefix
-      _ -> nil
-    end
+    result =
+      case s.handoffs[key] do
+        %{fence: ^fence} = prefix -> prefix
+        _ -> nil
+      end
+
     {:reply, result, s}
   end
 
@@ -614,8 +642,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
           gate = Gate.new(pid, Process.monitor(pid))
           {:reply, :ok, put_in(s.gates[key], gate)}
 
-        :owned -> {:reply, :ok, s}
-        {:error, reason} -> {:reply, {:error, reason}, s}
+        :owned ->
+          {:reply, :ok, s}
+
+        {:error, reason} ->
+          {:reply, {:error, reason}, s}
       end
     end
   end
@@ -726,10 +757,19 @@ defmodule MedFabric.Exam.DeviceRootLock do
   defp reply_reserve_resources(s, owner, r) do
     case Ledger.reservation(s, owner, r) do
       :ok ->
-        value = %{id: r.id, owner: owner, ref: Process.monitor(owner),
-          bytes: r.bytes, entries: r.entries, active: true}
+        value = %{
+          id: r.id,
+          owner: owner,
+          ref: Process.monitor(owner),
+          bytes: r.bytes,
+          entries: r.entries,
+          active: true
+        }
+
         {:reply, :ok, put_in(s.resources[r.fence], value)}
-      error -> {:reply, error, s}
+
+      error ->
+        {:reply, error, s}
     end
   end
 
@@ -786,8 +826,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
      %{
        s
        | connections: drop_connections(s.connections, ref),
-         permits:
-           Control.owner_down(s.permits, ref),
+         permits: Control.owner_down(s.permits, ref),
          gates:
            Map.new(s.gates, fn {k, v} ->
              {k, if(v.ref == ref, do: Gate.poison(v), else: v)}
@@ -833,10 +872,13 @@ defmodule MedFabric.Exam.DeviceRootLock do
     result =
       with {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, 1_000),
            {:ok, allocated, count} <- Filesystem.allocation(root),
-           do: GenServer.call(pid,
-             {:reserve_resources, id, fence, bytes, entries, token, epoch, allocated, count,
-              purpose},
-             1_000)
+           do:
+             GenServer.call(
+               pid,
+               {:reserve_resources, id, fence, bytes, entries, token, epoch, allocated, count,
+                purpose},
+               1_000
+             )
 
     if Ledger.remeasure?(result, retries),
       do: reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, retries - 1),
@@ -994,8 +1036,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   defp active_metadata_owners?(s) do
     metadata_owners =
-      (if s.maintenance, do: [s.maintenance.owner], else: []) ++
-      Enum.map(s.gates, fn {_, v} -> v.owner end) ++
+      if(s.maintenance, do: [s.maintenance.owner], else: []) ++
+        Enum.map(s.gates, fn {_, v} -> v.owner end) ++
         Enum.map(s.resources, fn {_, v} -> v.owner end) ++
         Enum.map(s.jobs, fn {_, v} -> v.owner end) ++
         Enum.map(s.permits, fn {_, v} -> v.owner end) ++
@@ -1099,6 +1141,4 @@ defmodule MedFabric.Exam.DeviceRootLock do
       proof[:receipt] == prefix.receipt and match?({:ok, _}, MedEx.Receipt.parse(prefix.receipt)) and
       String.starts_with?(Path.expand(prefix.artifact_dir), expected) and Port.info(s.port) != nil
   end
-
-
 end

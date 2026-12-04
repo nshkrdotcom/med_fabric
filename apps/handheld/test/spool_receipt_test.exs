@@ -170,6 +170,7 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     before = File.read!(ack_path)
     batch = Spool.get(c.spool, "audio", {0, 0})
     hub = :ets.new(:late_open_authority, [:set])
+
     binding = %{
       "acquisition" => "acq",
       "profile" => "paired_exam",

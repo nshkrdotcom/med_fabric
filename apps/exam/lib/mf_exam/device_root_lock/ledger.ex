@@ -17,6 +17,7 @@ defmodule MedFabric.Exam.DeviceRootLock.Ledger do
 
   def maintenance_eligible?(s, now) do
     due = is_nil(s.last_maintenance) or now - s.last_maintenance >= 30_000
+
     due and s.reconciled and is_nil(s.maintenance) and not s.unsafe_consumer and
       Enum.all?([s.gates, s.openings, s.resources, s.playbacks, s.jobs], &(map_size(&1) == 0))
   end
@@ -36,27 +37,43 @@ defmodule MedFabric.Exam.DeviceRootLock.Ledger do
     cond do
       measurement(s.token, s.allocation_epoch, r.token, r.epoch) != :ok ->
         measurement(s.token, s.allocation_epoch, r.token, r.epoch)
-      eligible and disk_fits and memory_fits?(s, :capture, map_size(s.playbacks)) -> :ok
+
+      eligible and disk_fits and memory_fits?(s, :capture, map_size(s.playbacks)) ->
+        :ok
+
       eligible and disk_fits and r.purpose != :capture and memory_fits?(s, :capture, 0) ->
         {:error, :verification_busy}
-      true -> {:error, :root_resource_capacity}
+
+      true ->
+        {:error, :root_resource_capacity}
     end
   end
 
   def verification(s, id, token, epoch, bytes, entries, prior_owner_alive) do
-    eligible = is_nil(s.maintenance) and map_size(s.jobs) < verification_limit(s) and
-      not Map.has_key?(s.jobs, id)
+    eligible =
+      is_nil(s.maintenance) and map_size(s.jobs) < verification_limit(s) and
+        not Map.has_key?(s.jobs, id)
+
     fits = verification_fits?(s, bytes, entries, map_size(s.playbacks))
 
     cond do
       measurement(s.token, s.allocation_epoch, token, epoch) != :ok ->
         measurement(s.token, s.allocation_epoch, token, epoch)
-      eligible and fits -> :ok
-      eligible and verification_fits?(s, bytes, entries, 0) -> {:error, :verification_busy}
+
+      eligible and fits ->
+        :ok
+
+      eligible and verification_fits?(s, bytes, entries, 0) ->
+        {:error, :verification_busy}
+
       Map.has_key?(s.jobs, id) and not prior_owner_alive ->
         {:error, :verification_cleanup_unknown}
-      not fits -> {:error, :verification_resource_capacity}
-      true -> {:error, :verification_busy}
+
+      not fits ->
+        {:error, :verification_resource_capacity}
+
+      true ->
+        {:error, :verification_busy}
     end
   end
 
@@ -137,5 +154,4 @@ defmodule MedFabric.Exam.DeviceRootLock.Ledger do
        do: {:ok, quotas},
        else: {:error, :invalid_root_admission_budgets}
   end
-
 end

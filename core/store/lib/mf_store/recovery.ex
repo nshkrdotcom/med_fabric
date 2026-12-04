@@ -112,7 +112,7 @@ defmodule MedFabric.Store.Recovery do
                 "SELECT " <>
                   "a.acquisition_id,a.stream,a.fence,a.receipt,a.index_digest," <>
                   "s.descriptors->a.stream,a.attempt_state,a.sealed_index FROM " <>
-                    "stream_attempts " <>
+                  "stream_attempts " <>
                   "a JOIN acquisition_sessions s ON s.id=a.acquisition_id ORDER BY " <>
                   "a.acquisition_id,a.stream,a.generation",
                 []

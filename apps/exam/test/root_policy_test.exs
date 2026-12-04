@@ -13,24 +13,40 @@ defmodule MedFabric.Exam.RootPolicyTest do
     successor = %{auth(owner, 2) | operation: :open, connection: "new", generation: 2}
     assert {:ok, admitted} = Gate.admit(retiring, incoming, successor, owner, 0)
     assert {:error, :authorization_consumed} = Gate.admit(admitted, incoming, successor, owner, 0)
+
     assert {:error, :authorization_consumed} =
              Gate.admit(
-               admitted, incoming, %{successor | sequence: 1, token: make_ref()}, owner, 0
+               admitted,
+               incoming,
+               %{successor | sequence: 1, token: make_ref()},
+               owner,
+               0
              )
   end
 
   test "same incarnation, wrong identity, expired cutoff and poisoned custody fail closed" do
     owner = self()
     gate = Gate.new(owner, make_ref()) |> Map.merge(%{connection: "old", generation: 1})
+
     assert {:error, :same_incarnation} =
              Gate.begin_open(gate, nil, %{owner: owner, connection: "old", generation: 1})
+
     assert {:error, :stale_connection} =
              Gate.admit(gate, nil, %{auth(owner, 1) | connection: "other"}, owner, 0)
+
     assert {:error, :stale_binding} =
              Gate.admit(gate, nil, %{auth(owner, 1) | generation: 2}, owner, 0)
+
     assert {:error, :admission_expired} = Gate.admit(gate, nil, auth(owner, 1), owner, 10)
-    assert {:ok, dead} = Gate.begin_open(gate, nil,
-      %{owner: :replacement, connection: "new", generation: 2}, false)
+
+    assert {:ok, dead} =
+             Gate.begin_open(
+               gate,
+               nil,
+               %{owner: :replacement, connection: "new", generation: 2},
+               false
+             )
+
     assert dead.poisoned and dead.retiring
     replacement = Gate.recovered_owner(dead, owner, make_ref())
     assert replacement.last_effect_sequence == 0 and replacement.poisoned
@@ -51,9 +67,18 @@ defmodule MedFabric.Exam.RootPolicyTest do
   end
 
   test "each writer and reader pin prevents automatic maintenance" do
-    quiet = %{reconciled: true, last_maintenance: nil, maintenance: nil,
-      unsafe_consumer: false, gates: %{}, openings: %{}, resources: %{},
-      playbacks: %{}, jobs: %{}}
+    quiet = %{
+      reconciled: true,
+      last_maintenance: nil,
+      maintenance: nil,
+      unsafe_consumer: false,
+      gates: %{},
+      openings: %{},
+      resources: %{},
+      playbacks: %{},
+      jobs: %{}
+    }
+
     assert Ledger.maintenance_eligible?(quiet, 0)
     refute Ledger.maintenance_eligible?(%{quiet | reconciled: false}, 0)
     refute Ledger.maintenance_eligible?(%{quiet | unsafe_consumer: true}, 0)
@@ -71,6 +96,7 @@ defmodule MedFabric.Exam.RootPolicyTest do
       make_ref() => %{class: :ordinary, ids: MapSet.new(["a"])},
       make_ref() => %{class: :ordinary, ids: MapSet.new(["b"])}
     }
+
     refute Control.capacity?(%{permits: permits}, :ordinary, ["c"])
     assert Control.capacity?(%{permits: permits}, :urgent, ["a"])
     full = Map.put(permits, make_ref(), %{class: :urgent, ids: MapSet.new(["a"])})
@@ -82,21 +108,49 @@ defmodule MedFabric.Exam.RootPolicyTest do
   test "reservation and verification decisions share actual retained resource accounting" do
     {:ok, quotas} = Ledger.quotas([])
     token = make_ref()
-    s = %{token: token, allocation_epoch: 0, maintenance: nil, quotas: quotas,
-      resources: %{}, sessions: %{}, jobs: %{}, playbacks: %{}, gates: %{}}
-    request = %{id: "paired", fence: "fence", bytes: 1, entries: 1,
-      token: token, epoch: 0, disk_bytes: 0, disk_entries: 0, purpose: :capture}
+
+    s = %{
+      token: token,
+      allocation_epoch: 0,
+      maintenance: nil,
+      quotas: quotas,
+      resources: %{},
+      sessions: %{},
+      jobs: %{},
+      playbacks: %{},
+      gates: %{}
+    }
+
+    request = %{
+      id: "paired",
+      fence: "fence",
+      bytes: 1,
+      entries: 1,
+      token: token,
+      epoch: 0,
+      disk_bytes: 0,
+      disk_entries: 0,
+      purpose: :capture
+    }
+
     assert :ok = Ledger.reservation(s, self(), request)
+
     assert {:error, :root_resource_capacity} =
              Ledger.reservation(s, self(), %{request | disk_bytes: quotas.bytes})
+
     assert {:error, :resource_measurement_changed} =
              Ledger.reservation(%{s | allocation_epoch: 1}, self(), request)
+
     assert :ok = Ledger.verification(s, "a", token, 0, 0, 0, false)
+
     assert {:error, :resource_measurement_changed} =
              Ledger.verification(s, "a", token, -1, 0, 0, false)
+
     assert {:error, :verification_resource_capacity} =
              Ledger.verification(s, "a", token, 0, quotas.bytes, 0, false)
+
     occupied = %{s | jobs: %{"a" => %{owner: self()}}}
+
     assert {:error, :verification_cleanup_unknown} =
              Ledger.verification(occupied, "a", token, 0, 0, 0, false)
   end
@@ -104,8 +158,17 @@ defmodule MedFabric.Exam.RootPolicyTest do
   test "control owner death poisons the permit instead of making a replacement slot" do
     token = make_ref()
     ref = make_ref()
-    permits = %{token => %{owner: self(), ref: ref, poisoned: false,
-      ids: MapSet.new(["a"]), class: :ordinary}}
+
+    permits = %{
+      token => %{
+        owner: self(),
+        ref: ref,
+        poisoned: false,
+        ids: MapSet.new(["a"]),
+        class: :ordinary
+      }
+    }
+
     assert {:ok, ^ref, %{}} = Control.release(permits, token, self())
     poisoned = Control.owner_down(permits, ref)
     assert {:error, :checkout_cleanup_unknown} = Control.release(poisoned, token, self())
@@ -114,7 +177,14 @@ defmodule MedFabric.Exam.RootPolicyTest do
   end
 
   defp auth(owner, sequence) do
-    %{owner: owner, token: make_ref(), sequence: sequence, operation: :checkpoint,
-      connection: "old", generation: 1, admit_by: 10}
+    %{
+      owner: owner,
+      token: make_ref(),
+      sequence: sequence,
+      operation: :checkpoint,
+      connection: "old",
+      generation: 1,
+      admit_by: 10
+    }
   end
 end

@@ -5,8 +5,15 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
   use ExUnit.Case, async: false
   alias MedEx.Receipt
   alias MedEx.Storage.File, as: Storage
-  alias MedFabric.Exam.{AcquisitionIngress, AcquisitionManifest, AcquisitionRecovery,
-    DeviceRootLock, IntegrationFixtures}
+
+  alias MedFabric.Exam.{
+    AcquisitionIngress,
+    AcquisitionManifest,
+    AcquisitionRecovery,
+    DeviceRootLock,
+    IntegrationFixtures
+  }
+
   alias MedFabric.Store.AcquisitionSessions, as: S
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
@@ -23,8 +30,11 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     refute File.exists?(dir)
     assert :sys.get_state(c.root_owner).allocation_epoch > epoch
     assert :sys.get_state(c.root_owner).resources == %{}
-    assert [[nil, "quiescent"]] = S.rows(c.db,
-      "SELECT receipt,attempt_state FROM stream_attempts WHERE fence=$1", [attempt.fence])
+
+    assert [[nil, "quiescent"]] =
+             S.rows(c.db, "SELECT receipt,attempt_state FROM stream_attempts WHERE fence=$1", [
+               attempt.fence
+             ])
   end
 
   test "reachable predecessor chunks survive later successor reclamation", %{tmp_dir: root} do
@@ -39,10 +49,16 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     assert :ok = IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)
     assert bytes == {File.read!(old_path), File.read!(new_path)}
 
-    recovered = IntegrationFixtures.run_owned(fn ->
-      Storage.recover(Path.dirname(new_path), stream: spec, fence: current.fence,
-        root_owner: c.root_owner, known_receipt: current)
-    end)
+    recovered =
+      IntegrationFixtures.run_owned(fn ->
+        Storage.recover(Path.dirname(new_path),
+          stream: spec,
+          fence: current.fence,
+          root_owner: c.root_owner,
+          known_receipt: current
+        )
+      end)
+
     assert {:ok, prefix} = recovered
     assert Enum.any?(prefix.provenance.ancestor_receipts, &Receipt.exact_prefix?(&1, old))
   end
@@ -56,8 +72,10 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     assert {:ok, :ok} = S.disconnected(c.db, bind)
     assert :ok = IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)
     assert File.read!(path) == before
+
     assert [[stored]] =
              S.rows(c.db, "SELECT receipt FROM stream_attempts WHERE fence=$1", [receipt.fence])
+
     assert stored == Receipt.to_map(receipt)
   end
 
@@ -71,8 +89,10 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     before = File.read!(path)
     # Restore the pre-attempt SQL cut while keeping the later physical files.
     S.rows(c.db, "DELETE FROM stream_attempts WHERE fence=$1", [receipt.fence])
+
     assert {:error, :unaccounted_stream_artifacts} =
              IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)
+
     assert {:error, :maintenance_busy} = DeviceRootLock.maintain(c)
     assert File.read!(path) == before
   end
@@ -100,19 +120,27 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     assert status == 0, output
     assert output =~ "cleanup_restarted", output
     assert File.read!(chunk(c, bind.id, pinned.fence)) == before
+
     for attempt <- [first, second] do
       refute File.exists?(AcquisitionManifest.attempt_dir(c, bind.id, "audio", attempt.fence))
     end
+
     assert [[stored]] =
              S.rows(c.db, "SELECT receipt FROM stream_attempts WHERE fence=$1", [pinned.fence])
+
     assert stored == Receipt.to_map(pinned)
   end
 
   defp durable(c, bind, spec, sequence) do
     IntegrationFixtures.run_owned(fn ->
       assert {:ok, ingress, _} = AcquisitionIngress.open(c, bind, "audio", spec.descriptor_ref)
-      assert {:ok, _} = AcquisitionIngress.call(ingress,
-        {:frame, IntegrationFixtures.frame(sequence, sequence * 2)})
+
+      assert {:ok, _} =
+               AcquisitionIngress.call(
+                 ingress,
+                 {:frame, IntegrationFixtures.frame(sequence, sequence * 2)}
+               )
+
       assert {:ok, %{receipt: receipt}} = AcquisitionIngress.call(ingress, :checkpoint)
       assert :ok = AcquisitionIngress.call(ingress, :retire)
       receipt
@@ -122,15 +150,24 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
   defp abandoned(c, bind, spec) do
     assert {:ok, {attempt, _, _}} =
              S.reserve_stream(c.effect_db, bind, "audio", spec.descriptor_ref)
+
     dir = AcquisitionManifest.attempt_dir(c, bind.id, "audio", attempt.fence)
     File.mkdir_p!(dir)
     File.chmod!(dir, 0o700)
-    bytes = MedEx.Storage.Journal.preamble(1,
-      %{fence: attempt.fence, journal_id: "unpublished-preparation", stream_id: "audio"})
+
+    bytes =
+      MedEx.Storage.Journal.preamble(
+        1,
+        %{fence: attempt.fence, journal_id: "unpublished-preparation", stream_id: "audio"}
+      )
+
     File.write!(Path.join(dir, "00000001.mec4"), bytes)
-    assert {:ok, _} = S.settlement(c.effect_db, bind.id, fn tx, _ ->
-      S.mark_attempt(tx, attempt.fence, "quiescent")
-    end)
+
+    assert {:ok, _} =
+             S.settlement(c.effect_db, bind.id, fn tx, _ ->
+               S.mark_attempt(tx, attempt.fence, "quiescent")
+             end)
+
     attempt
   end
 
@@ -141,6 +178,7 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
     paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
     source_barrier = Path.expand("../test/support/source_barrier.exs", __DIR__)
+
     script = """
     {:ok, _} = Application.ensure_all_started(:postgrex)
     {:ok, _} = Application.ensure_all_started(:telemetry)
@@ -167,6 +205,7 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
       System.halt(0)
     end
     """
+
     System.cmd(executable, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
   end
 end

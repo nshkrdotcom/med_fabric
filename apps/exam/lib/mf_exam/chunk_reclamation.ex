@@ -19,7 +19,9 @@ defmodule MedFabric.Exam.ChunkReclamation do
            {:ok, catalog} <- Recovery.artifact_catalog(context.db, :maintenance),
            :ok <- AcquisitionRecovery.namespace(context, catalog) do
         case candidates(catalog, pins(catalog)) do
-          [] -> {:ok, 0}
+          [] ->
+            {:ok, 0}
+
           _ ->
             with {:ok, verified_pins} <- verify_receipt_pins(context, catalog, deadline),
                  reachable = pins(catalog, verified_pins),
@@ -29,13 +31,22 @@ defmodule MedFabric.Exam.ChunkReclamation do
       end
 
     case result do
-      {:error, reason} when reason in [
-        :unaccounted_root_artifacts, :unaccounted_acquisition_artifacts,
-        :unaccounted_stream_artifacts, :unaccounted_manifest,
-        :receipt_not_exact, :restore_reconciliation_required
-      ] -> {:error, :unaccounted_artifacts}
-      false -> {:error, :maintenance_owner_required}
-      other -> other
+      {:error, reason}
+      when reason in [
+             :unaccounted_root_artifacts,
+             :unaccounted_acquisition_artifacts,
+             :unaccounted_stream_artifacts,
+             :unaccounted_manifest,
+             :receipt_not_exact,
+             :restore_reconciliation_required
+           ] ->
+        {:error, :unaccounted_artifacts}
+
+      false ->
+        {:error, :maintenance_owner_required}
+
+      other ->
+        other
     end
   end
 
@@ -50,8 +61,8 @@ defmodule MedFabric.Exam.ChunkReclamation do
            attempt.state not in ["quiescent", "reserved"] or
            MapSet.member?(frozen, attempt.acquisition) or
            MapSet.member?(promoted, attempt.acquisition),
-        do: MapSet.put(acc, attempt.fence),
-        else: acc
+         do: MapSet.put(acc, attempt.fence),
+         else: acc
     end)
   end
 
@@ -71,9 +82,14 @@ defmodule MedFabric.Exam.ChunkReclamation do
 
         with {:ok, spec} <- Serialization.stream_spec(attempt.descriptor),
              {:ok, known} <- Receipt.parse(attempt.receipt),
-             {:ok, prefix} <- Storage.recover(dir,
-               stream: spec, fence: attempt.fence, known_receipt: known,
-               root_owner: context.root_owner, timeout: remaining(deadline)),
+             {:ok, prefix} <-
+               Storage.recover(dir,
+                 stream: spec,
+                 fence: attempt.fence,
+                 known_receipt: known,
+                 root_owner: context.root_owner,
+                 timeout: remaining(deadline)
+               ),
              true <- Receipt.exact_prefix?(known, prefix.receipt) do
           ancestors = [prefix.receipt | prefix.provenance.ancestor_receipts]
           {:cont, {:ok, Enum.reduce(ancestors, pins, &MapSet.put(&2, &1.fence))}}
@@ -104,9 +120,13 @@ defmodule MedFabric.Exam.ChunkReclamation do
     dir = attempt_dir(context, attempt)
 
     with {:ok, spec} <- Serialization.stream_spec(attempt.descriptor),
-         {:error, absence} when absence in [:enoent, :missing_identity] <- Storage.recover(dir,
-           stream: spec, fence: attempt.fence, root_owner: context.root_owner,
-           timeout: remaining(deadline)),
+         {:error, absence} when absence in [:enoent, :missing_identity] <-
+           Storage.recover(dir,
+             stream: spec,
+             fence: attempt.fence,
+             root_owner: context.root_owner,
+             timeout: remaining(deadline)
+           ),
          :ok <- AcquisitionRecovery.unpublished_preparation(dir) do
       remove_abandoned(dir)
     else
@@ -119,7 +139,9 @@ defmodule MedFabric.Exam.ChunkReclamation do
   # repeats the same proof. No clinical evidence is ever a candidate.
   defp remove_abandoned(dir) do
     case File.lstat(dir) do
-      {:error, :enoent} -> :ok
+      {:error, :enoent} ->
+        :ok
+
       {:ok, %{type: :directory}} ->
         with :ok <- DeviceRootLock.trusted_path(dir),
              {:ok, names} <- File.ls(dir),
@@ -131,14 +153,18 @@ defmodule MedFabric.Exam.ChunkReclamation do
              :ok <- Storage.sync_directory(Path.dirname(dir)),
              do: :ok,
              else: (_ -> {:error, :maintenance_unknown})
-      _ -> {:error, :retained}
+
+      _ ->
+        {:error, :retained}
     end
   end
 
   defp safe_unpublished?(dir, name) do
     Regex.match?(~r/\A[0-9]{8}\.mec4\z/, name) and
-      match?({:ok, %{type: :regular, size: size}} when size <= 16_777_216,
-        File.lstat(Path.join(dir, name)))
+      match?(
+        {:ok, %{type: :regular, size: size}} when size <= 16_777_216,
+        File.lstat(Path.join(dir, name))
+      )
   end
 
   defp unlink_files(dir, names) do

@@ -792,5 +792,4 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
 
   defp bounded_reason(reason),
     do: reason |> inspect(limit: 8, printable_limit: 180) |> String.slice(0, 256)
-
 end

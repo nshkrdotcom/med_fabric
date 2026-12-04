@@ -15,6 +15,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Effects do
         if s.state == "capturing",
           do: S.authority_ms(tx, s.id),
           else: Authority.disclosure_ms(tx, s.id)
+
       cutoff = min(started + remaining, started + budget)
       if System.monotonic_time(:millisecond) >= cutoff, do: S.abort(tx, :admission_expired)
       cutoff
@@ -49,14 +50,16 @@ defmodule MedFabric.Store.AcquisitionSessions.Effects do
     if System.monotonic_time(:millisecond) >= admit_by, do: S.abort(tx, :admission_expired)
     expected_state = if operation == :open, do: "reserved", else: "open"
 
-    case S.rows(tx,
+    case S.rows(
+           tx,
            "SELECT stream,attempt_state,receipt,generation FROM stream_attempts WHERE " <>
              "acquisition_id=$1 AND fence=$2 FOR UPDATE",
-           [s.id, fence]) do
+           [s.id, fence]
+         ) do
       [[stream, ^expected_state, known, generation]] ->
         unless same_receipt?(known, prior) and Map.has_key?(s.descriptors, stream) and
                  generation == s.generation and valid_effect?(operation),
-          do: S.abort(tx, :effect_identity_changed)
+               do: S.abort(tx, :effect_identity_changed)
 
         {:ok, spec} = Serialization.stream_spec(s.descriptors[stream])
 
@@ -97,17 +100,19 @@ defmodule MedFabric.Store.AcquisitionSessions.Effects do
       S.settlement(db, authorization.id, fn tx, _ ->
         S.evidence_phase!(tx, authorization.id, :settlement)
 
-        case S.rows(tx,
+        case S.rows(
+               tx,
                "SELECT receipt,attempt_state,generation,stream FROM stream_attempts WHERE " <>
                  "acquisition_id=$1 AND fence=$2 FOR UPDATE",
-               [authorization.id, authorization.fence]) do
+               [authorization.id, authorization.fence]
+             ) do
           [[known, state, generation, stream]] ->
             unless generation == authorization.generation and stream == authorization.stream and
                      valid_projection?(authorization, receipt, closed) and
                      (known == authorization.expected_receipt or
                         known == Receipt.to_map(receipt)) and
                      state in ["reserved", "open", "terminal_recorded", "terminal"],
-              do: S.abort(tx, :effect_projection_conflict)
+                   do: S.abort(tx, :effect_projection_conflict)
 
             S.record_receipt(tx, authorization.fence, receipt, closed)
 
@@ -148,9 +153,12 @@ defmodule MedFabric.Store.AcquisitionSessions.Effects do
   defp operation_result?({:finish, nil}, receipt, %Closed{receipt: receipt, status: :finished}),
     do: true
 
-  defp operation_result?({:finish, reason}, receipt,
-         %Closed{receipt: receipt, status: :interrupted, reason: reason}),
-    do: is_binary(reason)
+  defp operation_result?({:finish, reason}, receipt, %Closed{
+         receipt: receipt,
+         status: :interrupted,
+         reason: reason
+       }),
+       do: is_binary(reason)
 
   defp operation_result?(:fail_conflict, receipt, %Closed{receipt: receipt, status: :failed}),
     do: true

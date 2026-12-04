@@ -34,23 +34,39 @@ defmodule MedFabric.Exam.DeviceRootLock.Gate do
   def poison(gate), do: gate |> Map.put(:poisoned, true) |> Map.put(:retiring, true)
 
   def admit(%{owner: owner, poisoned: false} = gate, opening, authorization, owner, now) do
-    permitted_open = authorization.operation == :open and
-      (is_nil(authorization.connection) or
-        match?(%{connection: connection} when connection == authorization.connection, opening))
+    permitted_open =
+      authorization.operation == :open and
+        (is_nil(authorization.connection) or
+           match?(%{connection: connection} when connection == authorization.connection, opening))
 
     cond do
-      authorization.owner != owner -> {:error, :effect_owner_required}
+      authorization.owner != owner ->
+        {:error, :effect_owner_required}
+
       not permitted_open and not is_nil(authorization.connection) and
-          Map.get(gate, :connection) != authorization.connection -> {:error, :stale_connection}
+          Map.get(gate, :connection) != authorization.connection ->
+        {:error, :stale_connection}
+
       not permitted_open and not is_nil(authorization.connection) and
-          Map.get(gate, :generation) != authorization.generation -> {:error, :stale_binding}
+          Map.get(gate, :generation) != authorization.generation ->
+        {:error, :stale_binding}
+
       permitted_open and not is_nil(authorization.connection) and
-          opening.generation != authorization.generation -> {:error, :stale_binding}
-      authorization.admit_by <= now -> {:error, :admission_expired}
+          opening.generation != authorization.generation ->
+        {:error, :stale_binding}
+
+      authorization.admit_by <= now ->
+        {:error, :admission_expired}
+
       not is_reference(authorization.token) or
-          authorization.sequence <= gate.last_effect_sequence -> {:error, :authorization_consumed}
-      Map.get(gate, :retiring, false) and not permitted_open -> {:error, :owner_retiring}
-      true -> {:ok, Map.put(gate, :last_effect_sequence, authorization.sequence)}
+          authorization.sequence <= gate.last_effect_sequence ->
+        {:error, :authorization_consumed}
+
+      Map.get(gate, :retiring, false) and not permitted_open ->
+        {:error, :owner_retiring}
+
+      true ->
+        {:ok, Map.put(gate, :last_effect_sequence, authorization.sequence)}
     end
   end
 

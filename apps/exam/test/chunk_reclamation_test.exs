@@ -15,14 +15,30 @@ defmodule MedFabric.Exam.ChunkReclamationPolicyTest do
       %{attempt("promoted") | acquisition: "promoted-acquisition"},
       attempt("ancestor")
     ]
-    catalog = %{attempts: attempts, frozen: [%{acquisition: "frozen-acquisition"}],
-      manifests: [%{acquisition: "promoted-acquisition"}]}
+
+    catalog = %{
+      attempts: attempts,
+      frozen: [%{acquisition: "frozen-acquisition"}],
+      manifests: [%{acquisition: "promoted-acquisition"}]
+    }
+
     pins = ChunkReclamation.pins(catalog, MapSet.new(["ancestor"]))
-    assert MapSet.equal?(pins,
-      MapSet.new(~w(disconnected sealed indexed unknown active frozen promoted ancestor)))
+
+    assert MapSet.equal?(
+             pins,
+             MapSet.new(~w(disconnected sealed indexed unknown active frozen promoted ancestor))
+           )
+
     assert Enum.map(ChunkReclamation.candidates(catalog, pins), & &1.fence) == ["abandoned"]
   end
 
-  defp attempt(fence), do: %{acquisition: "a", fence: fence, state: "quiescent",
-    receipt: nil, index: nil, index_digest: nil}
+  defp attempt(fence),
+    do: %{
+      acquisition: "a",
+      fence: fence,
+      state: "quiescent",
+      receipt: nil,
+      index: nil,
+      index_digest: nil
+    }
 end

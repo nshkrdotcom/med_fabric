@@ -20,6 +20,7 @@ defmodule MedFabric.Exam.EffectIsolationTest do
     {bind, hello} = IntegrationFixtures.device(c)
     independent = independent_acquisition(c)
     needle = ":ok <- :file.sync(s.fd),"
+
     replacement =
       ":ok <- MedFabric.SourceBarrier.before(:chunk_sync, fn -> :file.sync(s.fd) end),"
 
@@ -46,15 +47,26 @@ defmodule MedFabric.Exam.EffectIsolationTest do
         # Urgent authority changes finish while the admitted physical work waits.
         assert {:ok, :ok} =
                  DeviceSessions.revoke(c.db, "encounter", "gateway", "paired_exam", "clinician")
-        assert {:error, _} = S.authorize_effect(c.effect_db, bind,
-          ecg.receipt.fence, :checkpoint, ecg.receipt, now() + 2_000)
+
+        assert {:error, _} =
+                 S.authorize_effect(
+                   c.effect_db,
+                   bind,
+                   ecg.receipt.fence,
+                   :checkpoint,
+                   ecg.receipt,
+                   now() + 2_000
+                 )
+
         send(writer, {:fabric_continue, token})
         assert_receive {:socket_result, ecg_socket, ^checkpoint, result}, 3_000
         assert ecg_socket == ecg.pid
         assert match?({:stop, :normal, 1008, {:text, "acquisition_request_denied"}, _}, result)
         # The historical commit is projected, but the revoked socket earns no ACK.
-        assert [[%{"durable_sample" => "2"}]] = S.rows(c.db,
-          "SELECT receipt FROM stream_attempts WHERE fence=$1", [ecg.receipt.fence])
+        assert [[%{"durable_sample" => "2"}]] =
+                 S.rows(c.db, "SELECT receipt FROM stream_attempts WHERE fence=$1", [
+                   ecg.receipt.fence
+                 ])
       after
         send(writer, {:fabric_continue, token})
         stop_worker(ecg)
@@ -70,6 +82,7 @@ defmodule MedFabric.Exam.EffectIsolationTest do
       c = IntegrationFixtures.context(root)
       {bind, spec, _, principal} = IntegrationFixtures.browser(c)
       needle = ":ok <- :file.sync(s.fd),"
+
       patched =
         ":ok <- MedFabric.SourceBarrier.before(:late_ack_sync, fn -> :file.sync(s.fd) end),"
 
@@ -84,21 +97,29 @@ defmodule MedFabric.Exam.EffectIsolationTest do
           case unquote(ending) do
             :revoked_browser ->
               S.rows(
-                c.db, "UPDATE browser_sessions SET revoked=true WHERE id=$1", [principal.session]
+                c.db,
+                "UPDATE browser_sessions SET revoked=true WHERE id=$1",
+                [principal.session]
               )
+
             :expired_connection ->
-              S.rows(c.db,
+              S.rows(
+                c.db,
                 "UPDATE acquisition_sessions " <>
                   "SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
                 [bind.id]
               )
           end
+
           send(writer, {:fabric_continue, token})
           assert_receive {:socket_result, pid, ^checkpoint, result}, 3_000
           assert pid == socket.pid
           assert match?({:stop, :normal, 1008, {:text, "acquisition_request_denied"}, _}, result)
-          assert [[%{"durable_sample" => "2"}]] = S.rows(c.db,
-            "SELECT receipt FROM stream_attempts WHERE fence=$1", [socket.receipt.fence])
+
+          assert [[%{"durable_sample" => "2"}]] =
+                   S.rows(c.db, "SELECT receipt FROM stream_attempts WHERE fence=$1", [
+                     socket.receipt.fence
+                   ])
         after
           send(writer, {:fabric_continue, token})
           stop_worker(socket)
@@ -136,10 +157,14 @@ defmodule MedFabric.Exam.EffectIsolationTest do
         send(writer, {:fabric_continue, token})
         assert_receive {:DOWN, ^ingress_ref, :process, ingress, :normal}, 5_000
         assert ingress == socket.ingress
-        assert [[%{"durable_sample" => "2"}, "quiescent"]] = S.rows(c.db,
-          "SELECT receipt,attempt_state FROM stream_attempts WHERE fence=$1",
-          [socket.receipt.fence]
-        )
+
+        assert [[%{"durable_sample" => "2"}, "quiescent"]] =
+                 S.rows(
+                   c.db,
+                   "SELECT receipt,attempt_state FROM stream_attempts WHERE fence=$1",
+                   [socket.receipt.fence]
+                 )
+
         refute Map.has_key?(:sys.get_state(c.root_owner).resources, socket.receipt.fence)
       after
         send(writer, {:fabric_continue, token})
@@ -150,17 +175,29 @@ defmodule MedFabric.Exam.EffectIsolationTest do
 
   defp socket_worker(c, bind, name, descriptor, principal \\ %{kind: :device, id: "gateway"}) do
     parent = self()
-    {pid, monitor} = spawn_monitor(fn ->
-      state = state(c, principal, :stream)
-      state = if principal.kind == :browser,
-        do: %{state | bind: bind, binding: wire_binding(bind), kind: :browser}, else: state
-      message = %{"binding" => wire_binding(bind), "lease" => bind.lease,
-        "stream" => name, "descriptor_ref" => descriptor}
-      {:push, {:text, _}, opened} = text_request(state, "open_stream", message)
-      writer = :sys.get_state(opened.writer).writer
-      send(parent, {:socket_opened, self(), opened.writer, writer, opened.receipt})
-      socket_loop(parent, opened)
-    end)
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        state = state(c, principal, :stream)
+
+        state =
+          if principal.kind == :browser,
+            do: %{state | bind: bind, binding: wire_binding(bind), kind: :browser},
+            else: state
+
+        message = %{
+          "binding" => wire_binding(bind),
+          "lease" => bind.lease,
+          "stream" => name,
+          "descriptor_ref" => descriptor
+        }
+
+        {:push, {:text, _}, opened} = text_request(state, "open_stream", message)
+        writer = :sys.get_state(opened.writer).writer
+        send(parent, {:socket_opened, self(), opened.writer, writer, opened.receipt})
+        socket_loop(parent, opened)
+      end)
+
     assert_receive {:socket_opened, ^pid, ingress, writer, receipt}, 3_000
     %{pid: pid, monitor: monitor, ingress: ingress, writer: writer, receipt: receipt}
   end
@@ -171,14 +208,18 @@ defmodule MedFabric.Exam.EffectIsolationTest do
         result = AcquisitionSocket.handle_in({raw, [opcode: :binary]}, state)
         send(parent, {:socket_result, self(), ref, result})
         socket_loop(parent, result_state(result))
+
       {:request, ref, {:text, type, fields}} ->
         result = text_request(state, type, fields)
         send(parent, {:socket_result, self(), ref, result})
         socket_loop(parent, result_state(result))
+
       :stop ->
         if is_pid(state.writer) and Process.alive?(state.writer),
           do: AcquisitionIngress.call(state.writer, :retire)
+
         AcquisitionSocket.terminate(:normal, state)
+
       message ->
         result = AcquisitionSocket.handle_info(message, state)
         socket_loop(parent, result_state(result))
@@ -195,6 +236,7 @@ defmodule MedFabric.Exam.EffectIsolationTest do
 
   defp request(worker, operation) do
     ref = request_async(worker, operation)
+
     receive do
       {:socket_result, pid, ^ref, result} when pid == worker.pid -> result
     after
@@ -209,25 +251,61 @@ defmodule MedFabric.Exam.EffectIsolationTest do
   end
 
   defp heartbeat(c, bind) do
-    s = %{state(c, %{kind: :device, id: "gateway"}, :control) |
-      bind: bind, binding: wire_binding(bind)}
+    s = %{
+      state(c, %{kind: :device, id: "gateway"}, :control)
+      | bind: bind,
+        binding: wire_binding(bind)
+    }
+
     text_request(s, "heartbeat", %{"nonce" => "paused-chunk"})
   end
 
   defp text_request(state, type, fields) do
-    raw = Map.merge(%{"schema" => AcquisitionWire.schema(), "type" => type,
-      "operation_id" => "op-" <> type, "binding" => state.binding}, fields) |> JSON.encode!()
+    raw =
+      Map.merge(
+        %{
+          "schema" => AcquisitionWire.schema(),
+          "type" => type,
+          "operation_id" => "op-" <> type,
+          "binding" => state.binding
+        },
+        fields
+      )
+      |> JSON.encode!()
+
     AcquisitionSocket.handle_in({raw, [opcode: :text]}, state)
   end
 
-  defp wire_binding(bind), do: %{"acquisition" => bind.id, "profile" => bind.profile,
-    "generation" => to_string(bind.generation), "connection" => bind.connection}
+  defp wire_binding(bind),
+    do: %{
+      "acquisition" => bind.id,
+      "profile" => bind.profile,
+      "generation" => to_string(bind.generation),
+      "connection" => bind.connection
+    }
 
-  defp state(c, principal, kind), do: %{context: c, principal: principal, kind: kind,
-    bind: nil, binding: nil, writer: nil, receipt: nil, ledger: nil, probe: nil,
-    frames: 32, bytes: 262_144, max_frame_bytes: 0, max_payload_bytes: 0,
-    max_pending_bytes: 0, max_pending_frames: 0, operation_id: nil,
-    operation_fingerprint: nil, monitor_spec: nil, preview_token: nil}
+  defp state(c, principal, kind),
+    do: %{
+      context: c,
+      principal: principal,
+      kind: kind,
+      bind: nil,
+      binding: nil,
+      writer: nil,
+      receipt: nil,
+      ledger: nil,
+      probe: nil,
+      frames: 32,
+      bytes: 262_144,
+      max_frame_bytes: 0,
+      max_payload_bytes: 0,
+      max_pending_bytes: 0,
+      max_pending_frames: 0,
+      operation_id: nil,
+      operation_fingerprint: nil,
+      monitor_spec: nil,
+      preview_token: nil
+    }
 
   defp frame(number) do
     {:ok, wire} = FrameV1.decode(IntegrationFixtures.frame())
@@ -236,15 +314,35 @@ defmodule MedFabric.Exam.EffectIsolationTest do
   end
 
   defp independent_acquisition(c) do
-    assert {:ok, :ok} = Encounters.open(c.db, %{"exam" => "independent",
-      "patient_actor" => "other-patient", "clinician_actor" => "other-clinician"})
+    assert {:ok, :ok} =
+             Encounters.open(c.db, %{
+               "exam" => "independent",
+               "patient_actor" => "other-patient",
+               "clinician_actor" => "other-clinician"
+             })
+
     assert DeviceSessions.enroll(c.db, "plx", String.duplicate("p", 48))
-    assert {:ok, :ok} = DeviceSessions.authorize(c.db, "independent", "plx",
-      "plx_spot_check", "Synthetic spot", "other-clinician")
-    assert {:ok, bind} = S.admit(c.db, %{kind: :device, id: "plx"},
-      %{"api_revision" => 3, "acquisition" => "independent-acquisition",
-        "encounter" => "independent", "boot" => "plx-boot",
-        "profile" => "plx_spot_check", "descriptors" => %{}})
+
+    assert {:ok, :ok} =
+             DeviceSessions.authorize(
+               c.db,
+               "independent",
+               "plx",
+               "plx_spot_check",
+               "Synthetic spot",
+               "other-clinician"
+             )
+
+    assert {:ok, bind} =
+             S.admit(c.db, %{kind: :device, id: "plx"}, %{
+               "api_revision" => 3,
+               "acquisition" => "independent-acquisition",
+               "encounter" => "independent",
+               "boot" => "plx-boot",
+               "profile" => "plx_spot_check",
+               "descriptors" => %{}
+             })
+
     bind
   end
 

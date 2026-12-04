@@ -14,6 +14,7 @@ defmodule MedFabric.Handheld.OpenDeadlineTest do
 
   test "late reply and generation change cannot revive the expired local open" do
     hub = :ets.new(:open_authority, [:set])
+
     binding = %{
       "acquisition" => "acq",
       "profile" => "paired_exam",

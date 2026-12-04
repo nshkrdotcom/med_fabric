@@ -188,10 +188,12 @@ defmodule MedFabric.Store.AcquisitionSessions.Attempts do
 
     S.evidence_phase!(tx, id, :settlement)
 
-    case S.rows(tx,
+    case S.rows(
+           tx,
            "SELECT receipt,attempt_state FROM stream_attempts WHERE acquisition_id=$1 AND " <>
              "fence=$2 FOR UPDATE",
-           [id, fence]) do
+           [id, fence]
+         ) do
       [[known, state]] ->
         verify_known_receipt!(tx, known, receipt)
         store_receipt!(tx, fence, known, state, receipt, closed)
@@ -281,5 +283,4 @@ defmodule MedFabric.Store.AcquisitionSessions.Attempts do
              [id, limit]
            ) == [[id]], do: S.abort(tx, :evidence_capacity)
   end
-
 end

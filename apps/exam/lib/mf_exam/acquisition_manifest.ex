@@ -371,23 +371,39 @@ defmodule MedFabric.Exam.AcquisitionManifest do
            S.authorize_settlement(db, id, attempt.fence, :open, nil, deadline),
          :ok <- Postgres.effect_probe(db, authorization.admit_by),
          :ok <- DeviceRootLock.admit_effect(context.root_owner, key, authorization),
-         {:ok, writer} <- StreamWriter.start_link(opts ++ [
-           admit_by: authorization.admit_by,
-           wait_until: min(deadline, System.monotonic_time(:millisecond) + 30_000)
-         ]) do
+         {:ok, writer} <-
+           StreamWriter.start_link(
+             opts ++
+               [
+                 admit_by: authorization.admit_by,
+                 wait_until: min(deadline, System.monotonic_time(:millisecond) + 30_000)
+               ]
+           ) do
       result =
         with {:ok, initial} <-
                StreamWriter.receipt(writer, attempt.fence, remaining(deadline, 30_000)),
              {:ok, _} <- S.project_effect(db, authorization, initial),
              {:ok, terminal_authorization} <-
-               S.authorize_settlement(db, id, attempt.fence,
-                 {:finish, "authority_ended; trailing_loss_unknown"}, initial, deadline),
+               S.authorize_settlement(
+                 db,
+                 id,
+                 attempt.fence,
+                 {:finish, "authority_ended; trailing_loss_unknown"},
+                 initial,
+                 deadline
+               ),
              :ok <- Postgres.effect_probe(db, terminal_authorization.admit_by),
              :ok <- DeviceRootLock.admit_effect(context.root_owner, key, terminal_authorization),
-             {:ok, %Closed{} = closed} <- StreamWriter.interrupt(
-               writer, attempt.fence, "authority_ended; trailing_loss_unknown",
-               %{admit_by: terminal_authorization.admit_by,
-                 wait_until: min(deadline, System.monotonic_time(:millisecond) + 30_000)}),
+             {:ok, %Closed{} = closed} <-
+               StreamWriter.interrupt(
+                 writer,
+                 attempt.fence,
+                 "authority_ended; trailing_loss_unknown",
+                 %{
+                   admit_by: terminal_authorization.admit_by,
+                   wait_until: min(deadline, System.monotonic_time(:millisecond) + 30_000)
+                 }
+               ),
              {:ok, _} <- S.project_effect(db, terminal_authorization, closed.receipt, closed),
              do: {:ok, :ok}
 

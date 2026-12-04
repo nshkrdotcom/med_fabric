@@ -88,29 +88,34 @@ defmodule MedFabric.Store.DeviceCommands do
   end
 
   def poll(db, bind, nonce) do
-    S.scoped(db, bind, fn tx, s ->
-      S.evidence_phase!(tx, s.id, :ordinary)
+    S.scoped(
+      db,
+      bind,
+      fn tx, s ->
+        S.evidence_phase!(tx, s.id, :ordinary)
 
-      base = %{
-        "type" => "heartbeat_reply",
-        "nonce" => nonce,
-        "boot" => s.boot,
-        "generation" => to_string(s.generation),
-        "remaining_ms" => S.authority_ms(tx, s.id)
-      }
+        base = %{
+          "type" => "heartbeat_reply",
+          "nonce" => nonce,
+          "boot" => s.boot,
+          "generation" => to_string(s.generation),
+          "remaining_ms" => S.authority_ms(tx, s.id)
+        }
 
-      case S.rows(
-             tx,
-             "SELECT id,fingerprint,request,state,GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (expires_at-clock_timestamp()))*1000))::integer,updated_at<=clock_timestamp()-interval '3 seconds' FROM device_commands WHERE acquisition_id=$1 AND state IN ('requested','dispatching','outcome_unknown') ORDER BY updated_at LIMIT 1 FOR UPDATE",
-             [s.id]
-           ) do
-        [[_, _, _, _, _, _] = row] ->
-          poll_command(tx, s, base, row)
+        case S.rows(
+               tx,
+               "SELECT id,fingerprint,request,state,GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (expires_at-clock_timestamp()))*1000))::integer,updated_at<=clock_timestamp()-interval '3 seconds' FROM device_commands WHERE acquisition_id=$1 AND state IN ('requested','dispatching','outcome_unknown') ORDER BY updated_at LIMIT 1 FOR UPDATE",
+               [s.id]
+             ) do
+          [[_, _, _, _, _, _] = row] ->
+            poll_command(tx, s, base, row)
 
-        [] ->
-          base
-      end
-    end, :update)
+          [] ->
+            base
+        end
+      end,
+      :update
+    )
   end
 
   defp poll_command(tx, s, base, [id, fp, request, state, command_ms, timed_out]) do
@@ -188,24 +193,29 @@ defmodule MedFabric.Store.DeviceCommands do
   end
 
   def result(db, bind, result) when is_map(result) do
-    S.scoped(db, bind, fn tx, s ->
-      unless s.state == "capturing" and is_nil(s.frozen_at), do: S.abort(tx, :frozen_evidence)
+    S.scoped(
+      db,
+      bind,
+      fn tx, s ->
+        unless s.state == "capturing" and is_nil(s.frozen_at), do: S.abort(tx, :frozen_evidence)
 
-      case S.rows(
-             tx,
-             "SELECT request,fingerprint,state,result FROM device_commands WHERE acquisition_id=$1 AND id=$2 FOR UPDATE",
-             [s.id, result["id"]]
-           ) do
-        [[_, _, _, ^result]] ->
-          :ok
+        case S.rows(
+               tx,
+               "SELECT request,fingerprint,state,result FROM device_commands WHERE acquisition_id=$1 AND id=$2 FOR UPDATE",
+               [s.id, result["id"]]
+             ) do
+          [[_, _, _, ^result]] ->
+            :ok
 
-        [[request, fp, state, _]] when state in ["dispatching", "outcome_unknown"] ->
-          apply_result(tx, s, request, fp, state, result)
+          [[request, fp, state, _]] when state in ["dispatching", "outcome_unknown"] ->
+            apply_result(tx, s, request, fp, state, result)
 
-        _ ->
-          S.abort(tx, :command_conflict)
-      end
-    end, :update)
+          _ ->
+            S.abort(tx, :command_conflict)
+        end
+      end,
+      :update
+    )
   end
 
   def result(_, _, _), do: {:error, :invalid_result}

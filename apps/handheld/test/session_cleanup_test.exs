@@ -166,6 +166,7 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
 
     for {connection, deadline} <- [{"old", now}, {"successor", now + 30_000}] do
       :ets.insert(hub, {:authority, %{"connection" => connection}, deadline})
+
       assert {:error, {:stream_open, :authority_expired}} =
                Paired.upload(config, nil, admission, "audio", %{}, now + 6_000)
     end

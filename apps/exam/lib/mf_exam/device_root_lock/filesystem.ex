@@ -7,9 +7,7 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
   # Measurement never deletes evidence to manufacture quota headroom.
   def allocation(root) do
     with {output, 0} <-
-           System.cmd("du", ["--summarize", "--block-size=1", "--", root],
-             stderr_to_stdout: true
-           ),
+           System.cmd("du", ["--summarize", "--block-size=1", "--", root], stderr_to_stdout: true),
          {bytes, _} <- Integer.parse(output),
          {:ok, entries} <- entry_count(root, 4_000_000) do
       {:ok, bytes, entries}

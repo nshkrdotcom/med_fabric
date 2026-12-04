@@ -82,8 +82,10 @@ defmodule MedFabric.Store.EffectLockOrderTest do
     try do
       assert_receive {:projection_started, waiter}, 3_000
       assert F.blocked_by?(c.db, holder)
+
       assert [[true]] =
                S.rows(c.db, "SELECT $1::int=ANY(pg_blocking_pids($2::int))", [holder, waiter])
+
       send(settlement.pid, :lock_attempt)
       assert_receive :settlement_has_attempt, 1_000
       send(settlement.pid, :release)
@@ -103,6 +105,7 @@ defmodule MedFabric.Store.EffectLockOrderTest do
     effect =
       Task.async(fn ->
         cutoff = System.monotonic_time(:millisecond) + 2_000
+
         assert {:ok, authorization} =
                  S.authorize_effect(c.db, c.bind, c.attempt.fence, :open, nil, cutoff)
 
@@ -142,12 +145,14 @@ defmodule MedFabric.Store.EffectLockOrderTest do
       # evidence that the allowed settlement path can still project.
       assert {:ok, receipt} = Task.await(effect, 3_000)
       assert receipt == c.receipt
+
       assert [[stored]] =
                S.rows(
                  c.db,
                  "SELECT receipt FROM stream_attempts WHERE fence=$1",
                  [c.attempt.fence]
                )
+
       assert stored == Receipt.to_map(c.receipt)
     after
       send(effect.pid, :physical_barrier_complete)
@@ -197,6 +202,7 @@ defmodule MedFabric.Store.EffectLockOrderTest do
              S.authorize_effect(c.db, c.bind, c.attempt.fence, :open, nil, cutoff)
 
     assert :ok = Postgres.effect_probe(c.db, authorization.admit_by)
+
     assert {:ok, %{phase: "settlement_pending"}} =
              S.stop(c.db, "encounter", c.bind.id, "clinician")
 

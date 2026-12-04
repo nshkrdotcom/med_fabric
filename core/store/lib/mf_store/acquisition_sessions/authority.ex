@@ -130,7 +130,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
              "acquisition_sessions s LEFT JOIN device_grants g ON " <>
              "g.encounter_id=s.encounter_id AND g.device_id=s.device_id AND " <>
              "g.profile=s.profile LEFT JOIN browser_sessions b ON b.id=s.browser_session " <>
-               "WHERE " <>
+             "WHERE " <>
              "s.id=$1",
            [id]
          ) do
@@ -277,7 +277,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
              "acquisition_sessions s LEFT JOIN device_grants g ON " <>
              "g.encounter_id=s.encounter_id AND g.device_id=s.device_id AND " <>
              "g.profile=s.profile LEFT JOIN browser_sessions b ON b.id=s.browser_session " <>
-               "WHERE " <>
+             "WHERE " <>
              "s.id=$1",
            [id]
          ) do
@@ -288,33 +288,37 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
 
   def heartbeat(db, bind, nonce) do
     if S.identifier?(nonce) do
-      scoped(db, bind, fn tx, s ->
-        unless(Policy.capturing?(s), do: S.abort(tx, :frozen_evidence))
+      scoped(
+        db,
+        bind,
+        fn tx, s ->
+          unless(Policy.capturing?(s), do: S.abort(tx, :frozen_evidence))
 
-        [[_lease_remaining]] =
-          S.rows(
-            tx,
-            "UPDATE acquisition_sessions SET " <>
-              "expires_at=LEAST(maximum_at,clock_timestamp()+interval '30 " <>
-              "seconds'),connection_state='active' WHERE id=$1 RETURNING " <>
-              "GREATEST(0,LEAST(30000,FLOOR(EXTRACT(EPOCH FROM " <>
-              "(expires_at-clock_timestamp()))*1000)))::integer",
-            [s.id]
-          )
+          [[_lease_remaining]] =
+            S.rows(
+              tx,
+              "UPDATE acquisition_sessions SET " <>
+                "expires_at=LEAST(maximum_at,clock_timestamp()+interval '30 " <>
+                "seconds'),connection_state='active' WHERE id=$1 RETURNING " <>
+                "GREATEST(0,LEAST(30000,FLOOR(EXTRACT(EPOCH FROM " <>
+                "(expires_at-clock_timestamp()))*1000)))::integer",
+              [s.id]
+            )
 
-        stop =
-          S.rows(
-            tx,
-            "SELECT ordinal FROM acquisition_facts WHERE acquisition_id=$1 AND " <>
-              "kind='operator_stop' LIMIT 1",
-            [s.id]
-          ) != []
+          stop =
+            S.rows(
+              tx,
+              "SELECT ordinal FROM acquisition_facts WHERE acquisition_id=$1 AND " <>
+                "kind='operator_stop' LIMIT 1",
+              [s.id]
+            ) != []
 
-        %{nonce: nonce, remaining_ms: authority_ms(tx, s.id), stop_requested: stop}
-      end, :heartbeat)
+          %{nonce: nonce, remaining_ms: authority_ms(tx, s.id), stop_requested: stop}
+        end,
+        :heartbeat
+      )
     else
       {:error, :invalid_nonce}
     end
   end
-
 end
