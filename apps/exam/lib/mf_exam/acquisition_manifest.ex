@@ -338,7 +338,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
 
     result =
       with :ok <- before_deadline(deadline),
-           {:ok, prepared} <- Storage.prepare_successor(dir, opts),
+           {:ok, prepared} <-
+             Storage.prepare_successor(dir, Keyword.put(opts, :admit_by, deadline)),
            :ok <- before_deadline(deadline),
            {:ok, :ok} <-
              settlement_terminal(

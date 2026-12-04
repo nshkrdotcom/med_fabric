@@ -138,6 +138,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     with :ok <- before_open_deadline(deadline),
          :ok <- acquire_gate(s.context, bind.id, name, deadline),
          :ok <- timed(:retirement, event, :open, fn -> retire_writer(s) end),
+         :ok <- before_open_deadline(deadline),
          {:ok, {attempt, spec, history}} <- open_reservation(s, bind, name, digest),
          {:ok, prior} <-
            timed(:prefix_confirmation, %{event | attempt: attempt}, :open, fn ->
@@ -790,10 +791,16 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   defp prepare_successor(opts, nil), do: {:ok, opts}
 
   defp prepare_successor(opts, _prior) do
-    with :ok <- before_open_deadline(opts[:admit_by]),
-         preparation = Keyword.put(opts, :timeout, max(1, opts[:admit_by] - now())),
-         {:ok, prepared} <- Storage.prepare_successor(opts[:artifact_dir], preparation),
-         do: {:ok, Keyword.put(opts, :predecessor, prepared)}
+    remaining = opts[:admit_by] - now()
+
+    if remaining > 0 do
+      preparation = Keyword.put(opts, :timeout, remaining)
+
+      with {:ok, prepared} <- Storage.prepare_successor(opts[:artifact_dir], preparation),
+           do: {:ok, Keyword.put(opts, :predecessor, prepared)}
+    else
+      {:error, :admission_expired}
+    end
   end
 
   defp quiesce_closed(s) do
