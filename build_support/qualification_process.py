@@ -148,6 +148,9 @@ def run(seconds, argv, pidfile=None, logfile=None, lockfile=None):
         status = reason if reason is not None else child.wait()
         if status < 0:
             status = 128 - status
+        # Exited adopted children need reaping, not forced retirement.
+        if reason is None:
+            reap()
         leftovers = children()
         clean = stop_tree(child)
         if not clean:

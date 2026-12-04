@@ -47,7 +47,7 @@ defmodule MedFabric.Exam.RootPolicyTest do
                false
              )
 
-    assert dead.poisoned and dead.retiring
+    assert %{poisoned: true, retiring: true} = dead
     replacement = Gate.recovered_owner(dead, owner, make_ref())
     assert replacement.last_effect_sequence == 0 and replacement.poisoned
     poisoned = Gate.poison(gate)
