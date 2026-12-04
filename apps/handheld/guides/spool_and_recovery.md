@@ -1,5 +1,8 @@
 # Spool and recovery
 
+For the complete runtime and package integration diagrams, see the repository
+[architecture guide](https://github.com/nshkrdotcom/med_fabric/blob/main/guides/architecture_and_roadmap.md).
+
 This guide specifies Handheld's local persistence format, remote acknowledgment
 accounting and recovery boundaries. It applies to revision-3 namespaces only.
 

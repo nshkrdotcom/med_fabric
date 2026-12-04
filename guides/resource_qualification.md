@@ -1,12 +1,12 @@
 # Resource and deadline qualification for Fabric 0.5
 
-The release preserves v3 evidence and schema bytes. The changes below are source
-contracts; their numeric budgets require the host measurements listed here.
-The supplied `00042` and `00043` worklogs report successful maximum-size runs
-for all three variants at the prior release heads. Those reports do not qualify
-later source changes. Their slow-reader reports also have no PostgreSQL backend
-sample PIDs, so backend resident-memory evidence remains incomplete. Re-run the
-measurements below against the revised source and collect identified backends.
+Current source uses revision-4 capture, indexes and acquisition manifests; SQL,
+wire, receipts and source spool remain revision 3. The budgets below are source
+contracts, not measured resource ceilings. Historical notes cite `00042` and
+`00043` maximum-size runs, but the reports are not distributed in this source
+snapshot. Their described slow-reader evidence lacks identified PostgreSQL
+backend PIDs. Backend resident-memory evidence remains incomplete. Re-run the
+measurements against the exact candidate and collect identified backends.
 
 ## Playback and SQL body budget
 
@@ -47,7 +47,7 @@ The conservative transfer bound depends on the following properties.
 This derivation alone is **not PostgreSQL 18 qualification**. Preserve the
 reported prior results separately from revised-source evidence. The pinned
 PostgreSQL/Postgrex pair must verify the escaping assumptions, high-expansion
-and highly compressible cases, and maximum legal v3 evidence. Backend cost and
+and highly compressible cases, and maximum legal current-format evidence. Backend cost and
 response retention need actual observations in addition to successful byte and
 concurrency checks. Adjust and requalify the accounting reservation if actual
 costs require it.
@@ -101,7 +101,7 @@ The resulting `maximum.manifest.mej1` and `maximum_fixture.json` contain observe
 canonical sizes, real index and manifest digests, receipts, positive limit
 checks and the independently verified WAV projection digest. These are native
 budget boundary fixtures, not a claim that this family is the mathematically
-largest possible v3 shape. The separate absolute 64 MiB canonical grammar
+largest possible revision-4 shape. The separate absolute 64 MiB canonical grammar
 superset below bounds that remaining shape question conservatively.
 
 With `--serve`, a second real acquisition is prepared at the same native limits
@@ -168,7 +168,9 @@ The `--stress` fixture is an exact 64 MiB canonical-grammar superset. It is
 explicitly not a clinical evidence fixture. It covers all non-NUL ASCII
 controls, quotes, backslashes and valid UTF-8 width boundaries; a separate
 actual SQL query requires JSONB's NUL rejection. The second mode accepts the
-real verified v3 manifest above. Preserve its root, indexes, segments and DB
+real verified revision-4 manifest above. The measurement script checks the v4
+schema, although its report label still says `supplied_v3_manifest`; interpret
+that label as legacy wording, not proof of a v3 reader. Preserve its root, indexes, segments and DB
 state and rerun the ordinary installed release reader as well.
 The harness creates only a connection-local temporary table, checks server and
 client UTF-8 and PG18, measures exact-cap/cap-minus-one transfer, hashes the
@@ -203,8 +205,8 @@ qualifies Fabric playback, database behavior or release artifacts.
 Run `integration/playback_budget_test.exs` against the shipped Store query
 and normal callback, and `integration/manifest_read_fault_test.exs` for file
 replacement races. The original 48 MiB fixture hit the SQL deadline before
-HTTP measurement; the later `00042`/`00043` worklogs report successful larger
-fixtures at the supplied heads. The revised source still needs fresh evidence
+HTTP measurement; historical notes cite later `00042`/`00043` larger fixtures; those reports are
+not included here and cannot qualify this candidate. The revised source still needs fresh evidence
 of maximum-fixture promotion, concurrent transfer, capture progress, request
 lifetime and resource peaks, including identified PostgreSQL backends, before
 closing A12 for this revision.
@@ -244,11 +246,10 @@ installed consumers and the existing external-fault lanes before release.
 
 ## Root, dependency and process changes
 
-No package, database table, production process, Port, ETS table or dependency
-was added by these ownership changes. Two duplicate UID implementations were
-removed. Their only baseline difference from the SDK was a precompiled regex
-attribute; strict parsing and trusted executable policy remain identical.
-Exam and Handheld retain their own root/guardian policies.
+The six-package topology and revision-3 SQL schema remain in place. Exam and
+Handheld use the shared SDK effective-UID contract while retaining their own
+root/guardian policies. Handheld includes an independent lock custodian; process
+counts must distinguish actual dynamic owners from module counts.
 
 Store now receives an explicit pair of acquire/release functions for its
 control lane. The transaction caller owns the permit, including an uncertain
@@ -289,7 +290,9 @@ maxima, timeout cause, retained bytes/inodes and root custody. Collector mode
 and source/environment/backend identity must accompany every report; an
 attached observer cannot be relabeled a lightweight clean baseline.
 
-Run the reconnect benchmark against isolated detached baseline and candidate
+Run the SDK-owned reconnect benchmark (`qualification/benchmark_reconnect.exs`
+in the MedEx checkout; see the coordinated release manual) against isolated
+detached baseline and candidate
 checkouts at 1,671 and 7,300 groups. Prepare logical history outside timing.
 Warm candidate confirmation with the same unconfirmed tail must show zero
 historical segment links, zero historical segment syncs and zero confirmed

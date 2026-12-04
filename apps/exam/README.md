@@ -7,16 +7,20 @@
 <p align="center">
   <a href="https://github.com/nshkrdotcom/med_fabric/tree/main/apps/exam"><img src="https://img.shields.io/badge/GitHub-mf__exam-345366" alt="GitHub source" /></a>
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/exam/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
+  <a href="https://hex.pm/packages/mf_exam"><img src="https://img.shields.io/hexpm/v/mf_exam" alt="mf_exam Hex version" /></a>
+  <a href="https://hexdocs.pm/mf_exam/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_exam HexDocs documentation" /></a>
 </p>
 
-> **Current contracts.** `mf_exam` remains 0.5.0. Physical capture, stream indexes,
+> **Current contracts.** The `mf_exam` candidate is 0.5.0. Physical capture, stream indexes,
 > root markers and manifests use revision 4. Acquisition wire, receipt, SQL and
 > source spool contracts remain revision 3; no earlier storage reader is shipped.
 
 `mf_exam` 0.5.0 is the Phoenix/LiveView application for authenticated examination
 acquisition, evidence verification, clinical review and delivery of accepted
 observations to FHIR R4. It uses Fabric acquisition v3 and combines the private
-Domain, Store and Interop components in one Weld application.
+Domain, Store and Interop components in one Weld application. MedEx provides
+technical recording and verification; Exam implements the application protocol
+and clinical authority.
 
 ```elixir
 def deps, do: [{:mf_exam, "~> 0.5.0"}]
@@ -70,9 +74,11 @@ writable service VM.
 
 Run optional `mf_preview ~> 0.5.0` in a separate OS BEAM without capture
 credentials. Exam uses independent bounded feed and signaling grants, exact
-source slots and absolute request deadlines. Unknown HTTP cleanup quarantines
-the slot until the optional subtree and pools restart. Diagnostic evidence does
-not depend on Preview. Direct talkback has independent cooperative renewal.
+source slots and absolute request deadlines. Unknown HTTP cleanup quarantines the slot until actual retirement. A separate
+root-owned authorization slot with uncertain database cleanup is not cleared by
+optional-subtree restart; controlled host recovery may be required. Raw capture
+and clinical review do not depend on Preview. Direct talkback has independent
+cooperative renewal; signaling cannot forcibly stop established direct P2P media.
 
 ## Guides and qualification
 
@@ -90,7 +96,7 @@ Release qualification requires formatting, compilation with warnings as errors,
 unit and real PostgreSQL integration tests, strict Credo, Dialyzer, ExDoc,
 installed-resource checks, browser/TLS/native faults and both complete native
 soaks. The strict release runner refuses missing prerequisites. Source checks
-alone do not qualify a deployment. See the repository release guide and the
-release engineering handoff for the exact run ledger.
+alone do not qualify a deployment. See the [coordinated release guide](https://github.com/nshkrdotcom/med_fabric/blob/main/guides/releasing_exam.md)
+for exact gates and retained evidence requirements.
 
 **License:** [MIT](LICENSE).

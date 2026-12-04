@@ -7,6 +7,8 @@
 <p align="center">
   <a href="https://github.com/nshkrdotcom/med_fabric/tree/main/apps/handheld"><img src="https://img.shields.io/badge/GitHub-mf__handheld-345366" alt="GitHub source" /></a>
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/handheld/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
+  <a href="https://hex.pm/packages/mf_handheld"><img src="https://img.shields.io/hexpm/v/mf_handheld" alt="mf_handheld Hex version" /></a>
+  <a href="https://hexdocs.pm/mf_handheld/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_handheld HexDocs documentation" /></a>
 </p>
 
 > **Release stability.** `mf_handheld` 0.5.0 consolidates the revision-3 spool,

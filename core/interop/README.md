@@ -42,7 +42,7 @@ unsafe stale request could still create another resource. Conditional-create
 safety requires retained qualification for the destination and every possibly
 outstanding request, not merely a configuration flag.
 
-HTTP has bounded request/response/time limits. Automatic transport retries must
+HTTP has bounded request/response/time limits. Exceptions after transport invocation can leave the remote effect unknown; a caller exception is not evidence of noncommit. Automatic transport retries must
 not turn unknown submission into duplicate clinical writes. Diagnostics omit
 credentials, patient data, raw evidence and response payloads.
 

@@ -1,5 +1,8 @@
 # Isolation model
 
+For the complete runtime and package integration diagrams, see the repository
+[architecture guide](https://github.com/nshkrdotcom/med_fabric/blob/main/guides/architecture_and_roadmap.md).
+
 This guide defines the data, authorization and resource boundaries that keep
 monitoring independent of authoritative recording.
 

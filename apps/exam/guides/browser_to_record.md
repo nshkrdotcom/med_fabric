@@ -33,7 +33,7 @@ interrupted prefix and a new server-owned creation is required.
 ## Storage and playback
 
 Browser and handheld waveforms share `AcquisitionIngress`, the fenced MedEx
-StreamWriter, immutable segment objects, journal, verified stream indexes and
+StreamWriter, authenticated v4 append chunks, journal, verified range indexes and
 `AcquisitionManifest`. There is one waveform recorder and no separate continuous
 WAV artifact. A stream terminal records its durable receipt and disposition.
 `finish_acquisition` first returns `settlement_pending` or `finalizing`. An

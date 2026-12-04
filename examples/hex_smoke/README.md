@@ -5,18 +5,21 @@ contents and API integration for the six coordinated release candidates:
 
 | Package | Version | Artifact owner |
 |---|---|---|
-| med_ex | 0.5.0 | Weld prepared SDK |
+| med_ex | 0.6.0 | Weld prepared SDK |
 | med_ex_opus | 0.4.0 | Direct Mix provider |
-| med_ex_rtc | 0.3.1 | Direct Mix provider |
-| mf_exam | 0.4.0 | Weld prepared monolith |
-| mf_handheld | 0.4.0 | Direct Mix client |
-| mf_preview | 0.4.0 | Direct Mix sidecar |
+| med_ex_rtc | 0.3.2 | Direct Mix provider |
+| mf_exam | 0.5.0 | Weld-composed clinical host |
+| mf_handheld | 0.5.0 | Direct Mix client |
+| mf_preview | 0.5.0 | Direct Mix sidecar |
 
 Copy this directory to a directory outside both repositories. Resolve it against
 the authenticated signed candidate registry during qualification, then against
 the official registry after the separately authorized release. Keep exact locks
 and archive/checksum identities. Candidate checksums are generated from actual
-archives; no checksum is guessed or copied from an earlier release.
+archives; no checksum is guessed or copied from an earlier release. The
+checked-in smoke lock is from an older release; generate a genuine lock against
+the selected authenticated candidate registry, or the official registry after
+publication. Do not treat the old lock as proof of this package set.
 
 ```sh
 mix deps.get

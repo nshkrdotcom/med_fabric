@@ -8,7 +8,8 @@ clinical readiness.
 
 ## 1. Scope and composition
 
-MedEx 0.6.0 is an independently embeddable technical SDK. It owns typed stream,
+[MedEx](https://github.com/nshkrdotcom/med_ex) 0.6.0 is a domain-independent
+technical SDK. It owns typed stream,
 frame, measurement, status, clock, receipt, credit and storage contracts. It does
 not own Fabric RPC, clinical evidence policy, authentication, source cadence or
 browser assets. Its pure Core and effectful Capture components become one public
@@ -22,10 +23,10 @@ The Fabric root coordinates source projects through Blitz. Weld constructs only
 MedEx and Exam; the four other release packages use direct Mix builds. The
 supported deployment has no distributed storage service or migration layer.
 
-Supported compositions are standalone local SDK capture or event-only use;
-independent optional Opus/RTC; Exam with its browser; Exam with Handheld; and
-Exam with a separate authorized Preview. Native clinical review and delivery
-remain independent of media.
+The SDK can be embedded independently for local capture or event-only use; its
+Opus and RTC providers are also independent. Fabric compositions are Exam with
+its browser, Exam with Handheld, and Exam with a separately authorized Preview.
+Native clinical review and delivery remain independent of media.
 
 ## 2. Values and persisted identities
 

@@ -7,6 +7,8 @@
 <p align="center">
   <a href="https://github.com/nshkrdotcom/med_fabric/tree/main/apps/preview"><img src="https://img.shields.io/badge/GitHub-mf__preview-345366" alt="GitHub source" /></a>
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/apps/preview/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
+  <a href="https://hex.pm/packages/mf_preview"><img src="https://img.shields.io/hexpm/v/mf_preview" alt="mf_preview Hex version" /></a>
+  <a href="https://hexdocs.pm/mf_preview/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_preview HexDocs documentation" /></a>
 </p>
 
 > **Release stability.** `mf_preview` 0.5.0 consolidates the isolated

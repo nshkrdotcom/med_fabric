@@ -1,4 +1,9 @@
-# Release qualification and host setup
+# Coordinated release qualification and host setup
+
+This is the full six-package integration manual. Execute commands in the
+checkout named in their introduction. For independent SDK work, use the
+[MedEx release guide](https://github.com/nshkrdotcom/med_ex/blob/main/guides/releasing.md).
+Package versions below are candidate targets, not a statement of publication.
 
 ## Package contract
 
@@ -463,7 +468,7 @@ retains actual backing mount/device, wall/monotonic alignment, bounded trace
 summary, loss counts and explicit unavailable status when ptrace or perf cannot
 run. A missing observer never invents a syscall count or proves a fast sync.
 
-Use the same reconnect driver from this candidate checkout against separate
+From the current MedEx checkout, use its reconnect driver against separate
 clean baseline and candidate checkouts, with new independent evidence and build
 contexts for each. The target supplies all storage code; no old storage reader
 is included in the driver:
@@ -500,9 +505,10 @@ The software verdict explicitly records physical power-loss coverage as
 disposable QEMU guest fixture, source-boundary workload, unclean disk images and
 independent v4 audit. Missing image, sealed guest manifest, SSH key or hypervisor
 capabilities produce retained blocked evidence and exit 77, not a pass or a
-simulated fallback. See the SDK `guides/power_loss_qualification.md` for exact
-image provenance and the real command. A capability probe alone is never a
-power-loss qualification result.
+simulated fallback. See the SDK [disposable guest qualification guide](https://github.com/nshkrdotcom/med_ex/blob/main/guides/power_loss_qualification.md) for exact
+image provenance and the real command. The QEMU gate interrupts guest RAM/page cache while the physical host remains
+powered; it does not establish physical host power-cut behavior. A capability
+probe alone is never a power-loss qualification result.
 
 Final tracking, tags, official publication and deployment require separate owner
 authorization after successful qualification. Inspect actual installed Weld help

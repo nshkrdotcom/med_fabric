@@ -76,7 +76,7 @@ the actual source and installed executable hosts before qualification.
 
 ## Worker failure and delivery recovery
 
-Expiry and delivery workers, plus the optional Preview gateway, are siblings in
+Finalizer, expiry and delivery workers and the optional Preview supervisor are siblings in
 a one-for-one background supervisor after Endpoint. A child fault leaves the
 other workers and admitted capture intact. Repeated fatal failures can still
 exhaust OTP restart intensity; predictable database/poll/item failures use fixed
@@ -107,7 +107,7 @@ remain explicit; this UID fallback alone does not make those facilities portable
 Measure commit/recovery and full clean-soak performance on the final closure;
 source changes alone do not establish performance improvements.
 
-See the release guide for approval and preservation prerequisites. No automatic
+See the [coordinated release guide](https://github.com/nshkrdotcom/med_fabric/blob/main/guides/releasing_exam.md) for approval and preservation prerequisites. No automatic
 evidence deletion or destructive downgrade is permitted.
 
 ## Watching a candidate soak
@@ -117,7 +117,7 @@ From the Fabric root, run `./ops/soak.sh`. At startup it prints one
 capture, `soak-samples.jsonl` records audio and ECG progress, lag, host pressure
 and database activity every five seconds. Each mode writes its verdict and
 sampled timing summaries to `native.json`. For the inputs, explicit lock review
-and release gate selection, see `guides/releasing_exam.md`.
+and release gate selection, see the [coordinated release guide](https://github.com/nshkrdotcom/med_fabric/blob/main/guides/releasing_exam.md).
 
 ## Capture revision 4, cleanup and operation timings
 

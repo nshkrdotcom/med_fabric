@@ -8,14 +8,13 @@ transaction handle.
 ## Current baseline
 
 `Postgres.migrate(db, deployment_uuid)` installs only
-`priv/sql/001_schema_v3.sql`, transactionally under the advisory migration lock,
+`priv/sql/001_schema_v3.sql`, transactionally under the advisory migration lock scoped to the schema OID,
 in a genuinely empty schema. Existing schemas must match the revision, exact
 migration checksum, schema fingerprint and immutable deployment UUID. Partial,
 changed, older or extra-table namespaces are rejected. No migration chain,
 legacy reader or automatic cleanup is shipped.
 
-An Exam database handle identifies its concrete pool, root owner and control or
-effect lane. Control transactions reserve root-owned permits before checkout;
+An Exam database handle identifies its concrete pool and control or effect lane. Exam injects the acquire/release admission functions; Store does not depend on the root owner's message protocol. Control transactions reserve root-owned permits before checkout;
 encounter-wide scopes preselect and atomically reserve the exact bounded
 acquisition set, then recheck it under the encounter lock. The fixed control and
 effect pools cannot borrow each other's connections. Lock waits, checkout and
@@ -97,7 +96,7 @@ failures in an explicitly selected qualification lane.
 
 The `AcquisitionSessions` facade delegates to `Authority`, `Effects`, `Attempts`
 and `Settlement`; pure `Policy` predicates interpret locked phase snapshots.
-Store remains the only SQL owner. No database schema or receipt shape changes.
+Store remains the SQL owner. The SQL schema and receipt are revision 3; technical storage and acquisition manifests are revision 4.
 
 | Operation | Locks, acquired in order |
 | --- | --- |

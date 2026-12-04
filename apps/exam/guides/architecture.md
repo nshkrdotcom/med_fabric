@@ -5,6 +5,11 @@ phases. Its Weld package combines private Domain, Store and Interop. MedEx
 0.6.0 supplies the technical stream, receipt, writer, storage, clock and
 verified-read contracts; Handheld and Preview are independent packages.
 
+For the complete six-package dependency graph, runtime integration and
+historical release views, see the repository
+[architecture guide](https://github.com/nshkrdotcom/med_fabric/blob/main/guides/architecture_and_roadmap.md).
+This guide focuses on the installed Exam host.
+
 ## Effect admission
 
 The root guard holds a trusted service UID/path/inode identity, immutable
@@ -93,7 +98,7 @@ frozen authority, source descriptors, attempt receipts, events, commands and
 clock facts. Ordinary mutations reserve 64 KiB and 16 rows for closure.
 
 A bounded worker reads that input once and verifies each terminal journal and
-all referenced objects outside SQL. The SDK installs a canonical terminal
+all referenced chunk ranges outside SQL. The SDK installs a canonical terminal
 index. Exam builds and installs one canonical manifest of at most 64 MiB.
 A single SQL compare-and-set checks the root incarnation, freeze identity and
 digest, phase, exact terminal receipts and exact installed outputs, then writes
