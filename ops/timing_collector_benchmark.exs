@@ -17,7 +17,7 @@ defmodule MedFabric.Qualification.CollectorCost do
     unless Path.type(output) == :absolute and not File.exists?(output),
       do: raise("Choose a new absolute report path")
 
-    Code.ensure_loaded!(:telemetry)
+    {:ok, _} = Application.ensure_all_started(:telemetry)
     event = [:mf_exam, :qualification, :collector_cost]
     measurements = %{duration_us: 1, start_us: System.monotonic_time(:microsecond)}
     metadata = %{stream: "audio", stage: :checkpoint, operation: :checkpoint, outcome: :ok}
