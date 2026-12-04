@@ -346,7 +346,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
                "SELECT bool_and(query=$2) FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid))",
                [
                  backend,
-                 "SELECT patient_actor,clinician_actor,closed_at FROM encounters WHERE id=$1 FOR UPDATE"
+                 "SELECT state,source_kind,principal,profile,parent_acquisition_id FROM acquisitions WHERE id=$1 FOR UPDATE"
                ]
              )
 

@@ -1,7 +1,7 @@
 defmodule MedFabric.Store.AcquisitionSessions.Effects do
   @moduledoc false
   alias MedFabric.Store.AcquisitionSessions, as: S
-  alias MedEx.{Closed, Receipt, Serialization}
+  alias MedEx.{Closed, ContractRules, Receipt, Serialization}
   alias MedFabric.Store.AcquisitionSessions.Policy
 
   alias MedFabric.Store.AcquisitionSessions.Authority
@@ -61,23 +61,29 @@ defmodule MedFabric.Store.AcquisitionSessions.Effects do
                  generation == s.generation and valid_effect?(operation),
                do: S.abort(tx, :effect_identity_changed)
 
-        {:ok, spec} = Serialization.stream_spec(s.descriptors[stream])
+        # Admission already validated the canonical descriptor, and SQL makes it immutable.
+        %{"descriptor_ref" => descriptor_ref, "source_epoch" => epoch} = s.descriptors[stream]
 
-        %{
-          id: s.id,
-          stream: stream,
-          fence: fence,
-          operation: operation,
-          descriptor_ref: spec.descriptor_ref,
-          source_epoch: spec.source_epoch,
-          expected_receipt: known,
-          generation: generation,
-          connection: connection,
-          admit_by: admit_by,
-          owner: self(),
-          token: make_ref(),
-          sequence: System.unique_integer([:positive, :monotonic])
-        }
+        with true <- ContractRules.digest?(descriptor_ref),
+             {:ok, source_epoch} <- Serialization.parse_uint64(epoch) do
+          %{
+            id: s.id,
+            stream: stream,
+            fence: fence,
+            operation: operation,
+            descriptor_ref: descriptor_ref,
+            source_epoch: source_epoch,
+            expected_receipt: known,
+            generation: generation,
+            connection: connection,
+            admit_by: admit_by,
+            owner: self(),
+            token: make_ref(),
+            sequence: System.unique_integer([:positive, :monotonic])
+          }
+        else
+          _ -> S.abort(tx, :effect_identity_changed)
+        end
 
       _ ->
         S.abort(tx, :effect_not_authorized)
