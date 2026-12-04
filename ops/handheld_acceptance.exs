@@ -426,8 +426,8 @@ defmodule MedFabric.HandheldAcceptance do
       launch!(lab, "postgres", "postgres", [
         "-D",
         at(lab, "pgdata"),
-        "-k",
-        at(lab, "pghost"),
+        "-c",
+        "unix_socket_directories=",
         "-h",
         "127.0.0.1",
         "-p",
