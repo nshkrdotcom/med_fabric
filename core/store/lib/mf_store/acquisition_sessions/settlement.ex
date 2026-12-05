@@ -17,7 +17,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
       fn tx, s ->
         S.authorize_encounter!(tx, enc, actor, :clinician, :mutate, :share)
         unless s.encounter == enc and s.state == "capturing", do: S.abort(tx, :inactive)
-        S.fact(tx, id, "operator_stop", %{"actor" => actor})
+        S.fact(tx, id, "operator_stop", %{"actor" => actor}, :settlement)
         begin_settlement!(tx, s, expiry_inventory(tx, s, id), "interrupted")
       end,
       :urgent,
@@ -369,7 +369,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   end
 
   defp decode_frozen_input(freeze_id, digest, bytes, attempt) do
-    with {:ok, value} <- CanonicalJSON.decode(bytes),
+    with {:ok, value} <- CanonicalJSON.decode(bytes, CanonicalJSON.limits(@snapshot_bytes, 8_388_608)),
          true <- Serialization.sha256(bytes) == digest do
       {:ok, %{freeze_id: freeze_id, digest: digest, value: value, attempt: attempt}}
     else

@@ -447,7 +447,6 @@ defmodule MedFabric.Handheld.Spool do
       true ->
         path = record_path(state.root, "events", sequence)
         link_record!(path, :crypto.hash(:sha256, bytes) <> bytes)
-        sync_dir!(Path.dirname(path))
         size = byte_size(bytes) + 32
 
         {:reply, :ok,
@@ -854,7 +853,6 @@ defmodule MedFabric.Handheld.Spool do
          :ok <- physical_headroom(state.root, byte_size(bytes)) do
       path = record_path(state.root, name, key)
       link_record!(path, bytes)
-      sync_dir!(Path.dirname(path))
 
       metadata =
         Map.new(records, fn record ->
@@ -1304,7 +1302,7 @@ defmodule MedFabric.Handheld.Spool do
     identity = read_json(Path.join(root, "identity.json"), nil)
 
     with true <- is_map(identity) and identity["profile"] == "plx_spot_check",
-         {:ok, wire} <- MedEx.CanonicalJSON.decode(raw),
+         {:ok, wire} <- MedEx.CanonicalJSON.decode(raw, MedEx.CanonicalJSON.limits(16_384, 8192)),
          {:ok, event} <- Serialization.measurement(wire) do
       event.gateway_sequence == sequence and event.acquisition_id == identity["acquisition"] and
         event.boot_id == identity["boot"] and event.source_ref == identity["device"] and
@@ -1365,40 +1363,46 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp link_record!(path, bytes) do
-    tmp = stage!(path, bytes)
-
-    try do
-      case File.ln(tmp, path) do
-        :ok ->
-          :ok
-
-        {:error, :eexist} ->
-          if File.read!(path) != bytes, do: raise(ArgumentError, "immutable spool conflict")
-
-        {:error, reason} ->
-          raise File.Error, reason: reason, action: "install spool record", path: path
-      end
-    after
-      File.rm(tmp)
+    case MedEx.Storage.File.install_immutable(Path.dirname(path), Path.basename(path), bytes,
+           namespace: :spool,
+           max_bytes: 262_440
+         ) do
+      :ok -> :ok
+      {:error, :immutable_conflict} -> raise ArgumentError, "immutable spool conflict"
+      {:error, {:not_committed, reason}} when is_atom(reason) ->
+        raise File.Error, reason: reason, action: "install spool record", path: path
+      {:error, _} -> raise ArgumentError, "spool install outcome unknown"
     end
   end
 
   defp stage!(path, bytes) do
     File.mkdir_p!(Path.dirname(path))
     tmp = path <> ".tmp." <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
-
-    File.open!(tmp, [:write, :raw, :binary, :exclusive], fn fd ->
-      File.chmod!(tmp, 0o600)
-
-      with :ok <- :file.write(fd, bytes),
-           :ok <- :file.sync(fd) do
-        tmp
-      else
-        {:error, reason} ->
-          File.rm(tmp)
-          raise File.Error, reason: reason, action: "stage spool record", path: tmp
+    fd =
+      case :file.open(tmp, [:write, :raw, :binary, :exclusive]) do
+        {:ok, fd} -> fd
+        {:error, reason} -> raise File.Error, reason: reason, action: "open spool stage", path: tmp
       end
-    end)
+
+    result =
+      try do
+        with :ok <- File.chmod(tmp, 0o600),
+             :ok <- :file.write(fd, bytes),
+             do: :file.sync(fd)
+      catch
+        kind, reason ->
+          Diagnostics.warning("spool_stage", reason, __STACKTRACE__)
+          {:error, kind}
+      end
+
+    case {result, :file.close(fd)} do
+      {:ok, :ok} -> tmp
+      {{:error, reason}, :ok} ->
+        File.rm(tmp)
+        raise File.Error, reason: reason, action: "stage spool record", path: tmp
+      {_, {:error, reason}} ->
+        raise File.Error, reason: reason, action: "close spool stage", path: tmp
+    end
   end
 
   defp sync_dir!(dir) do
@@ -1643,7 +1647,8 @@ defmodule MedFabric.Handheld.Spool do
 
     with :ok <- File.mkdir_p(dir),
          {:ok, stat} <- File.lstat(dir),
-         true <- stat.type == :directory do
+         true <- stat.type == :directory,
+         :ok <- MedEx.Storage.File.sync_directory(root) do
       files = File.ls!(dir)
 
       # Only recognizable uncommitted staging files are removable; all installed evidence is retained.

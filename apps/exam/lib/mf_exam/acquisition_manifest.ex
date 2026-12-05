@@ -538,7 +538,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   def verify_candidate(context, frozen, bytes) do
     deadline = System.monotonic_time(:millisecond) + @verification_ms
 
-    with {:ok, value} <- CanonicalJSON.decode(frozen.bytes),
+    with {:ok, value} <- CanonicalJSON.decode(frozen.bytes, CanonicalJSON.limits(16_777_216, 8_388_608)),
          true <-
            CanonicalJSON.encode(value) == frozen.bytes and
              Serialization.sha256(frozen.bytes) == frozen.digest,
@@ -693,7 +693,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          {:ok, bytes, _stamp} <-
            MedEx.Storage.File.read_bounded_regular_file(path, @manifest_bytes),
          true <- Serialization.sha256(bytes) == digest,
-         {:ok, value} <- CanonicalJSON.decode(bytes),
+         {:ok, value} <- CanonicalJSON.decode(bytes, CanonicalJSON.limits(@manifest_bytes, 32_000_000)),
          true <- CanonicalJSON.encode(value) == bytes do
       {:ok, bytes}
     else
@@ -708,48 +708,27 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          :ok <- File.mkdir_p(dir),
          :ok <- DeviceRootLock.trusted_path(dir),
          {:ok, _} <- root_proof(context, dir),
+         :ok <- Storage.sync_directory(Path.dirname(dir)),
          :ok <- before_deadline(deadline) do
       install_checked(context, id, bytes, digest, dir)
     end
   end
 
   defp install_checked(context, id, bytes, digest, dir) do
-    path = manifest_path(context, id, digest)
+    name = Path.basename(manifest_path(context, id, digest))
 
-    case File.lstat(path) do
-      {:ok, %{type: :regular}} ->
-        if(read_manifest(context, id, digest) == {:ok, bytes},
-          do: MedEx.Storage.File.sync_directory(dir),
-          else: {:error, :manifest_conflict}
-        )
+    case Storage.install_immutable(dir, name, bytes,
+           namespace: :manifest,
+           max_bytes: @manifest_bytes
+         ) do
+      :ok ->
+        case read_manifest(context, id, digest) do
+          {:ok, ^bytes} -> :ok
+          _ -> {:error, :manifest_install_unknown}
+        end
 
-      {:error, :enoent} ->
-        install_new(context, id, bytes, digest, path, dir)
-
-      _ ->
-        {:error, :manifest_conflict}
-    end
-  end
-
-  defp install_new(context, id, bytes, digest, path, dir) do
-    temp = path <> ".tmp-" <> S.nonce()
-
-    try do
-      with {:ok, :ok} <-
-             File.open(temp, [:write, :binary, :exclusive], fn io ->
-               :ok = IO.binwrite(io, bytes)
-               :file.sync(io)
-             end),
-           result = File.ln(temp, path),
-           true <-
-             result == :ok or
-               (result == {:error, :eexist} and read_manifest(context, id, digest) == {:ok, bytes}),
-           :ok <- MedEx.Storage.File.sync_directory(dir),
-           {:ok, ^bytes} <- read_manifest(context, id, digest),
-           do: :ok,
-           else: (_ -> {:error, :manifest_install_unknown})
-    after
-      File.rm(temp)
+      {:error, :immutable_conflict} -> {:error, :manifest_conflict}
+      {:error, _} -> {:error, :manifest_install_unknown}
     end
   end
 

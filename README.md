@@ -1,5 +1,7 @@
 <p align="center"><img src="assets/med_fabric.svg" width="200" alt="Med Fabric" /></p>
 
+> **Reliability candidate status:** partial source implementation only. Release is blocked; compilation and qualification are not established. See the Fabric `ENGINEERING_HANDOFF.md` and `guides/reliability_implementation_status.md`. Historical assessments below are not evidence for this candidate.
+
 # Med Fabric
 
 <p align="center">
@@ -21,8 +23,8 @@ delivery. Browser microphone and paired audio/ECG share one recording path;
 PLX spot checks retain discrete measurement events, and manual pulse entry
 produces evidence for a separate clinician decision.
 
-> **Current candidate contracts.** The three Fabric package targets are 0.5.0,
-> using MedEx 0.6.0. Capture storage, stream indexes, root markers and acquisition
+> **Current candidate contracts.** The three Fabric package targets are 0.6.0,
+> using MedEx 0.7.0. Capture storage, stream indexes, root markers and acquisition
 > manifests use revision 4; acquisition wire, receipts, SQL and immutable source
 > spool remain revision 3. Fresh capture roots are required; no earlier storage
 > reader or automatic migration is provided.
@@ -31,11 +33,11 @@ produces evidence for a separate clinician decision.
 
 | Public package | Target version | Construction | Purpose | Registry / docs |
 |---|---|---|---|---|
-| mf_exam | 0.5.0 | Weld composition | Clinical host with private Domain, Store and Interop | [Hex](https://hex.pm/packages/mf_exam) / [HexDocs](https://hexdocs.pm/mf_exam/) |
-| mf_handheld | 0.5.0 | Direct Mix | Device source, bounded durable spool and uploader | [Hex](https://hex.pm/packages/mf_handheld) / [HexDocs](https://hexdocs.pm/mf_handheld/) |
-| mf_preview | 0.5.0 | Direct Mix | Optional isolated Opus/WebRTC monitoring | [Hex](https://hex.pm/packages/mf_preview) / [HexDocs](https://hexdocs.pm/mf_preview/) |
+| mf_exam | 0.6.0 | Weld composition | Clinical host with private Domain, Store and Interop | [Hex](https://hex.pm/packages/mf_exam) / [HexDocs](https://hexdocs.pm/mf_exam/) |
+| mf_handheld | 0.6.0 | Direct Mix | Device source, bounded durable spool and uploader | [Hex](https://hex.pm/packages/mf_handheld) / [HexDocs](https://hexdocs.pm/mf_handheld/) |
+| mf_preview | 0.6.0 | Direct Mix | Optional isolated Opus/WebRTC monitoring | [Hex](https://hex.pm/packages/mf_preview) / [HexDocs](https://hexdocs.pm/mf_preview/) |
 
-Exam and Handheld require `med_ex ~> 0.6.0` and no media providers. Preview requires
+Exam and Handheld require `med_ex ~> 0.7.0` and no media providers. Preview requires
 the base and concrete `med_ex_opus ~> 0.4.0`/`med_ex_rtc ~> 0.3.2`. Domain, Store
 and Interop are private source components of the Exam artifact, never public
 packages. Exactly two Weld artifacts and four direct Mix packages span both repos.

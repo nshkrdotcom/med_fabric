@@ -1,4 +1,4 @@
-# Current acquisition contract — Med Fabric 0.5.0
+# Current acquisition contract — Med Fabric 0.6.0
 
 This specification defines Fabric's acquisition, persistence and authorization
 contract for SDK API revision 3 and `medfabric.acquisition.v3`. It is intended
@@ -8,16 +8,16 @@ clinical readiness.
 
 ## 1. Scope and composition
 
-[MedEx](https://github.com/nshkrdotcom/med_ex) 0.6.0 is a domain-independent
+[MedEx](https://github.com/nshkrdotcom/med_ex) 0.7.0 is a domain-independent
 technical SDK. It owns typed stream,
 frame, measurement, status, clock, receipt, credit and storage contracts. It does
 not own Fabric RPC, clinical evidence policy, authentication, source cadence or
 browser assets. Its pure Core and effectful Capture components become one public
 `:med_ex` application through the existing Weld composition.
 
-Fabric is a single writable POSIX reference host. Exam 0.5.0 composes private
-Domain, Store and Interop with Phoenix/LiveView. Handheld 0.5.0 is a direct Mix
-source application. Preview 0.5.0 is an optional separate BEAM using independent
+Fabric is a single writable POSIX reference host. Exam 0.6.0 composes private
+Domain, Store and Interop with Phoenix/LiveView. Handheld 0.6.0 is a direct Mix
+source application. Preview 0.6.0 is an optional separate BEAM using independent
 Opus 0.4.0 and RTC 0.3.2. Recording and review do not require Preview.
 The Fabric root coordinates source projects through Blitz. Weld constructs only
 MedEx and Exam; the four other release packages use direct Mix builds. The

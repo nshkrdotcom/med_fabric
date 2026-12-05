@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 - 2026-12-05 (incomplete candidate)
+
+- Adopt the bounded MedEx decoder and shared immutable publication API.
+- Correct receipt-watermark and review counter handling and stop reserve charging.
+- Release blocked; no BEAM or installed qualification evidence.
+
 ## 0.5.0 - 2026-12-03
 
 - Replace physical capture with revision-4 inline chunks, exact predecessor

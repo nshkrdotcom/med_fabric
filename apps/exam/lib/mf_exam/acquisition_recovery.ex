@@ -228,7 +228,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
            Path.join(path, file) ==
              AcquisitionManifest.manifest_path(context, acquisition.id, digest),
          {:ok, bytes} <- AcquisitionManifest.read_manifest(context, acquisition.id, digest),
-         {:ok, manifest} <- CanonicalJSON.decode(bytes),
+         {:ok, manifest} <- CanonicalJSON.decode(bytes, CanonicalJSON.limits(67_108_864, 32_000_000)),
          true <- CanonicalJSON.encode(manifest) == bytes,
          true <-
            manifest["schema"] == "medfabric.acquisition-manifest.v4" and

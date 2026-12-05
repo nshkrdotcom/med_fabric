@@ -25,10 +25,15 @@ defmodule MedFabric.Store.DeviceCommands do
           Map.new(
             S.rows(
               tx,
-              "SELECT DISTINCT ON(stream) stream,COALESCE((receipt->>'durable_sample')::bigint,0) FROM stream_attempts WHERE acquisition_id=$1 ORDER BY stream,generation DESC",
+              "SELECT DISTINCT ON(stream) stream,COALESCE(receipt->>'durable_sample','0') FROM stream_attempts WHERE acquisition_id=$1 ORDER BY stream,generation DESC",
               [id]
             ),
-            fn [name, n] -> {name, n} end
+            fn [name, text] ->
+              case MedEx.Serialization.parse_uint64(text) do
+                {:ok, n} -> {name, n}
+                _ -> S.abort(tx, :invalid_receipt)
+              end
+            end
           )
 
         request = %{

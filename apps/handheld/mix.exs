@@ -61,7 +61,7 @@ defmodule MedFabric.Handheld.MixProject do
       )
     else
       {[
-         {:med_ex, "~> 0.6.0", hex: "med_ex", repo: "hexpm"},
+         {:med_ex, "~> 0.7.0", hex: "med_ex", repo: "hexpm"},
          {:gun, "~> 2.8.0"}
        ] ++ dev_deps, []}
     end

@@ -72,7 +72,7 @@ defmodule MedFabric.Store.Recovery do
             "schema" => "medfabric.recovery-inventory.v3",
             "scope" => "whole_deployment",
             "revision" => "3"
-          } = value} <- CanonicalJSON.decode(bytes),
+          } = value} <- CanonicalJSON.decode(bytes, CanonicalJSON.limits(@maximum_inventory, 64_000_000)),
          true <-
            Enum.sort(Map.keys(value)) ==
              ~w(catalog cut_point deployment_uuid migration_sha256 revision schema scope),

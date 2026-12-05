@@ -29,7 +29,7 @@ defmodule MedFabric.Handheld.Spool.Plan do
   end
 
   def record(raw, %StreamSpec{} = spec) when is_binary(raw) and byte_size(raw) <= 16_384 do
-    with {:ok, gap} when is_map(gap) <- MedEx.CanonicalJSON.decode(raw),
+    with {:ok, gap} when is_map(gap) <- MedEx.CanonicalJSON.decode(raw, MedEx.CanonicalJSON.limits(65_584, 8192)),
          true <- MedEx.CanonicalJSON.encode(gap) == raw,
          true <-
            Enum.sort(Map.keys(gap)) ==

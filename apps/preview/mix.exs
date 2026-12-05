@@ -63,7 +63,7 @@ defmodule MedFabric.Preview.MixProject do
       MedFabric.BuildSources.resolve(defaults, __DIR__, Path.expand("../..", __DIR__))
     else
       {[
-         {:med_ex, "~> 0.6.0", hex: "med_ex", repo: "hexpm"},
+         {:med_ex, "~> 0.7.0", hex: "med_ex", repo: "hexpm"},
          {:med_ex_opus, "~> 0.4.0", hex: "med_ex_opus", repo: "hexpm"},
          {:med_ex_rtc, "~> 0.3.2", hex: "med_ex_rtc", repo: "hexpm"},
          {:bandit, "~> 1.15"},

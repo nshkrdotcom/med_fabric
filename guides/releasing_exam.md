@@ -9,12 +9,12 @@ Package versions below are candidate targets, not a statement of publication.
 
 | Package | Version | Build | Direct ecosystem requirements |
 |---|---|---|---|
-| med_ex | 0.6.0 | Weld: MedCore + MedCapture | None |
+| med_ex | 0.7.0 | Weld: MedCore + MedCapture | None |
 | med_ex_opus | 0.4.0, unchanged production behavior | Direct Mix | None |
 | med_ex_rtc | 0.3.2 | Direct Mix | None |
-| mf_exam | 0.5.0 | Weld: Domain + Store + Interop + Exam | med_ex ~> 0.6.0 |
-| mf_handheld | 0.5.0 | Direct Mix | med_ex ~> 0.6.0 |
-| mf_preview | 0.5.0 | Direct Mix | med_ex ~> 0.6.0; Opus ~> 0.4.0; RTC ~> 0.3.2 |
+| mf_exam | 0.6.0 | Weld: Domain + Store + Interop + Exam | med_ex ~> 0.7.0 |
+| mf_handheld | 0.6.0 | Direct Mix | med_ex ~> 0.7.0 |
+| mf_preview | 0.6.0 | Direct Mix | med_ex ~> 0.7.0; Opus ~> 0.4.0; RTC ~> 0.3.2 |
 
 There are six public packages, two Weld artifacts and four direct packages.
 The private projects and the Fabric coordinator are not published packages.

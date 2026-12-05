@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0 - 2026-12-05 (incomplete candidate)
+
+- Align candidate versions and dependencies; see the root reliability ledger for actual changes.
+- Release blocked; no BEAM or installed qualification evidence.
+
 ## [0.5.0] - 2026-12-03
 
 - Require MedEx ~> 0.6.0 and RTC ~> 0.3.2; retain Opus ~> 0.4.0.

@@ -7,8 +7,8 @@
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/core/domain/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
 
-`mf_domain` 0.5.0 is a private source component composed into public `mf_exam`
-0.5.0, not a separately published package. Its pure functions determine native
+`mf_domain` 0.6.0 is a private source component composed into public `mf_exam`
+0.6.0, not a separately published package. Its pure functions determine native
 clinical eligibility and construct review plans without PostgreSQL, Phoenix or
 HTTP effects.
 

@@ -196,14 +196,13 @@ defmodule MedFabric.Domain.Review do
 
   defp observations(_, _, _, _), do: {:ok, []}
 
-  def counter(s) when is_binary(s) and byte_size(s) in 1..19 do
-    if Regex.match?(~r/\A(?:0|[1-9][0-9]*)\z/, s) and
-         String.to_integer(s) <= 9_223_372_036_854_775_807,
-       do: {:ok, String.to_integer(s)},
-       else: {:error, :invalid_counter}
+  @doc "Parse a canonical wire/receipt coordinate without a signed SQL cast."
+  def counter(s) do
+    case MedEx.Serialization.parse_uint64(s) do
+      {:ok, n} -> {:ok, n}
+      _ -> {:error, :invalid_counter}
+    end
   end
-
-  def counter(_), do: {:error, :invalid_counter}
 
   defp uint(s) do
     case counter(s) do

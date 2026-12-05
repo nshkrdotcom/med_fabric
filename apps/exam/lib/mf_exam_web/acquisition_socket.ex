@@ -622,6 +622,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp resolve_bind(s, %{"binding" => b, "lease" => lease}) do
     with {:ok, generation} <- Review.counter(b["generation"]),
+         true <- generation in 1..0x7FFFFFFFFFFFFFFF,
          true <- is_binary(lease) do
       bind = %{
         id: b["acquisition"],

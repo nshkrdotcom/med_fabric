@@ -1,64 +1,128 @@
-# Engineering handoff — Fabric 0.5.0 source implementation
+# Engineering handoff — MedEx 0.7.0 / Med Fabric 0.6.0 reliability candidate
 
-This file supersedes the preceding release-train handoff. Use the committed
-source, current release matrix and actual local evidence. The source has been compiled and tested on Elixir/OTP and PostgreSQL 18.
-Full release qualification remains open.
+## 1. Executive assessment and release disposition
 
-## Work completed in source
+**Release refused. Partial source implementation; not compiled, runtime tested or qualified.** The current candidate changes bounded canonical decoding, immutable publication, a raw descriptor offset guard, receipt counter handling and operator-stop reserve charging. It retains substantial baseline Store, OTP, recovery, device, FHIR and Preview mechanisms that do not meet the target reliability specification. Do not operate clinically or treat these versions as publishable releases. Historical implementation ledgers and evidence apply to earlier source identities only. No new qualification receipt, dependency lock, database fingerprint, package archive, measured latency or physical approval is claimed.
 
-P0 recorded the exact parent trees and preserved historical refs. P1/P2 adopt
-MedEx's shared signal/observation/planner/binder and strict UID/root capability;
-the duplicate Exam and Handheld UID modules are removed. P3 injects control
-admission and routes managed reads through the effect pool. P4 adds request-owned
-playback capacity, same-FD bounded manifest reads, absolute finalizer deadlines,
-reconciliation and reuse of proved unused settlement fences. P5 requires RTC
-0.3.2 and implements Preview/Gateway close budgets and physical cleanup proof.
-P6 fixes explicit-context expiry and adds deterministic fault tests. P7 implements
-selected/source/installed release paths, exact provenance, shared host/native
-setup, original released Opus handling and installed direct/relay media proof.
+The normative requirements are under `guides/reliability_specification/` (chapters 01–15). The current obligation ledger is `guides/reliability_implementation_status.md`; it supersedes historical completion statements in both `IMPLEMENTATION_LEDGER.md` files. The ledger inventories all 30 findings, WP0–WP6, integration boundaries, 63 checklist entries, 208 acceptance cases and 17 Mix projects. The inventory is not a full engineering reconciliation. The complete source review, required implementation and test corpus are incomplete. All 208 candidate runtime acceptance cases are NOT RUN.
 
-All six public boundaries remain; Domain, Store and Interop remain private.
-Clinical policy, FHIR delivery, acquisition v3, receipt/cursor behavior, journal,
-root recovery, Handheld spool and the original regression corpus are retained.
-SQL, SVG, golden bytes and the three browser JS bytes are unchanged. Asset
-revision is 0.5.0; the JS SHA-256 pins remain their actual existing values.
+## 2. Architecture and implementation changes
 
-## Evidence gates still open
+### MedEx
 
-- Store and Exam use bounded six-argument manifest reads. The maximum-size
-  fixture and slow HTTP readers must still demonstrate successful promotion,
-  capture progress, backend cost and request lifetime at production deadlines.
-- Opus remains at 0.4.0. The busy-port driver measured an ERTS refusal.
-  The real single-flight encoder stall test exercised an accepted submission.
-  These observations cover different paths.
-- Feed and Gateway now use bounded ETS slots with permanent concurrency tests.
-  Installed native teardown, Chromium, TURN, physical ENOSPC and long soaks
-  remain release evidence requirements.
+- `core/med_core/lib/med_ex/canonical_json.ex`: replace decode/1 with decode/2 and a limit-map constructor, `limits/2`. Before JSON allocation scan bytes, depth, object/array separators, containers, scalar values and object keys. Canonical replay still rejects malformed grammar, duplicate keys and noncanonical representations. Identified direct callers in receipt, serialization, journal, index, Fabric and regression tests now supply explicit limits. The byte format remains MEJ1. The implementation has conservative ceilings, not a demonstrated exact bound for every maximum legal nested document. Validate all positive maxima, scanner allocation behavior and semantic vectors before acceptance; confirm alias/import/capture/pipeline and dynamic call coverage with the compiler.
+- `core/med_capture/lib/med_ex/storage/{objects,file}.ex`: shared `Storage.File.install_immutable/4` with explicit byte bound and staging namespace. Require a private owned directory; stage exclusive bytes, sync and check close before hard-link publication; check final directory sync/close; exact existing object retry checks same-FD identity and bytes, syncs and checks close without staging another object. Conflict never replaces evidence. Pre-link failures and uncertain post-link outcomes are differentiated by the helper. Cleanup of recognized staging names is separate housekeeping. The helper is used for index, manifest and spool records; existing format namespaces are retained. The SDK internal old link helper and Exam install_new implementation are removed. This is not a full checked physical-scope/retirement contract: existing read helpers, index reconciliation shortcuts, handle rollover and close state require review. Some host callers still map errors conservatively to unknown. A close failure before link is conservatively unknown; actual FD retirement requires the unresolved ownership work.
+- `storage/file.ex`: verify raw current descriptor offset before admitted append, preserve post-write extent guard. `storage_v4_test.exs` splits displacement before and after the final check, using a hook armed after open. Existing native/stamp checks are preserved: H1 is not fully implemented. External stat processes and the old rollover/retirement contract remain. Do not infer boundary-only hashing or a valid warm successor proof from this change.
+- `core/med_core/test/canonical_json_test.exs`, `core/med_capture/test/immutable_install_test.exs`, `storage_v4_test.exs`: add limits/escape/malformed regression cases, pre-sync and post-link injection, exact retry/conflict/symlink cases and descriptor displacement coverage. These are authored tests, not executed proof. Real write/close/dirsync/ENOSPC/crash cut tests and all legal maxima still required.
 
-## Entry points
+### Fabric
 
-Read [release and host setup](guides/releasing_exam.md) and
-[resource qualification](guides/resource_qualification.md). The actual launcher
-is `bash ops/qualify_release.sh (--package NAME | --all) --evidence NEW_DIR`.
-Use `--preflight` for selected prerequisites. Selected installed runs take
-`--artifacts` and independent `--expectations`; a candidate SDK dependency needs
-its own completed `--sdk-evidence` proof and `--sdk` checkout, while original
-released upstream archives need no sibling. The SDK `verify-proof` command
-rechecks actual receipts and source/prepared/installed output identities.
-The full integrated lane keeps all six artifacts and both 1740-second soaks.
+- `apps/exam/lib/mf_exam/acquisition_manifest.ex`: use shared installer, retain exact manifest verification and parent-directory barrier. `acquisition_recovery.ex` and manifest/integration callers pass explicit decoder limits. Does not implement S1 sealed layout selection or durable finalizer arm.
+- `apps/handheld/lib/mf_handheld/spool.ex` and `spool/plan.ex`: checked immutable publication of spool record and checked close before mutable metadata rename; explicit decoder bounds. Existing identity order, reservation, cold-service and metadata/ACK recovery require full WP4 work. Do not infer checked root custody from a checked file operation.
+- `core/domain/lib/mf_domain/review.ex`: delegate unsigned counter parsing to SDK uint64 contract; new counter boundary tests. `core/store/lib/mf_store/device_commands.ex`: read receipt watermark as decimal text instead of signed SQL bigint cast, validate uint64. `acquisition_socket.ex`: explicitly restrict authority generation to positive signed 64-bit domain. End-to-end JavaScript and SQL precision cases, idempotent command/review requests and unresolved readback interlock remain incomplete.
+- `core/store/lib/mf_store/acquisition_sessions/settlement.ex`: charge operator_stop to `:settlement`, not the ordinary evidence budget. SQL lock ordering, exact retry and reserve-exhaustion integration proofs are pending. Run-aware conflict and due/token constraints remain incomplete.
+- `apps/preview/lib/mf_preview/capability.ex` and recovery paths: explicit decode limits. Optional root slot, quarantine and native retirement redesign remain incomplete. No production Opus or RTC code modified.
 
-`build_support/prepare_qualification.sh NEW_EVIDENCE` invokes this repository's
-own maintainer/Weld boundary. The detached verifier provides `expectations`,
-`inputs`, `installed`, `registry` and `with_registry` commands. Never fabricate
-locks, bundle IDs or provenance. Inspect actual installed Weld help before
-final tracking. The old version-specific launcher is removed without a wrapper.
+Significant deviations: the final schema, typed transaction lanes, root consumer ownership, finalizer scheduling, recovery and lifecycle changes, durable device identity, browser ambiguity UX, manual review/command idempotency, FHIR settlement and Preview failure domain are not completed. No alternative architecture is approved by leaving old source present. These are blockers, not optional deferred improvements. Preserve existing evidence invariants during completion; do not invent a transition reader, dual writer, automatic reset or compatibility API.
 
-`ops/installed_contracts.exs` loads actual installed modules before export checks;
-it also runs existing Handheld behavior and the physical ENOSPC suite from a
-verified consumer. `ops/browser/preview.mjs` runs direct/relay decoded-audio proof
-without Exam or PostgreSQL. Physical Exam and Handheld tests require the same
-marked, owned loop fixture as the SDK. Native default payload expectations and
-the separate private libSRTP route are both mandatory where selected.
+## 3. Versions and dependency graph
 
-See `IMPLEMENTATION_LEDGER.md` for final source-file dispositions and actual
-static checks. This is a source status document, not a qualification receipt.
+| Package | Target | Build and status |
+|---|---|---|
+| med_ex | 0.7.0 | Weld MedCore + MedCapture; new incomplete candidate |
+| med_ex_opus | 0.4.0 | Direct Mix; original released upstream, unchanged |
+| med_ex_rtc | 0.3.2 | Direct Mix; original released upstream, unchanged |
+| mf_exam | 0.6.0 | Weld private Domain + Store + Interop + Exam; new incomplete candidate |
+| mf_handheld | 0.6.0 | Direct Mix; new incomplete candidate |
+| mf_preview | 0.6.0 | Direct Mix; new incomplete candidate |
+
+Fabric root and all six app/private project VERSION files are 0.6.0; MedCore and MedCapture inherit the SDK root version. Private projects are not separately published. Exam and Handheld require med_ex ~> 0.7.0; Preview also requires Opus ~> 0.4.0 and RTC ~> 0.3.2. Source dependency selector and examples are aligned; independent tool versions are unchanged. Package versions denote intended release train only. Both release matrices have the same incomplete-candidate status. Active guides/changelogs were updated selectively; historical version references are retained as historical. Full documentation and source/package API review remains incomplete.
+
+Independent format numbers remain SDK API 3, acquisition wire v3, SQL schema 3, spool 3, capture/stream index/root/manifest 4, MEX1/MEJ1 and nine-field receipt. They are not interchangeable with package versions. The greenfield SQL baseline is unchanged; it still needs the target schema changes in-place, not migration. Current baseline SHA-256: `e06bb2c11cd9d367d22ff0b4bbe21ff959994928ba0f67866548e2d233cff132`. Store calculates its migration checksum from exact SQL bytes; recompute after required changes and bootstrap/disposable schema fingerprint tests. Exam asset revision 0.6.0; all three exact current JS SHA-256 pins checked; JS behavior is unchanged and still needs WP4 changes. Regenerate pins when changing assets.
+
+## 4. Traceability and static verification
+
+`guides/reliability_implementation_status.md` is the row-by-row inventory, including the actual source diff inventory and static output. The normative test oracles are in 09-verification; work package coverage in 11-project-plan; exact caller/result boundaries in 14-integration-contracts; checklist closure evidence in 15-decision-and-proof-checklist. Each is mandatory. R09/R19/R20/R24 and associated T89–94, T116–120, T203–205 have partial source progress, not accepted closure. Other findings and cases remain unreconciled. WP0, WP2–WP5 have substantial implementation gaps; WP1 and WP6 are partial. No implementation complete status is assigned to an entire finding or acceptance case.
+
+From Fabric run:
+
+```sh
+python3 build_support/reliability_static_audit.py --sdk /absolute/med_ex
+```
+
+Optionally pass `--messages DIRECTORY` containing the two commit messages. Current run: versions, exact matrix equality and package closure, SDK requirements, asset pins, source SQL hash and 17-project count PASS; Python AST (44), JSON (11), shell (39), JS (3), MJS (15) syntax PASS with available Python and Node 22.16.0 (not pinned Node). Simple direct decode/1, old install_new and Objects.link scans PASS. Typed Postgres substitution, Control, control_ids, control_class, database_busy, preview_slot and finish_expiry retirement checks FAIL. These lexical hits require contextual review; they are not precise call graph or absence proof. Full arity/struct/callback/warning review, native C compile, fixture regeneration, doc links, installed package inclusion and all BEAM checks NOT RUN. Installed SQL fingerprint and release acceptance BLOCKED. The nonzero audit is intentional, not a successful qualification. `git diff --check` passed in both repositories for tracked edits; it does not compile source. Static check limitations include aliases/imports/macros, command request arity, control arguments and dynamic callers; expand as the target interfaces land.
+
+## 5. Outstanding risks, assumptions and approved directions
+
+D1, D2, D4, S1 and H1 are approved implementation directions, not undecided alternatives or clinical signoffs. D1 requires acknowledged local crash and qualified power-loss RPO 0, no synchronous multi-node replication, coordinated verified off-host backups. D2 keeps explicitly interruptible browser acquisition with unknown unsent tail, no IndexedDB or Web Locks. D4 gates automatic FHIR retry and confirmation on destination-specific atomic uniqueness; unqualified unknown requires authorized positive exact remote proof. S1 needs anchored sealed-layout readiness, exact fallback full replay, deferred scrub, mandatory full on-use/offline proof. H1 needs native identity/size/offset guard at checkpoint and full bounded current chunk hash plus precise boundary stamp on roll/retire, no per-checkpoint GNU stat. Actual source realizes only a subset of these directions.
+
+D3: initial local ext4/barriers/protected SSD, 2+2+8 pool sizing, 30/45/90s custody/shutdown/service budgets from normative 01/03/10 are starting parameters, not measured service limits. Record maximum retained history, measured scrub latency, mixed-history readiness, low-headroom refusal and verified backup age/RTO with clinical/platform owners. D5: physical peripheral P/L/D, replay, reset and clock evidence remains a gate for real clinical use, not replaceable by synthetic source qualification. Existing toolchain, network, physical storage and remote destination assumptions must be verified. Source changes have not been compiled; check close/sync API semantics and raw FD ownership, hook behavior, exact max bounds, failure result mapping, use of private directory permissions, root directory barriers and stale dependencies before relying on the new helper. Fix defects rather than relaxing an oracle.
+
+## 6. Environment and preparation
+
+Use separate clean committed checkouts, private qualification account on Linux with `/proc`, GNU coreutils (`stat`, `du`), `flock --no-fork`, util-linux, Git, Bash, Python 3, jq, curl, trusted CA roots, C compiler/make/ar/pkg-config, OpenSSL 3 headers, e2fsprogs and appropriate device/loop privileges on a disposable fixture. Follow exact distro commands and service prerequisites in SDK `guides/releasing.md` and Fabric `guides/releasing_exam.md`. Pinned Erlang 29.1.2, Elixir 1.20.5-otp-29, Node 24.19.0, Hex/Rebar and Weld 0.20.3. Example setup with installed mise:
+
+```sh
+mise install erlang@29.1.2 elixir@1.20.5-otp-29 node@24.19.0
+# Activate the versions in the shell using the local mise setup.
+elixir --version
+node --version
+mix local.hex --force --if-missing
+mix local.rebar --force --if-missing
+(cd tools/maintainer && mix deps.get --check-locked)
+```
+
+PostgreSQL 18 bindir (`MED_FABRIC_PG_BINDIR` absolute), local owned Docker socket and exact preloaded HAPI image digest in release matrix; real Chromium/browser npm dependencies; Coturn 4.19.2; Opus 1.5.2 source + shared decoder; libSRTP 2.7.0 private source route and pinned precompiled native payload. Follow actual source pins, environments and capability checks, not guessed substitute versions. From the owning checkout use `python3 build_support/host_inputs.py prepare opus`, `prepare opus-decoder`, `prepare libsrtp`, `prepare srtp-prebuilt`, `prepare coturn`; review/apply printed private paths. Check exact checksums/ABI/functional probes. Failure means stop and repair prerequisites. Keep private evidence outside source.
+
+For source work Fabric `.mix_sources.json` is the sole local selector, with e.g. `{"med_ex":{"path":"/absolute/med_ex"}}` (optionally selected extension paths). Validate project identity/version using `config/sources.exs` and its tests. Do not ship a local selector in installed output. Default dependencies use Hex. The candidate SDK is not a published Hex release. Use source selector or authenticated private staged registry; never use stale lock as candidate proof. Existing legitimate locks are retained, including prior MedEx pins. Regenerate and inspect actual dependencies in every affected project using supported setup/dependency resolution; then verify `--locked` with genuine current locks. Verify pinned driver DBConnection 2.10.3/Postgrex 0.23.0 and Req 0.7.5/Finch 0.25.0 from actual locks; if resolution differs, stop and reconcile the experiment plan. Never hand-edit checksums or downgrade transport trust.
+
+## 7. Ordered verification and correction runbook
+
+Source implementation must be finished first: complete WP0 lock/DML/call graph, target schema and typed API with callers, SDK scope and retirement, Exam supervision and recovery, device identities, FHIR and optional sidecar work. Use 11-project-plan order and 14-integration-contracts as mandatory source review, including each test fixture. Correct discovered defects in either repository; commit the correction and invalidate evidence tied to old source. Do not alter test expectations merely to accept a failure.
+
+1. Run static audit above; resolve genuine obsolete mechanisms, reconcile every reported lexical exception, review all 17 projects and exact legal maximum decoder/record/index/manifest bodies. Expect exit 0 after full audit expansion and target implementation; current exit 1 is a release blocker. Complete scope review including changed APIs, captures, imports, macros and warnings.
+2. In SDK then Fabric, with native prerequisites and appropriate selector/registry: `mix setup`, `mix quality`. Both root CLI definitions declare the commands via workspace tooling; the existing release guides specify them. Inspect installed Blitz task help and emitted project plan to verify exact phase execution (not established without BEAM). `mix quality --project PATH` and `mix test --project PATH -- TEST_ARGS` select projects. Run each of 17 Mix projects independently including examples and maintainers. For standalone project phases use `mix deps.get`, `mix format --check-formatted`, `mix compile --warnings-as-errors`, `mix test`; where the project declares Credo, Dialyxir and ExDoc, run `mix credo --strict`, `mix dialyzer`, `mix docs`. Use project-supported tasks/options and env; ensure all required lint/docs/analysis gates actually run rather than assume aggregate task coverage. Fix formatting, compiler warnings, missing exports or invalid docs; repeat tests after correction. Once locks genuine use `mix setup --locked` and `mix quality --release` as documented.
+3. Run WP0 experiments against exact pinned driver/transport and disposable PG18: unsafe GUC overrides, reconnect every pool connection, checkout/queue:false and caller death, before-callback/after-entry failure, rollback vs lost commit reply, row-lock contention and urgent lane progress. Independent SQL readback and effect markers, not exception-name inference, are oracle. Exercise Req/Finch timeout, redirect/retry behavior and lease minimum; real HTTP target and socket observer. Normative 03/08/09 specify cut and outcome for T01–15, T100–110, T139–144, T160–162, T169–176, T190. No complete new experiment harness currently implemented; create the missing fixtures before qualification. Failure invalidates result taxonomy or deadline proof; correct the corresponding API before proceeding.
+4. OTP lifecycle experiments per 04/05/09 and 14: kill root/caller/worker/scheduler/pool, exhaust sibling and aggregate parent restart intensity, verify one_for_all scheduler/task drainage, actual monitors and retained handles, structural rest_for_one recovery, reverse shutdown and one recovered-epoch runtime bind before Endpoint. Independent PID/FD/lock and DB evidence. Reject any live old listener, orphan effect, lost close proof, sticky slot or same-epoch rebinding. Implement missing lifecycle fixtures and retest. T193–208 include the additional cross-boundary cuts.
+5. Run service integration, browser, source and installed regressions using existing `ops/qualify_release.sh`, `ops/qc_sources.sh`, `ops/qc_services.sh`, `ops/installed_contracts.exs`, `ops/verify_browser.sh`, SDK `build_support/qualify_ecosystem.sh` as orchestrated in the release guides. Do not substitute ad-hoc successful mocks for actual lanes. Verify all T01–T208 independently against 09 pass oracle; missing new acceptance harness is a blocker, not a skip. Cross-repository direct calls, all six consumer roles and all 17 source projects must pass. Record actual commands, stdout/stderr, source identity and environment in private evidence.
+
+## 8. Durability, recovery and physical qualification
+
+Use exact fixtures, preflight and independent oracles in normative 09 and 10, and `guides/resource_qualification.md` and release guides. These procedures are not completed by a syntax check. A source/test gap must be implemented before a run can prove the target. For each destructive drill use disposable storage and verified independent expected bytes; never use clinical/production roots.
+
+| Procedure and purpose | Required observation / failure follow-up |
+|---|---|
+| ENOSPC: use owned marked ext4 loop fixture via documented `--enospc-root` or launcher-created fixture (`ops/with_enospc_fixture.sh`); cut at write/sync/close/link/rename/dirsync, reserve/terminal boundaries. | Every ACK survives; correct refusal vs unknown, recognized temp handling, exact retry; wrong receipt or missing evidence is release refusal. |
+| Crash and VM power cut: normative T04/T89–99/T131/T135/T191, kill at every physical and SQL acknowledgement edge with qualified barriers/cache and independent ACK ledger. | Cold exact readback/projection; no duplicate or false ACK. Lost acknowledged data rejects platform/source. |
+| Coordinated backup/restore: normative 10.4; exclude all writers, prove durable blocked commit, capture physical PG backup/WAL to exact cut plus native roots and complete authority inventory, off-host verification. Restore disposable inherently blocked deployment, full offline native/index/manifest/SQL verification and current marker before ready. | Exact authority/artifact cut, no later unblock or stale token; measure actual cut age and RTO, alert missed backup. Any mismatch stays blocked and demands investigation, not toggle/reset. |
+| S1/H1 maximum and mixed-history benchmark: normative T50–54/T95–99/T155–159/T177–187/T199–204; legal maximum objects, eligible sealed layout, unanchored and multi-fence fallback, same-size mutations, helper failures, scrub and on-use reads. | Exact anchored layout scope; full fallback and on-use/offline full proof; measured RSS/throughput/RTO and scrub age. Integrity contradiction durably inhibits; revise thresholds if not met. |
+| Native teardown: actual installed Opus/RTC child, accepted vs busy submissions, process/cgroup lifetime, real wait/reap, Chromium direct and TURN relay. | No false native retirement on Port.close/DOWN; optional failure cannot hold clinical root; sidecar failure terminates its own domain. Correct actual cleanup contract on failure. |
+| Browser: real reload, loss of create reply, reconnect, interrupted source, unknown unsent tail and exact review/command reload. | No silent continuation, local persistence subsystem or duplicate clinical effect. Durable source used when loss not acceptable. |
+| FHIR: concurrent conditional create on each real destination, exact conflict/readback, lease expiry and lost result, unqualified unknown and authorized positive proof settlement. | No retry unless qualified and exact outcome rule; no empty GET inference; immutable settlement/no unsafe budget reset. Reject destination qualification if atomic uniqueness unproved. |
+| Physical peripheral D5: actual device source identity, boot/clock/reset, P/L/D, continuity, replay/readback and interrupted linked repeat. | Record hardware-specific evidence and approvals. Synthetic source does not satisfy this; refuse clinical use until proved. |
+| Long soaks: both actual 1740-second integrated soaks, native and browser lanes per existing release runner. | Independent receipt, resource, latency and cleanup oracles with exact provenance. Short smoke test is not substitute; investigate any dropped proof or threshold failure. |
+
+Run selected/full preflight first; example from Fabric `bash ops/qualify_release.sh --all --preflight --volume /private/owned-ext4 --evidence /private/new-full-preflight`. SDK `build_support/qualify_ecosystem.sh release --all --preflight --evidence /private/new-sdk-preflight`. New private evidence directory and qualified volume must exist as required by launcher. Preflight exit 0 proves prerequisites only; exit 2 reports missing inputs, repair and rerun. Required missing WP0/acceptance harnesses still need implementation; do not invent executable procedures or success receipts for them.
+
+## 9. Packaging and release qualification
+
+Only after source completion and source gates pass, build candidate SDK first through its own `build_support/prepare_qualification.sh NEW_EVIDENCE` / maintainer Weld boundary. Use actual installed Weld help/setup/plan/project/prepare and genuine generated output/metadata; no handwritten bundles. Qualify original released Opus 0.4.0 and RTC 0.3.2 archive identities and lock-verified upstream behavior; do not rebuild differing bytes under same version. Build Exam via Fabric's own Weld maintainer and Handheld/Preview through direct Mix in registry-backed context. Order SDK and qualified unchanged upstreams before Fabric dependents. Follow release guides for exact signed private registry, detached input/expectations schema and locks. No package archive or candidate lock has been generated here.
+
+Existing command forms (replace example paths with actual independent verified inputs; new evidence directories):
+
+```sh
+# SDK
+build_support/qualify_ecosystem.sh release --all --released /private/released-inputs.json --expectations /private/sdk-expectations.json --evidence /private/new-sdk
+build_support/qualify_ecosystem.sh verify-proof --evidence /private/completed-sdk-proof --artifacts /private/selected-inputs.json --expectations /private/selected-expectations.json
+# Fabric
+bash ops/qualify_release.sh --package mf_preview --artifacts /private/preview-inputs.json --expectations /private/preview-expectations.json --sdk /absolute/med_ex --sdk-evidence /private/completed-sdk-proof --evidence /private/new-preview
+bash ops/qualify_release.sh --all --released /private/released-inputs.json --volume /private/owned-ext4 --evidence /private/new-integration
+```
+
+For candidate full integration and resume use the actual invocation in `guides/releasing_exam.md` section “Focused gates, full qualification and resume”; inspect runner usage and supply exact candidate SDK proof and upstream inputs. Verify release matrix closure, all archive SHA-256s, actual locks, source/prepared/installed identities, SQL file hash and installed semantic fingerprint, exact asset hashes, native payload hashes, evidence schema/receipts and dependencies. `ops/detached_artifacts.exs` verifier exposes `expectations`, `inputs`, `installed`, `registry`, `with_registry`; follow its real arguments and release guide. Independent expectations, signed registry trust, clean detached consumer, actual loaded module origin and file/mode checks mandatory. Failure blocks package reuse and dependent proof. Re-run affected stages after source/lock/toolchain change; no stale receipt reused. Future publishing order only after authorization: med_ex 0.7.0, then mf_exam/mf_handheld/mf_preview 0.6.0; unchanged upstream releases are not republished. No publishing or tagging authorized now.
+
+## 10. Final acceptance and refusal criteria
+
+Release is blocked now. Receiving engineer must complete missing source work as well as compile, experiment and qualify. A complete, corrected candidate must reconcile every 30 finding, seven work packages, integration contract, 63 checklist entries, 208 acceptance cases and 17 Mix projects. All applicable source/runtime/installed checks must pass, exact positive outcome and independent durability oracle must be recorded, D1/D2/D4/S1/H1 accepted implementation plus actual platform/clinical signoff, measured D3 thresholds and verified coordinated restore; D5 actual physical approval before clinical use. Refuse release for any unresolved source contract, unsafe ambiguity, acknowledged loss, unknown custody, unbounded or stale permit, missing oracle, missing physical/service/native test, false proof scope, incorrect dependency/package hash, stale lock/receipt, incomplete audit, missing approvals or unqualified FHIR retry. Do not reinterpret a failed gate as a feature limitation.
+
+Ordered completion: (1) full normative review and WP0 experiments/lock graph; (2) SDK scope, retirement, H1 and sealed layout; (3) schema/Store typed lanes and all direct callers; (4) Exam recovery, lifecycle, scheduler and maintenance; (5) device/browser/clinical identities and FHIR/Preview; (6) full tests, docs, audit, version/asset/fingerprint recheck; (7) genuine source, package and detached proofs; (8) physical failure drills, mixed-history benchmark, restore, native/browser and soaks; (9) reconcile traceability, approvals and release receipts against exact source identities. Only then decide release. No source change or qualification gap is waived by a package version number.

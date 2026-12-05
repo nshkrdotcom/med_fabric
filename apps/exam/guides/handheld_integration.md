@@ -1,6 +1,6 @@
 # Handheld integration
 
-Exam 0.5.0 and Handheld 0.5.0 use `medfabric.acquisition.v3` and SDK API
+Exam 0.6.0 and Handheld 0.6.0 use `medfabric.acquisition.v3` and SDK API
 revision 3.
 The binary sample frame remains MEX1 revision 1 with its fixed 48-byte header.
 No older control, schema, artifact or spool reader is retained.

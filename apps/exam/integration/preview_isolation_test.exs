@@ -107,7 +107,7 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
       )
 
     {:ok, bytes} = Base.url_decode64(body, padding: false)
-    {:ok, claims} = MedEx.CanonicalJSON.decode(bytes)
+    {:ok, claims} = MedEx.CanonicalJSON.decode(bytes, MedEx.CanonicalJSON.limits(2048, 25))
 
     assert String.to_integer(claims["expires_at_ms"]) - String.to_integer(claims["issued_at_ms"]) ==
              snapshot.preview_remaining_ms

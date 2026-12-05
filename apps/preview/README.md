@@ -11,15 +11,15 @@
   <a href="https://hexdocs.pm/mf_preview/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_preview HexDocs documentation" /></a>
 </p>
 
-> **Release stability.** `mf_preview` 0.5.0 consolidates the isolated
+> **Release stability.** `mf_preview` 0.6.0 consolidates the isolated
 > monitoring, capability-grant, and media-cleanup contract into a stable
 > interface; major breaking changes are expected to be significantly less
 > frequent going forward.
 
-`mf_preview` 0.5.0 provides optional, lossy live monitoring of an examination.
+`mf_preview` 0.6.0 provides optional, lossy live monitoring of an examination.
 Run it in a separate OS BEAM without access to clinical databases, evidence
 roots or source queues. It uses `med_ex_opus ~> 0.4.0` for encoding,
-`med_ex_rtc ~> 0.3.2` for WebRTC and `med_ex ~> 0.6.0` for technical contracts.
+`med_ex_rtc ~> 0.3.2` for WebRTC and `med_ex ~> 0.7.0` for technical contracts.
 It has no recording authority.
 
 ## Runtime and authority

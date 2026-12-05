@@ -10,7 +10,7 @@ defmodule MedFabric.Exam.ManifestBodyMeasurement do
 
   def run(args) do
     {kind, bytes} = input(Enum.reject(args, &(&1 == "--")))
-    {:ok, value} = CanonicalJSON.decode(bytes)
+    {:ok, value} = CanonicalJSON.decode(bytes, CanonicalJSON.limits(67_108_864, 32_000_000))
     true = byte_size(bytes) <= @file_limit
     {:ok, _} = Application.ensure_all_started(:postgrex)
     {:ok, db} = Postgres.start_link(url: System.fetch_env!("DATABASE_URL"), pool_size: 1)
@@ -117,7 +117,7 @@ defmodule MedFabric.Exam.ManifestBodyMeasurement do
 
   defp input(["--manifest", path]) do
     bytes = File.read!(path)
-    {:ok, %{"schema" => "medfabric.acquisition-manifest.v4"}} = CanonicalJSON.decode(bytes)
+    {:ok, %{"schema" => "medfabric.acquisition-manifest.v4"}} = CanonicalJSON.decode(bytes, CanonicalJSON.limits(67_108_864, 32_000_000))
     {"supplied_v3_manifest; physical authority must be verified by the release harness", bytes}
   end
 
