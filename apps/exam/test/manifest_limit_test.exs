@@ -17,9 +17,16 @@ defmodule MedFabric.Exam.ManifestLimitTest do
       )
 
     context = %{artifact_dir: root, root_owner: owner}
-    path = AcquisitionManifest.manifest_path(context, "acq", String.duplicate("0", 64))
-    File.mkdir_p!(Path.dirname(path))
-    {:ok, fd} = :file.open(path, [:write, :raw, :binary, :exclusive])
+    bytes = MedEx.CanonicalJSON.encode(%{"test" => "manifest"})
+    digest = MedEx.Serialization.sha256(bytes)
+    path = AcquisitionManifest.manifest_path(context, "acq", digest)
+    dir = Path.dirname(path)
+    File.mkdir_p!(dir)
+    File.chmod!(Path.dirname(dir), 0o700)
+    File.chmod!(dir, 0o700)
+    File.write!(path, bytes)
+    assert {:ok, ^bytes} = AcquisitionManifest.read_manifest(context, "acq", digest)
+    {:ok, fd} = :file.open(path, [:read, :write, :raw, :binary])
 
     try do
       {:ok, 67_108_864} = :file.position(fd, 67_108_864)
@@ -29,6 +36,6 @@ defmodule MedFabric.Exam.ManifestLimitTest do
     end
 
     assert {:error, :unsafe_manifest} =
-             AcquisitionManifest.read_manifest(context, "acq", String.duplicate("0", 64))
+             AcquisitionManifest.read_manifest(context, "acq", digest)
   end
 end

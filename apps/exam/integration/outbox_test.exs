@@ -183,12 +183,17 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     refute next.attempt_id == claim.attempt_id
   end
 
-  test "signed production audit resolves the exact committed attempt without replay", %{tmp_dir: root} do
+  test "signed production audit resolves the exact committed attempt without replay", %{
+    tmp_dir: root
+  } do
     c = F.context(root)
     id = intent(c, false)
     assert {:ok, claim} = Deliveries.claim_delivery(c.db, id)
     assert {:ok, _} = Deliveries.before_dispatch(c.db, claim)
-    assert {:ok, "unresolved"} = Deliveries.record_attempt_outcome(c.db, claim, {:unknown, :timeout})
+
+    assert {:ok, "unresolved"} =
+             Deliveries.record_attempt_outcome(c.db, claim, {:unknown, :timeout})
+
     assert {:ok, "unresolved"} = reconcile(c, id, {:matched, "Observation/one"})
     assert {:ok, snapshot} = Deliveries.reconciliation_snapshot(c.db, id)
     {public, private} = :crypto.generate_key(:eddsa, :ed25519)
@@ -196,34 +201,82 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     settings = [
       {:mf_store, :delivery_settlement_verifier, MedFabric.Exam.DestinationAudit},
       {:mf_store, :delivery_settlement_operators, ["clinician"]},
-      {:mf_exam, :destination_audit_authorities, %{claim.destination => %{public_key: public, qualification_ref: "fixture-qualified"}}}
+      {:mf_exam, :destination_audit_authorities,
+       %{claim.destination => %{public_key: public, qualification_ref: "fixture-qualified"}}}
     ]
-    prior = Enum.map(settings, fn {app, key, _} -> {app, key, Application.fetch_env(app, key)} end)
+
+    prior =
+      Enum.map(settings, fn {app, key, _} -> {app, key, Application.fetch_env(app, key)} end)
+
     on_exit(fn ->
       Enum.each(prior, fn
         {app, key, {:ok, value}} -> Application.put_env(app, key, value)
         {app, key, :error} -> Application.delete_env(app, key)
       end)
     end)
+
     Enum.each(settings, fn {app, key, value} -> Application.put_env(app, key, value) end)
 
     statement = %{
-      "format" => "medfabric.destination-audit.v1", "qualification_ref" => "fixture-qualified",
-      "delivery_id" => id, "destination" => claim.destination, "observation" => claim.observation,
-      "identifier_system" => claim.identifier_system, "identifier_value" => claim.identifier_value,
-      "fingerprint" => claim.fingerprint, "attempt_id" => claim.attempt_id, "token" => claim.token,
-      "result_ordinal" => snapshot.ordinal, "history_ordinal" => snapshot.ordinal,
-      "outcome" => "matched", "remote_ref" => "Observation/one", "audit_ref" => "audit-fixture-final",
-      "finality" => "committed_no_late_effect", "remote_count" => 1
+      "format" => "medfabric.destination-audit.v1",
+      "qualification_ref" => "fixture-qualified",
+      "delivery_id" => id,
+      "destination" => claim.destination,
+      "observation" => claim.observation,
+      "identifier_system" => claim.identifier_system,
+      "identifier_value" => claim.identifier_value,
+      "fingerprint" => claim.fingerprint,
+      "attempt_id" => claim.attempt_id,
+      "token" => claim.token,
+      "result_ordinal" => Integer.to_string(snapshot.ordinal),
+      "history_ordinal" => Integer.to_string(snapshot.ordinal),
+      "outcome" => "matched",
+      "remote_ref" => "Observation/one",
+      "audit_ref" => "audit-fixture-final",
+      "finality" => "committed_no_late_effect",
+      "remote_count" => "1"
     }
+
     bytes = MedEx.CanonicalJSON.encode(statement)
-    sig = :crypto.sign(:eddsa, :none, "medfabric.destination-audit.v1\n" <> bytes, [private, :ed25519])
+
+    sig =
+      :crypto.sign(:eddsa, :none, "medfabric.destination-audit.v1\n" <> bytes, [private, :ed25519])
+
     evidence = %{"statement" => Base.encode64(bytes), "signature" => Base.encode64(sig)}
-    assert {:error, _} = MedFabric.Exam.settle_delivery("other", id, claim.attempt_id, "clinician", evidence, c)
+
+    assert {:error, _} =
+             MedFabric.Exam.settle_delivery(
+               "other",
+               id,
+               claim.attempt_id,
+               "clinician",
+               evidence,
+               c
+             )
+
     assert {:error, :settlement_proof_unavailable} =
              Deliveries.settle_attempt(c.db, id, claim.attempt_id, "patient", evidence)
-    assert {:ok, "confirmed"} = MedFabric.Exam.settle_delivery("encounter", id, claim.attempt_id, "clinician", evidence, c)
-    assert {:ok, "confirmed"} = MedFabric.Exam.settle_delivery("encounter", id, claim.attempt_id, "clinician", evidence, c)
+
+    assert {:ok, "confirmed"} =
+             MedFabric.Exam.settle_delivery(
+               "encounter",
+               id,
+               claim.attempt_id,
+               "clinician",
+               evidence,
+               c
+             )
+
+    assert {:ok, "confirmed"} =
+             MedFabric.Exam.settle_delivery(
+               "encounter",
+               id,
+               claim.attempt_id,
+               "clinician",
+               evidence,
+               c
+             )
+
     assert {:ok, %{status: "confirmed", remote_ref: "Observation/one"}} = Deliveries.get(c.db, id)
     assert length(history(c, id)) == 4
     assert {:error, _} = Deliveries.claim_delivery(c.db, id)

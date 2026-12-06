@@ -18,22 +18,33 @@ defmodule MedFabric.Exam.DestinationAudit do
       when map_size(evidence) == 2 and is_binary(encoded) and is_binary(signature) and
              byte_size(encoded) <= 22_000 and byte_size(signature) == 88 do
     with {:ok, key, qualification} <- trust(delivery.destination),
-         {:ok, bytes} <- Base.decode64(encoded),
-         true <- byte_size(bytes) in 1..@max_statement and Base.encode64(bytes) == encoded,
-         {:ok, sig} <- Base.decode64(signature),
-         true <- byte_size(sig) == 64 and Base.encode64(sig) == signature,
-         true <- :crypto.verify(:eddsa, :none, @domain <> bytes, sig, [key, :ed25519]),
-         {:ok, statement} <- CanonicalJSON.decode(bytes, CanonicalJSON.limits(@max_statement, 128)),
-         true <- is_map(statement) and Enum.sort(Map.keys(statement)) == Enum.sort(@statement_fields),
+         {:ok, bytes} <- signed_bytes(encoded, signature, key),
+         {:ok, statement} <-
+           CanonicalJSON.decode(bytes, CanonicalJSON.limits(@max_statement, 128)),
+         true <-
+           is_map(statement) and Enum.sort(Map.keys(statement)) == Enum.sort(@statement_fields),
          true <- CanonicalJSON.encode(statement) == bytes,
          true <- statement["format"] == "medfabric.destination-audit.v1",
          true <- statement["qualification_ref"] == qualification,
          true <- Map.take(statement, @bindings) == bindings(delivery, attempt_id),
-         true <- is_binary(delivery.resource_bytes) and
-                   Serialization.sha256(delivery.resource_bytes) == delivery.fingerprint,
+         true <-
+           is_binary(delivery.resource_bytes) and
+             Serialization.sha256(delivery.resource_bytes) == delivery.fingerprint,
          true <- finality?(statement),
-         true <- valid_history?(statement) do
-      {:ok, Map.put(Map.take(statement, @proof_fields), "evidence_digest", Serialization.sha256(@domain <> bytes))}
+         true <- text?(statement["token"]) and text?(statement["audit_ref"]),
+         {:ok, result} <- ordinal(statement["result_ordinal"]),
+         {:ok, history} <- ordinal(statement["history_ordinal"]),
+         true <- history >= result do
+      proof =
+        statement
+        |> Map.take(@proof_fields)
+        |> Map.merge(%{
+          "result_ordinal" => result,
+          "history_ordinal" => history,
+          "evidence_digest" => Serialization.sha256(@domain <> bytes)
+        })
+
+      {:ok, proof}
     else
       _ -> {:error, :settlement_proof_unavailable}
     end
@@ -45,13 +56,26 @@ defmodule MedFabric.Exam.DestinationAudit do
 
   def verify(_, _, _), do: {:error, :settlement_proof_unavailable}
 
+  defp signed_bytes(encoded, signature, key) do
+    with {:ok, bytes} <- Base.decode64(encoded),
+         true <- byte_size(bytes) in 1..@max_statement and Base.encode64(bytes) == encoded,
+         {:ok, sig} <- Base.decode64(signature),
+         true <- byte_size(sig) == 64 and Base.encode64(sig) == signature,
+         true <- :crypto.verify(:eddsa, :none, @domain <> bytes, sig, [key, :ed25519]) do
+      {:ok, bytes}
+    else
+      _ -> {:error, :invalid_audit_signature}
+    end
+  end
+
   defp trust(destination) when is_binary(destination) do
     case Application.get_env(:mf_exam, :destination_audit_authorities, %{})[destination] do
       %{public_key: key, qualification_ref: ref}
       when is_binary(key) and byte_size(key) == 32 and is_binary(ref) and byte_size(ref) in 1..256 ->
         {:ok, key, ref}
 
-      _ -> {:error, :unqualified_audit_authority}
+      _ ->
+        {:error, :unqualified_audit_authority}
     end
   end
 
@@ -69,18 +93,35 @@ defmodule MedFabric.Exam.DestinationAudit do
     }
   end
 
-  defp finality?(%{"outcome" => "matched", "finality" => "committed_no_late_effect",
-                  "remote_count" => 1, "remote_ref" => ref}), do: text?(ref)
-  defp finality?(%{"outcome" => "noncommitted", "finality" => "noncommit_final",
-                  "remote_count" => 0, "remote_ref" => nil}), do: true
+  defp finality?(%{
+         "outcome" => "matched",
+         "finality" => "committed_no_late_effect",
+         "remote_count" => "1",
+         "remote_ref" => ref
+       }),
+       do: text?(ref)
+
+  defp finality?(%{
+         "outcome" => "noncommitted",
+         "finality" => "noncommit_final",
+         "remote_count" => "0",
+         "remote_ref" => nil
+       }),
+       do: true
+
   defp finality?(_), do: false
 
-  defp valid_history?(s) do
-    text?(s["token"]) and text?(s["audit_ref"]) and
-      is_integer(s["result_ordinal"]) and s["result_ordinal"] > 0 and
-      is_integer(s["history_ordinal"]) and s["history_ordinal"] >= s["result_ordinal"] and
-      s["history_ordinal"] <= 9_223_372_036_854_775_807
+  # MEJ1 signs strings; Store's locked history comparison uses integer ordinals.
+  defp ordinal(value) when is_binary(value) and byte_size(value) in 1..19 do
+    with {number, ""} when number in 1..9_223_372_036_854_775_807 <- Integer.parse(value),
+         true <- Integer.to_string(number) == value do
+      {:ok, number}
+    else
+      _ -> :error
+    end
   end
+
+  defp ordinal(_), do: :error
 
   defp text?(value), do: is_binary(value) and byte_size(value) in 1..1024
 end
