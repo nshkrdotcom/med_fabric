@@ -482,43 +482,6 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     end
   end
 
-  @doc "Capture a quiesced authority inventory only after every artifact agrees with its current durable SQL projection."
-  def inventory(context) do
-    with_catalog(context, fn proof ->
-      with {:ok, inventory} <- Recovery.inventory(context.db),
-           {:ok, _} <- Recovery.inspect_inventory(inventory.bytes, inventory.digest),
-           :ok <- validate_projection(context, proof) do
-        {:ok, inventory}
-      end
-    end)
-  end
-
-  @doc "Compare the legacy aggregate diagnostic under root and stream gates; never resume service."
-  def verify_aggregate(context, bytes, digest) do
-    with {:ok, _} <- Recovery.inspect_inventory(bytes, digest) do
-      with_catalog(context, fn proof ->
-        Recovery.verify_aggregate(context.db, bytes, digest, proof)
-      end)
-    end
-  end
-
-  defp with_catalog(context, fun) do
-    with {:ok, catalog} <- Recovery.artifact_catalog(context.db),
-         {:ok, %{root: root, token: token}} <-
-           RootAuthority.request(context.root_owner, context.artifact_dir),
-         {:ok, held} <- gates(context, catalog) do
-      result =
-        with :ok <- namespace(context, catalog),
-             do: catalog_proof(context, catalog, root, token, fun)
-
-      Enum.each(held, &settle_gate(context, &1, result))
-
-      result
-    end
-  catch
-    :exit, _ -> {:error, :recovery_effect_unknown}
-  end
-
   defp settle_gate(context, key, {:ok, _}), do: DeviceRootLock.release(context.root_owner, key)
   defp settle_gate(context, key, _), do: DeviceRootLock.poison(context.root_owner, key)
 
@@ -686,41 +649,6 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
       _ ->
         {:error, :untrusted_artifact_inventory}
     end
-  end
-
-  defp validate_projection(context, proof) do
-    with {:ok, catalog} <- Recovery.artifact_catalog(context.db) do
-      expected = Enum.sort_by(Enum.reject(catalog.attempts, &is_nil(&1.receipt)), & &1.fence)
-      found = Enum.sort_by(proof.prefixes, & &1.fence)
-
-      if length(expected) == length(found) and
-           Enum.all?(Enum.zip(expected, found), &same_projected_prefix?/1),
-         do: :ok,
-         else: {:error, :artifact_catalog_changed}
-    end
-  end
-
-  defp same_projected_prefix?({attempt, prefix}) do
-    attempt.fence == prefix.fence and Receipt.exact_prefix?(attempt.receipt, prefix.receipt) and
-      (attempt.state != "terminal" or
-         (prefix.sealed and attempt.index_digest == prefix.index_digest))
-  end
-
-  defp catalog_proof(context, catalog, root, token, fun) do
-    with {:ok, prefixes} <- prefixes(context, catalog.attempts),
-         {:ok, manifests} <- manifests(context, catalog.manifests) do
-      proof = %{
-        root: root,
-        root_owner: context.root_owner,
-        root_token: token,
-        prefixes: prefixes,
-        manifests: manifests
-      }
-
-      fun.(proof)
-    end
-  catch
-    :exit, _ -> {:error, :recovery_effect_unknown}
   end
 
   defp recover_known_prefix(context, attempt, found, dir) do

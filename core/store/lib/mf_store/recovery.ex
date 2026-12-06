@@ -3,8 +3,7 @@ defmodule MedFabric.Store.Recovery do
   Checksummed current-revision recovery inventory. Missing later native facts never become an
   operator-approved absence.
   """
-  alias MedEx.{CanonicalJSON, Receipt, Serialization}
-  alias MedEx.Storage.RootAuthority
+  alias MedEx.{CanonicalJSON, Serialization}
   alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedFabric.Store.Postgres
   @maximum_inventory 268_435_456
@@ -29,62 +28,6 @@ defmodule MedFabric.Store.Recovery do
       {:error, :invalid_cut_point}
     end
   end
-
-  @doc """
-  Capture the complete quiesced authority catalog to preserve with a current DB/WAL backup;
-  never a claim that an older backup is current.
-  """
-  def inventory(db) do
-    S.write(db, fn tx ->
-      [[uuid, revision, migration, state]] =
-        S.rows(
-          tx,
-          "SELECT deployment_uuid::text,revision,migration_sha256,recovery_state FROM " <>
-            "deployment_identity WHERE singleton FOR UPDATE",
-          []
-        )
-
-      unless state == "blocked", do: S.abort(tx, :admissions_must_be_blocked)
-      require_quiesced!(tx)
-      [[lsn]] = S.rows(tx, "SELECT pg_current_wal_lsn()::text", [])
-
-      value = %{
-        "schema" => "medfabric.recovery-inventory.v3",
-        "scope" => "whole_deployment",
-        "deployment_uuid" => uuid,
-        "revision" => to_string(revision),
-        "migration_sha256" => migration,
-        "cut_point" => lsn,
-        "catalog" => catalog(tx)
-      }
-
-      bytes = CanonicalJSON.encode(value)
-      if byte_size(bytes) > @maximum_inventory, do: S.abort(tx, :inventory_capacity)
-      %{bytes: bytes, digest: Serialization.sha256(bytes), cut_point: lsn}
-    end)
-  end
-
-  def inspect_inventory(bytes, digest)
-      when is_binary(bytes) and byte_size(bytes) <= @maximum_inventory do
-    with true <- Serialization.sha256(bytes) == digest,
-         {:ok,
-          %{
-            "schema" => "medfabric.recovery-inventory.v3",
-            "scope" => "whole_deployment",
-            "revision" => "3"
-          } = value} <-
-           CanonicalJSON.decode(bytes, CanonicalJSON.limits(@maximum_inventory, 64_000_000)),
-         true <-
-           Enum.sort(Map.keys(value)) ==
-             ~w(catalog cut_point deployment_uuid migration_sha256 revision schema scope),
-         true <- CanonicalJSON.encode(value) == bytes and lsn?(value["cut_point"]) do
-      {:ok, value}
-    else
-      _ -> {:error, :invalid_authority_inventory}
-    end
-  end
-
-  def inspect_inventory(_, _), do: {:error, :invalid_authority_inventory}
 
   @doc """
   Read the explicit artifact identities needed by the host to obtain actual recovery proofs
@@ -294,52 +237,6 @@ defmodule MedFabric.Store.Recovery do
 
   defp require_catalog_mode!(_, _), do: :ok
 
-  @doc """
-  Diagnostic aggregate comparison only. Numeric WAL LSN and a catalog match do not
-  establish a native backup cut or exclusive writer custody. Never unblock a restore.
-  """
-  def verify_aggregate(db, bytes, digest, proof) do
-    with {:ok, inventory} <- inspect_inventory(bytes, digest), :ok <- root_proof(proof) do
-      S.write(db, fn tx ->
-        verify_aggregate_inventory(tx, inventory, digest, proof)
-      end)
-    end
-  end
-
-  defp verify_aggregate_inventory(tx, inventory, digest, proof) do
-    [[uuid, cut, state, migration]] =
-      S.rows(
-        tx,
-        "SELECT deployment_uuid::text,restored_cut_point,recovery_state,migration_sha256 FROM " <>
-          "deployment_identity WHERE singleton FOR UPDATE",
-        []
-      )
-
-    unless state == "blocked" and inventory["deployment_uuid"] == uuid and
-             inventory["migration_sha256"] == migration and lsn?(cut),
-           do: S.abort(tx, :restore_identity_conflict)
-
-    unless S.rows(tx, "SELECT $1::text::pg_lsn >= $2::text::pg_lsn", [
-             inventory["cut_point"],
-             cut
-           ]) == [
-             [true]
-           ],
-           do: S.abort(tx, :authority_precedes_restored_cut_point)
-
-    require_quiesced!(tx)
-
-    unless catalog(tx) == inventory["catalog"],
-      do: S.abort(tx, :missing_or_changed_post_cut_point_facts)
-
-    verify_artifacts!(tx, proof)
-    unless root_proof(proof) == :ok, do: S.abort(tx, :root_ownership_unverified)
-
-    # Until native backup/timeline identity and offline writer exclusion are
-    # established, a matching diagnostic is not restore authority.
-    digest
-  end
-
   defp require_quiesced!(tx) do
     unless S.rows(
              tx,
@@ -357,43 +254,7 @@ defmodule MedFabric.Store.Recovery do
            do: S.abort(tx, :effects_not_settled)
   end
 
-  # Intermediate exact semantic row catalog. The remaining bounded streaming
-  # file and native backup cut proof must replace this aggregate envelope before
-  # release. No secret or clinical payload is emitted into the inventory itself.
-  defp catalog(tx) do
-    bounded_catalog!(tx)
-
-    queries = authority_queries()
-
-    tables =
-      Map.new(queries, fn {name, key_length, query} ->
-        records =
-          Enum.map(S.rows(tx, query, []), fn row ->
-            %{
-              "key_sha256" => row_digest(name, Enum.take(row, key_length)),
-              "row_sha256" => row_digest(name, row)
-            }
-          end)
-
-        {name, records}
-      end)
-
-    sequences =
-      Map.new(["acquisition_facts_ordinal_seq", "delivery_attempts_ordinal_seq"], fn name ->
-        [row] = S.rows(tx, "SELECT last_value,is_called FROM " <> name, [])
-        {name, row_digest(name, row)}
-      end)
-
-    %{
-      "tables" => tables,
-      "sequences" => sequences,
-      "normalization" =>
-        "deployment_identity.recovery_state,restored_cut_point,reconciliation_digest excluded"
-    }
-  end
-
-  # One schema-declared projection is shared by the intermediate aggregate
-  # fixture and streaming authority traversal. Keys are the ORDER BY columns.
+  # One schema-declared projection for streaming authority traversal. Keys are the ORDER BY columns.
   defp authority_queries do
     [
       {"deployment_identity", 1,
@@ -935,80 +796,6 @@ defmodule MedFabric.Store.Recovery do
 
   defp normalize(value) when is_map(value) and not is_struct(value),
     do: ["object", Map.new(value, fn {k, v} -> {k, normalize(v)} end)]
-
-  defp root_proof(%{
-         root_owner: owner,
-         root: root,
-         root_token: token,
-         prefixes: prefixes,
-         manifests: manifests
-       })
-       when is_pid(owner) and is_binary(root) and is_reference(token) and is_list(prefixes) and
-              is_map(manifests) do
-    if RootAuthority.check(owner, root, %{root: root, token: token}) == :ok,
-      do: :ok,
-      else: {:error, :root_ownership_unverified}
-  catch
-    :exit, _ -> {:error, :root_ownership_unverified}
-  end
-
-  defp root_proof(_), do: {:error, :root_ownership_unverified}
-
-  defp verify_artifacts!(tx, proof) do
-    expected =
-      S.rows(
-        tx,
-        "SELECT fence,receipt,index_digest,attempt_state FROM stream_attempts WHERE receipt " <>
-          "IS " <>
-          "NOT NULL ORDER BY fence",
-        []
-      )
-
-    prefixes = Enum.sort_by(proof.prefixes, & &1.fence)
-    unless length(prefixes) == length(expected), do: S.abort(tx, :artifact_inventory_incomplete)
-
-    Enum.zip(expected, prefixes)
-    |> Enum.each(&verify_prefix!(tx, proof, &1))
-
-    manifests =
-      S.rows(
-        tx,
-        "SELECT acquisition_id,digest,body FROM acquisition_manifests ORDER BY acquisition_id",
-        []
-      )
-
-    unless map_size(proof.manifests) == length(manifests),
-      do: S.abort(tx, :manifest_inventory_incomplete)
-
-    Enum.each(manifests, fn [id, digest, body] ->
-      bytes = proof.manifests[id]
-
-      unless is_binary(bytes) and Serialization.sha256(bytes) == digest and
-               CanonicalJSON.encode(body) == bytes,
-             do: S.abort(tx, :manifest_inventory_conflict)
-    end)
-  end
-
-  defp verify_prefix!(
-         tx,
-         proof,
-         {[fence, receipt, digest, state], %MedEx.Storage.RecoveredPrefix{} = prefix}
-       ) do
-    provenance = prefix.provenance
-
-    unless prefix.fence == fence and Receipt.exact_prefix?(receipt, prefix.receipt) and
-             (state != "terminal" or (prefix.sealed and prefix.index_digest == digest)) and
-             provenance[:scope] == :full_journal and provenance[:receipt] == prefix.receipt and
-             same_root?(provenance, proof),
-           do: S.abort(tx, :artifact_inventory_conflict)
-  end
-
-  defp verify_prefix!(tx, _, _), do: S.abort(tx, :artifact_inventory_conflict)
-
-  defp same_root?(provenance, proof) do
-    provenance[:root_owner] == proof.root_owner and
-      provenance[:root_token] == proof.root_token and provenance[:root] == proof.root
-  end
 
   defp lsn?(value),
     do: is_binary(value) and Regex.match?(~r/\A[0-9A-F]{1,8}\/[0-9A-F]{1,8}\z/, value)

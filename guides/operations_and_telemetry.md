@@ -56,17 +56,17 @@ refuses until native backup-cut authorization is implemented. A successful
 command is not permission to start the server.
 
 `MedFabric.Exam.AcquisitionRecovery.inventory_file(context, absolute_path)`
-and `verify_inventory_file/2` use the framed semantic inventory with full
-physical verification. They require an already blocked deployment, exclusive
-root custody and the offline database checks (connections disabled, no other
-sessions or prepared transactions). Store the inventory outside the artifact
-root. Neither operation can resume service. Native backup-cut/cluster/timeline
-binding and continuous exclusion through the final transition are still needed.
-The legacy aggregate `inventory/1` and `verify_aggregate/3` are bounded
-comparison diagnostics, not restoration authority. An exact comparison, or an
-operator assertion that no later effects exist, cannot unblock the namespace.
-Keep service stopped when proof is incomplete. Reconciliation cannot reconstruct
-missing decisions from remote FHIR resources.
+and `verify_inventory_file/2` use the framed streaming `MFRI4` semantic
+inventory with full physical verification. They require an already blocked
+deployment, exclusive root custody and the offline database checks (connections
+disabled, no other sessions or prepared transactions). Store the inventory
+outside the artifact root. Neither operation can resume service. Offline
+`reconcile` (`reconcile_file/3` and `ops/recovery.exs reconcile --inventory
+<path> --backup-cut <path>`) authorizes unblocking only after native
+cluster/timeline/LSN backup-cut proof, full cold artifact verification, and
+streaming 20-table semantic inventory verification all match. Keep service
+stopped when proof is incomplete. Reconciliation cannot reconstruct missing
+decisions from remote FHIR resources.
 
 ## Telemetry and privacy
 

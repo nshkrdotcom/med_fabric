@@ -220,9 +220,25 @@ defmodule MedFabric.Store.DeviceCommands do
          tx,
          "UPDATE device_commands SET readback_count=readback_count+1,updated_at=clock_timestamp() WHERE id=$1 AND readback_count<3 AND updated_at<clock_timestamp()-interval '1 second' RETURNING id",
          [id]
-       ) == [[id]],
-       do: state_query(base, id, fp, request),
-       else: base
+       ) == [[id]] do
+      state_query(base, id, fp, request)
+    else
+      maybe_mark_readback_exhausted(tx, acq, base, id)
+    end
+  end
+
+  defp maybe_mark_readback_exhausted(tx, acq, base, id) do
+    exhausted = %{"status" => "outcome_unknown", "reason" => "readback_exhausted"}
+
+    if S.rows(
+         tx,
+         "UPDATE device_commands SET result=$2,updated_at=clock_timestamp() WHERE id=$1 AND state='outcome_unknown' AND readback_count>=3 AND result IS NULL RETURNING id",
+         [id, exhausted]
+       ) == [[id]] do
+      S.fact(tx, acq, "command_readback_exhausted", Map.put(exhausted, "id", id), :ordinary)
+    end
+
+    base
   end
 
   defp state_query(base, id, fp, request) do
