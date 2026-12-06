@@ -561,9 +561,15 @@ defmodule MedFabric.Store.PostgresTest do
     assert [^armed] = settlement_image(c.db, id)
     drop_check(c, "acquisitions", "test_no_capacity")
 
+    :atomics.put(drop_flag, 1, 3)
+    assert {:error, :commit_unknown} = S.finish_settlement_work(proxy_db, id, token, result)
+    assert_receive :proxy_discarded_commit, 3_000
+    assert [^armed] = settlement_image(c.db, id)
+    assert_proxy_spare_connection(proxy_db)
+
     :atomics.put(drop_flag, 1, 1)
-    # No worker was started. Exact readback proves the invocation-local
-    # postimage survived the actual driver's lost COMMIT reply in the caller.
+    # No worker was started. Readback releases the retired claim without
+    # asserting which transaction produced the current disposition.
     assert {:ok, :retired_no_claim} = S.finish_settlement_work(proxy_db, id, token, result)
     assert_receive :proxy_dropped_commit_reply, 3_000
 
@@ -681,15 +687,26 @@ defmodule MedFabric.Store.PostgresTest do
   defp proxy_c2s(client, server, drop_flag, parent) do
     case :gen_tcp.recv(client, 0) do
       {:ok, data} ->
-        if :atomics.get(drop_flag, 1) == 1 and :binary.match(data, "COMMIT") != :nomatch do
-          :atomics.put(drop_flag, 1, 2)
-        end
-
-        :ok = :gen_tcp.send(server, data)
-        proxy_c2s(client, server, drop_flag, parent)
+        forward_client_message(client, server, drop_flag, parent, data)
 
       _ ->
         :gen_tcp.close(server)
+    end
+  end
+
+  defp forward_client_message(client, server, drop_flag, parent, data) do
+    flag = :atomics.get(drop_flag, 1)
+    commit? = :binary.match(data, "COMMIT") != :nomatch
+
+    if flag == 3 and commit? do
+      :atomics.put(drop_flag, 1, 0)
+      :gen_tcp.close(client)
+      :gen_tcp.close(server)
+      send(parent, :proxy_discarded_commit)
+    else
+      if flag == 1 and commit?, do: :atomics.put(drop_flag, 1, 2)
+      :ok = :gen_tcp.send(server, data)
+      proxy_c2s(client, server, drop_flag, parent)
     end
   end
 

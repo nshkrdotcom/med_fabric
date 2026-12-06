@@ -361,7 +361,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     assert {:error, :settlement_run_changed} = S.confirm_settlement_work(c.effect_db, id, token)
   end
 
-  test "a reconciled DOWN job at the limit frees a slot for a different ID in the same scan", %{
+  test "a lost finish reply still frees the slot for a different ID in the same scan", %{
     tmp_dir: root
   } do
     {c, expired_id, _} = frozen(root)
@@ -390,11 +390,24 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
       [{anchor, "    MedFabric.SourceBarrier.pause(:refill_started, id)\n" <> anchor}],
       fn ->
         SourceBarrier.arm(:refill_started, :any)
-        assert {:noreply, state} = AcquisitionFinalizer.handle_info(:scan, state)
+        readback = "      {:error, :commit_unknown} -> confirm_retired(db, id, result)"
+        force_lost_reply = "      {:ok, :ok} -> confirm_retired(db, id, result)"
+
+        {state, worker, barrier} =
+          SourceBarrier.with_source(
+            Settlement,
+            [{readback, force_lost_reply <> "\n" <> readback}],
+            fn ->
+              assert {:noreply, state} = AcquisitionFinalizer.handle_info(:scan, state)
+              next_id = next.id
+              assert_receive {:fabric_barrier, worker, :refill_started, barrier, ^next_id}, 2_000
+              {state, worker, barrier}
+            end
+          )
+
         assert map_size(state.jobs) == 1
         refute Map.has_key?(state.jobs, ref)
         next_id = next.id
-        assert_receive {:fabric_barrier, worker, :refill_started, barrier, ^next_id}, 2_000
         [{new_ref, new_job}] = Map.to_list(state.jobs)
         assert new_job.pid == worker
 
@@ -417,6 +430,52 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
         assert state.jobs == %{}
       end
     )
+  end
+
+  test "finish readback preserves an authorized successor armed after commit", %{tmp_dir: root} do
+    {c, id, frozen} = frozen(root)
+    token = IntegrationFixtures.arm(c, id)
+    readback = "      {:error, :commit_unknown} -> confirm_retired(db, id, result)"
+
+    successor_before_readback = """
+          {:ok, :ok} ->
+            MedFabric.Exam.FinalizationDeadlineTest.arm_successor(db, id)
+            confirm_retired(db, id, result)
+    """
+
+    SourceBarrier.with_source(
+      Settlement,
+      [{readback, successor_before_readback <> readback}],
+      fn ->
+        assert {:error, :commit_unknown} =
+                 S.finish_settlement_work(c.effect_db, id, token, {:error, :manifest_capacity})
+
+        assert_receive {:successor, successor}
+        refute successor == token
+
+        assert [[^successor, "work_started", 1, 1, true]] =
+                 S.rows(
+                   c.db,
+                   "SELECT settlement_run_id,settlement_failure_class,settlement_failures," <>
+                     "verification_attempts,settlement_next_due_at IS NOT NULL " <>
+                     "FROM acquisitions WHERE id=$1",
+                   [id]
+                 )
+
+        assert [[frozen.freeze_id, frozen.digest]] ==
+                 S.rows(
+                   c.db,
+                   "SELECT freeze_id,digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
+                   [id]
+                 )
+      end
+    )
+  end
+
+  def arm_successor(db, id) do
+    context = %{db: db, effect_db: db}
+    :ok = IntegrationFixtures.make_due(context, id)
+    send(self(), {:successor, IntegrationFixtures.arm(context, id)})
   end
 
   defp frozen(root) do

@@ -408,54 +408,52 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
 
   @doc "Complete exactly the retired run. Never call from a timeout or a live worker."
   def finish_settlement_work(db, id, run_id, result) do
-    # Invocation-local postimage only; no durable transition receipt is added.
-    ref = make_ref()
-
-    try do
-      case S.settlement(db, id, fn tx, s ->
-             S.writable!(tx)
-             finish_retired_run!(tx, s, run_id, result)
-             Process.put(ref, retirement_postimage(tx, id))
-             :ok
-           end) do
-        {:error, :commit_unknown} -> confirm_retired(db, id, Process.get(ref))
-        outcome -> outcome
-      end
-    after
-      Process.delete(ref)
+    case S.settlement(db, id, fn tx, s ->
+           S.writable!(tx)
+           finish_retired_run!(tx, s, run_id, result)
+         end) do
+      {:error, :commit_unknown} -> confirm_retired(db, id, result)
+      outcome -> outcome
     end
   end
 
-  defp retirement_postimage(tx, id) do
-    S.rows(
-      tx,
-      "SELECT a.state,a.settlement_run_id,a.settlement_failure_class,a.settlement_failures," <>
-        "a.verification_attempts,a.settlement_next_due_at,a.blocked_reason,f.freeze_id,f.digest,m.digest," <>
-        "EXISTS(SELECT 1 FROM stream_attempts t WHERE t.acquisition_id=a.id " <>
-        "AND t.terminal_status='failed' AND t.receipt IS NOT NULL) FROM acquisitions a " <>
-        "LEFT JOIN acquisition_frozen_inputs f ON f.acquisition_id=a.id " <>
-        "LEFT JOIN acquisition_manifests m ON m.acquisition_id=a.id WHERE a.id=$1",
-      [id]
-    )
-  end
-
-  defp confirm_retired(db, id, [[_, nil | _]] = expected) do
-    case S.settlement(db, id, fn tx, _ ->
-           S.writable!(tx)
-           confirm_retirement_postimage!(tx, id, expected)
-         end) do
+  # The caller has positively retired the worker. Read current disposition
+  # under the acquisition lock; relinquishing the slot makes no history claim.
+  defp confirm_retired(db, id, result) do
+    case S.settlement(db, id, &confirm_retired!(&1, &2, result)) do
       {:ok, :retired_no_claim} = outcome -> outcome
       {:error, :durability_policy_violation} = error -> error
       _ -> {:error, :commit_unknown}
     end
   end
 
-  defp confirm_retired(_db, _id, _expected), do: {:error, :commit_unknown}
-
-  defp confirm_retirement_postimage!(tx, id, expected) do
-    unless retirement_postimage(tx, id) == expected, do: S.abort(tx, :commit_unknown)
+  defp confirm_retired!(tx, s, result) do
+    S.writable!(tx)
+    unless retired_disposition?(tx, s, result), do: S.abort(tx, :commit_unknown)
     :retired_no_claim
   end
+
+  defp retired_disposition?(tx, %{state: "sealed", id: id}, {:ok, digest}) do
+    sealed_candidate?(tx, id, digest) and not failed_terminal?(tx, id)
+  end
+
+  defp retired_disposition?(tx, s, {:error, _}) do
+    S.rows(
+      tx,
+      """
+      SELECT id FROM acquisitions WHERE id=$1 AND settlement_run_id IS NULL AND (
+        (state IN ('settlement_pending','finalizing') AND settlement_failure_class='capacity'
+          AND settlement_failures=0 AND settlement_next_due_at IS NOT NULL) OR
+        (state IN ('finalizing','verification_blocked') AND settlement_failure_class='repairable'
+          AND settlement_failures=0 AND verification_attempts>0 AND blocked_reason IS NOT NULL
+          AND (settlement_next_due_at IS NULL) = (state='verification_blocked')) OR
+        (state='integrity_blocked' AND settlement_failure_class='integrity' AND blocked_reason IS NOT NULL))
+      """,
+      [s.id]
+    ) == [[s.id]] and (s.state == "integrity_blocked" or not failed_terminal?(tx, s.id))
+  end
+
+  defp retired_disposition?(_tx, _s, _result), do: false
 
   # Promotion clears the token in its own transaction. Confirm the exact
   # accepted candidate, not the historical identity of the promoting run.
