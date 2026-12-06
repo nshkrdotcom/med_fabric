@@ -117,6 +117,35 @@ defmodule MedFabric.Store.AcquisitionSessions do
     end
   end
 
+  @doc "Current or last own browser acquisition; never returns page or binding credentials."
+  def browser_status(db, enc, actor, session) do
+    write(db, fn tx ->
+      authorize_browser!(tx, session, enc, actor, :patient, :read, :share)
+
+      case rows(tx, """
+        SELECT a.id,a.state,a.disposition,m.digest,
+               COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                 'attempt', t.number, 'durable_sample', t.receipt->>'durable_sample',
+                 'durable_sequence', t.receipt->>'durable_sequence') ORDER BY t.number)
+                 FROM stream_attempts t WHERE t.acquisition_id=a.id AND t.receipt IS NOT NULL), '[]'::jsonb)
+        FROM acquisitions a
+        LEFT JOIN acquisition_manifests m ON m.acquisition_id=a.id
+        WHERE a.encounter_id=$1 AND a.principal=$2 AND a.source_kind='browser'
+        ORDER BY (a.state IN ('reserved','capturing','settlement_pending','finalizing','verification_blocked')) DESC,
+                 a.created_at DESC,a.id DESC LIMIT 1
+        """, [enc, actor]) do
+        [] -> %{acquisition: nil, active: false}
+        [[id, state, disposition, digest, prefixes]] ->
+          %{
+            acquisition: id, state: state, disposition: disposition,
+            active: state in ["reserved", "capturing", "settlement_pending", "finalizing", "verification_blocked"],
+            digest: digest, committed_prefixes: prefixes,
+            unsent_tail: if(disposition in ["finished", "no_evidence"], do: "none", else: "unknown")
+          }
+      end
+    end)
+  end
+
   defp create_browser_locked(tx, enc, actor, session, page, request_id) do
     authorize_browser!(tx, session, enc, actor, :patient, :mutate)
     writable!(tx)
@@ -643,7 +672,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   end
 
   def writable!(tx) do
-    unless rows(tx, "SELECT recovery_state FROM deployment_identity WHERE singleton", []) == [
+    unless rows(tx, "SELECT recovery_state FROM deployment_identity WHERE singleton FOR SHARE", []) == [
              ["current"]
            ],
            do: abort(tx, :restore_reconciliation_required)

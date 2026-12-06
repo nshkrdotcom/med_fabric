@@ -4,7 +4,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   alias MedFabric.Exam.{AcquisitionManifest, Context, DeviceRootLock, LogPrivacy}
   alias MedFabric.Store.AcquisitionSessions, as: S
   @work_ms 300_000
-  @retirement_ms 90_000
+  @retirement_ms 30_000
 
   def start_link(context),
     do: GenServer.start_link(__MODULE__, context, name: Map.get(context, :finalizer, __MODULE__))
@@ -120,7 +120,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
            after
              5_000 -> exit(:settlement_launch_unconfirmed)
            end
-         end) do
+         end, shutdown: 45_000) do
       {:ok, pid} ->
         ref = Process.monitor(pid)
 

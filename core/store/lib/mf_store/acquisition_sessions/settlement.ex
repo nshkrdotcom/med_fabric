@@ -407,7 +407,9 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
         :ok
       else
         assert_run!(tx, id, run_id)
-        finish_run!(tx, s, result)
+        if failed_terminal?(tx, id),
+          do: block_failed_terminal!(tx, id),
+          else: finish_run!(tx, s, result)
       end
     end)
   end
@@ -487,17 +489,8 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   defp recover_interrupted_run(tx, id, token) do
     assert_run!(tx, id, token)
 
-    if S.rows(
-         tx,
-         "SELECT EXISTS(SELECT 1 FROM stream_attempts WHERE acquisition_id=$1 AND terminal_status='failed' AND receipt IS NOT NULL)",
-         [id]
-       ) == [[true]] do
-      S.rows(
-        tx,
-        "UPDATE acquisitions SET state='integrity_blocked',blocked_reason='failed_terminal'," <>
-          "settlement_run_id=NULL,settlement_next_due_at=NULL,settlement_failure_class='integrity' WHERE id=$1",
-        [id]
-      )
+    if failed_terminal?(tx, id) do
+      block_failed_terminal!(tx, id)
     else
       S.rows(
         tx,
@@ -507,6 +500,26 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
         [id]
       )
     end
+
+    :ok
+  end
+
+  defp failed_terminal?(tx, id) do
+    S.rows(
+      tx,
+      "SELECT EXISTS(SELECT 1 FROM stream_attempts WHERE acquisition_id=$1 " <>
+        "AND terminal_status='failed' AND receipt IS NOT NULL)",
+      [id]
+    ) == [[true]]
+  end
+
+  defp block_failed_terminal!(tx, id) do
+    S.rows(
+      tx,
+      "UPDATE acquisitions SET state='integrity_blocked',blocked_reason='failed_terminal'," <>
+        "settlement_run_id=NULL,settlement_next_due_at=NULL,settlement_failure_class='integrity' WHERE id=$1",
+      [id]
+    )
 
     :ok
   end
@@ -598,6 +611,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
 
       [] ->
         assert_run!(tx, id, proof.run_id)
+        if failed_terminal?(tx, id), do: S.abort(tx, :failed_terminal)
         verification_deadline!(tx, deadline)
         promote_manifest!(tx, session, id, proof, deadline)
     end
@@ -791,6 +805,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
         db,
         fn tx ->
           S.rows(tx, "SELECT id FROM encounters WHERE id=$1 FOR UPDATE", [enc])
+          S.writable!(tx)
 
           S.rows(
             tx,

@@ -83,7 +83,7 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
     {:ok, :ok} =
       Encounters.browser_session(c.db, "clinician_session", "encounter", "clinician", :clinician)
 
-    {:ok, _} = Exam.pulse("encounter", "clinician", 76, c)
+    {:ok, _} = Exam.pulse("encounter", "clinician", "pulse_76", 76, c)
     %{context: c, bind: bind, spec: spec}
   end
 
@@ -175,7 +175,7 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
     end)
 
     # A clinical mutation still enters the original managed control lane.
-    {result, events} = traced([], fn -> Exam.pulse("encounter", "clinician", 77, c) end)
+    {result, events} = traced([], fn -> Exam.pulse("encounter", "clinician", "pulse_77", 77, c) end)
     assert {:ok, _} = result
 
     assert Enum.any?(

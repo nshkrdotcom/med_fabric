@@ -15,7 +15,7 @@ defmodule MedFabric.Exam.Application do
   alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres}
   @asset_revision "0.6.0"
   @asset_hashes %{
-    "exam.js" => "0b81feb069509b6f5dd850f209a975f9a8f156d2640403c1fa8a84843a3d264f",
+    "exam.js" => "158994729948345b2d993f5dc4df4323a5faccf236cd67cd7ba0d1546a70c8dd",
     "acquisition.js" => "cf51b5f0e81758eed8e62d7b89df6a7f8d28a7c53df4a7629545a76e01299fd6",
     "acquisition_worklet.js" => "60490d56a062445d66606f9f6a4839c4b853833ed021e62d482bf86378c46f4b"
   }
@@ -137,7 +137,7 @@ defmodule MedFabric.Exam.Application do
         {AcquisitionExpiry, context},
         {DeliveryWorker, context},
         {MedFabric.Exam.ChunkReclamationWorker, context},
-        %{id: :settlement, type: :supervisor, start: {__MODULE__, :settlement, [context]}}
+        %{id: :settlement, type: :supervisor, shutdown: 90_000, start: {__MODULE__, :settlement, [context]}}
       ] ++ preview,
       strategy: :one_for_one
     )

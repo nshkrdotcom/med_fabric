@@ -76,12 +76,24 @@ defmodule MedFabric.ExamWeb.ExamLive do
        ), do: event(event, params, socket), else: {:noreply, redirect(socket, to: "/")}
   end
 
-  defp event("pulse", %{"value" => value}, %{assigns: %{role: :clinician} = a} = socket)
+  defp event("pulse", %{"value" => value, "request_id" => request}, %{assigns: %{role: :clinician} = a} = socket)
        when is_binary(value) and byte_size(value) <= 20 do
-    case Integer.parse(value) do
-      {n, ""} -> result(socket, Exam.pulse(a.encounter, a.actor, n))
-      _ -> result(socket, {:error, :invalid_value})
+    result = case Integer.parse(value) do
+      {n, ""} -> Exam.pulse(a.encounter, a.actor, request, n)
+      _ -> {:error, :invalid_value}
     end
+
+    status = if match?({:ok, _}, result), do: "saved", else: "unknown"
+    {:reply, %{status: status}, refresh(socket)}
+  end
+
+  defp event("pulse_status", %{"request_id" => request}, %{assigns: %{role: :clinician} = a} = socket) do
+    status = case Records.pulse_status(Context.reads(Exam.context()), a.encounter, a.actor, request) do
+      {:ok, :missing} -> "missing"
+      {:ok, %{id: _}} -> "saved"
+      _ -> "unknown"
+    end
+    {:reply, %{status: status}, refresh(socket)}
   end
 
   defp event(
@@ -138,11 +150,11 @@ defmodule MedFabric.ExamWeb.ExamLive do
       </section>
       <section :if={@role == :patient} id="capture" phx-update="ignore" phx-hook="Capture" data-encounter={@encounter}>
         <h2>Microphone acquisition</h2><select data-input><option value="">System default</option></select>
-        <button type="button" data-start>Start capture</button><button type="button" data-finish disabled>Finish capture</button><p role="status"></p>
+        <button type="button" data-start disabled>Start capture</button><button type="button" data-finish disabled>Finish capture</button><p role="status"></p>
         <p>Current-page recording only. Loss of the page interrupts acquisition; verified committed evidence is preserved.</p>
       </section>
       <section :if={@role == :clinician}>
-        <h2>Manual pulse</h2><form phx-submit="pulse"><label>Pulse /min <input name="value" type="number" min="0" required /></label><button>Record manual evidence</button></form>
+        <h2>Manual pulse</h2><form id="manual-pulse" phx-hook="ManualPulse"><label>Pulse /min <input name="value" type="number" min="0" required /></label><button type="submit" disabled>Record manual evidence</button><output aria-live="polite" phx-update="ignore" id="pulse-status"></output></form>
         <article :for={record <- @records} id={"native-manual-#{record.id}"} phx-hook="NativeReview" data-id={record.id} data-observation={record.observation} data-delivery={record.status} data-remote-ref={record.remote}>
           <h3>Manual pulse {record.evidence["value"]["mantissa"]} /min</h3>
           <p>{record.evidence["effective_at"]}</p>

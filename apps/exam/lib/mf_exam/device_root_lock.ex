@@ -102,19 +102,16 @@ defmodule MedFabric.Exam.DeviceRootLock do
          :ok <- if(existed, do: :ok, else: File.chmod(root, 0o700)),
          :ok <- Filesystem.trusted_path(root, uid),
          {:ok, root_identity} <- Filesystem.root_identity(root),
-         :ok <- Filesystem.identity(root, uuid, uid),
-         {:ok, marker_identity} <-
-           Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid),
          {:ok, lock_identity} <- Filesystem.ensure_lock_file(root, uid),
          path = Path.join(root, "capture-service.lock"),
          {:ok, guardian, guardian_ref, port, guardian_token} <-
            RootLock.prepare(path) do
-      if EffectiveUID.resolve() == {:ok, uid} and
-           Filesystem.root_identity(root) == {:ok, root_identity} and
-           Filesystem.trusted_path(root, uid) == :ok and
-           Filesystem.secure_file_identity(path, uid) == {:ok, lock_identity} and
-           Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) ==
-             {:ok, marker_identity} do
+      with true <- EffectiveUID.resolve() == {:ok, uid},
+           true <- Filesystem.root_identity(root) == {:ok, root_identity},
+           :ok <- Filesystem.trusted_path(root, uid),
+           {:ok, ^lock_identity} <- Filesystem.secure_file_identity(path, uid),
+           :ok <- Filesystem.identity(root, uuid, uid),
+           {:ok, marker_identity} <- Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) do
         :ok = RootLock.activate(guardian, guardian_ref, guardian_token)
 
         {:ok,
@@ -145,12 +142,15 @@ defmodule MedFabric.Exam.DeviceRootLock do
            resources: %{},
            jobs: %{},
            playbacks: %{},
-           preview: nil,
            quotas: budgets
          }}
       else
-        RootLock.cancel(guardian, guardian_token)
-        {:stop, :untrusted_artifact_root}
+        error ->
+          RootLock.cancel(guardian, guardian_token)
+          case error do
+            {:error, reason} -> {:stop, reason}
+            _ -> {:stop, :untrusted_artifact_root}
+          end
       end
     else
       {:error, reason} -> {:stop, reason}
@@ -340,27 +340,6 @@ defmodule MedFabric.Exam.DeviceRootLock do
         {:reply, {:error, :verification_owner_required}, s}
     end
   end
-
-  def handle_call(:preview_slot, {owner, _}, %{preview: nil} = s) do
-    assert_root_trusted!(s)
-    token = make_ref()
-
-    {:reply, {:ok, token},
-     %{s | preview: %{token: token, owner: owner, ref: Process.monitor(owner)}}}
-  end
-
-  def handle_call(:preview_slot, _, s), do: {:reply, {:error, :preview_busy}, s}
-
-  def handle_call(
-        {:preview_done, token},
-        {owner, _},
-        %{preview: %{token: token, owner: owner, ref: ref}} = s
-      ) do
-    Process.demonitor(ref, [:flush])
-    {:reply, :ok, %{s | preview: nil}}
-  end
-
-  def handle_call({:preview_done, _}, _, s), do: {:reply, {:error, :preview_owner_required}, s}
 
   def handle_call({operation, path}, {consumer, _}, s)
       when operation in [:med_ex_root_ownership, :med_ex_read_root_ownership] do
@@ -834,8 +813,6 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def verification_done(pid, id), do: GenServer.call(pid, {:verification_done, id}, 1_000)
-  def preview_slot(pid), do: GenServer.call(pid, :preview_slot, 1_000)
-  def preview_done(pid, token), do: GenServer.call(pid, {:preview_done, token}, 1_000)
 
   defp expire_latest(s, key, token, row) do
     case :ets.lookup(:mf_live_ecg, key) do
@@ -902,7 +879,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
         {:ok, s.lock_identity} and
       Filesystem.secure_file_identity(Path.join(s.root, "deployment-v4.json"), s.uid) ==
         {:ok, s.marker_identity} and
-      Filesystem.identity(s.root, s.uuid, s.uid) == :ok
+      Filesystem.verify_identity(s.root, s.uuid, s.uid) == :ok
   end
 
   defp track_consumer(s, pid) do
@@ -967,8 +944,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
         Enum.map(s.gates, fn {_, v} -> v.owner end) ++
         Enum.map(s.resources, fn {_, v} -> v.owner end) ++
         Enum.map(s.jobs, fn {_, v} -> v.owner end) ++
-        Enum.map(s.sessions, fn {_, v} -> v.owner end) ++
-        if(s.preview, do: [s.preview.owner], else: [])
+        Enum.map(s.sessions, fn {_, v} -> v.owner end)
 
     Enum.any?(metadata_owners, &(&1 != s.creator and Process.alive?(&1)))
   end

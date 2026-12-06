@@ -1,8 +1,8 @@
 defmodule MedFabric.Exam do
   @moduledoc "Composition of common acquisition, native review and independently durable delivery."
-  alias MedFabric.Domain.{Evidence, Review}
+  alias MedFabric.Domain.Review
   alias MedFabric.Exam.Context
-  alias MedFabric.Store.{AcquisitionSessions, Deliveries, Records}
+  alias MedFabric.Store.{Deliveries, Records}
   def lab, do: Application.fetch_env!(:mf_exam, :lab)
 
   def context do
@@ -35,10 +35,8 @@ defmodule MedFabric.Exam do
   def announce(enc, context \\ context()),
     do: Phoenix.PubSub.broadcast(context.pubsub, "exam:" <> enc, :exam_changed)
 
-  def pulse(enc, actor, value, context \\ context()) do
-    with {:ok, evidence} <- Evidence.pulse_rate(value, DateTime.utc_now(), actor),
-         {:ok, id} <-
-           Records.put_manual(context.db, enc, AcquisitionSessions.nonce(), actor, evidence) do
+  def pulse(enc, actor, request_id, value, context \\ context()) do
+    with {:ok, id} <- Records.put_pulse(context.db, enc, actor, request_id, value) do
       announce(enc, context)
       {:ok, id}
     end

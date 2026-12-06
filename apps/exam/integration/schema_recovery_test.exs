@@ -22,6 +22,41 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
   setup context, do: F.trusted_tmp(context)
   @uuid "00000000-0000-4000-8000-000000000002"
 
+  test "blocked inventory binds credential and browser authority and sequence state", %{tmp_dir: root} do
+    c = F.context(root)
+    assert MedFabric.Store.DeviceSessions.enroll(c.db, "restore_device", String.duplicate("secret", 8))
+    assert {:ok, :ok} = Encounters.browser_session(c.db, "restore_browser", "encounter", "patient", :patient)
+    [[cut]] = AcquisitionSessions.rows(c.db, "SELECT pg_current_wal_lsn()::text", [])
+    assert {:ok, :ok} = Recovery.block(c.db, cut)
+    assert {:ok, inventory} = Recovery.inventory(c.db)
+    assert {:ok, %{"catalog" => %{"tables" => tables, "sequences" => sequences}}} =
+             Recovery.inspect_inventory(inventory.bytes, inventory.digest)
+    assert map_size(tables) == 20
+    assert map_size(sequences) == 2
+    assert [%{"key_sha256" => _, "row_sha256" => _}] = tables["device_credentials"]
+    refute String.contains?(inventory.bytes, "restore_device")
+    refute String.contains?(inventory.bytes, "restore_browser")
+
+    {:ok, %{root: owned_root, token: token}} = F.run_owned(fn -> RootAuthority.request(c.root_owner, c.artifact_dir) end)
+    proof = %{root: owned_root, root_owner: c.root_owner, root_token: token, prefixes: [], manifests: %{}}
+
+    # Offline fault injection deliberately bypasses ordinary Store mutations.
+    for {change, restore} <- [
+      {"UPDATE device_credentials SET revoked=true WHERE device_id='restore_device'", "UPDATE device_credentials SET revoked=false WHERE device_id='restore_device'"},
+      {"UPDATE browser_sessions SET revoked=true WHERE id='restore_browser'", "UPDATE browser_sessions SET revoked=false WHERE id='restore_browser'"}
+    ] do
+      Postgrex.query!(Postgres.pool(c.db), change, [])
+      assert {:error, :missing_or_changed_post_cut_point_facts} =
+               F.run_owned(fn -> Recovery.reconcile(c.db, inventory.bytes, inventory.digest, proof) end)
+      Postgrex.query!(Postgres.pool(c.db), restore, [])
+    end
+
+    Postgrex.query!(Postgres.pool(c.db), "SELECT nextval('acquisition_facts_ordinal_seq')", [])
+    assert {:error, :missing_or_changed_post_cut_point_facts} =
+             F.run_owned(fn -> Recovery.reconcile(c.db, inventory.bytes, inventory.digest, proof) end)
+    assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
+  end
+
   test "fresh schema is idempotent, identity is immutable and drift fails closed", %{
     tmp_dir: root
   } do

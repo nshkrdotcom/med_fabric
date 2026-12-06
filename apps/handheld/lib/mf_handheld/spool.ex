@@ -8,7 +8,8 @@ defmodule MedFabric.Handheld.Spool do
   alias MedFabric.Handheld.Spool.{Batch, Metadata, Plan}
   @namespace %{"schema" => "mf_handheld.spool", "revision" => 3}
   @max_records Metadata.max_records()
-  @root_metadata ~w(identity.json source_started.json result.json inventory.json monitor.json provisional.bin)
+  @root_metadata ~w(result.json inventory.json monitor.json provisional.bin)
+  @immutable_metadata ~w(identity.json source_started.json)
 
   def start_link(opts) do
     case GenServer.start_link(__MODULE__, {self(), opts}) do
@@ -59,6 +60,9 @@ defmodule MedFabric.Handheld.Spool do
 
   def write_metadata(pid, name, bytes),
     do: call(pid, {:write_metadata, name, bytes}, 30_000)
+
+  def install_metadata(pid, name, bytes),
+    do: call(pid, {:install_metadata, name, bytes}, 30_000)
 
   def append_trace(pid, bytes), do: call(pid, {:append_trace, bytes}, 2_000)
 
@@ -125,7 +129,6 @@ defmodule MedFabric.Handheld.Spool do
          limit when is_integer(limit) and limit > 0 and limit <= 536_870_912 <-
            opts[:limit] || 67_108_864,
          {:ok, uid} <- EffectiveUID.resolve(),
-         :ok <- check_existing_namespace(root),
          :ok <- prepare_root(root, uid),
          {:ok, %{major_device: device, inode: inode}} <- File.lstat(root),
          {:ok, guardian, guardian_ref, owner, guardian_token} <-
@@ -532,6 +535,16 @@ defmodule MedFabric.Handheld.Spool do
   defp handle_owned_call(:stats, _, state),
     do: {:reply, Map.take(state, [:bytes, :maximum, :limit, :reclamation_visits]), state}
 
+  defp handle_owned_call({:install_metadata, name, bytes}, _, %{owns_lock: true} = state)
+       when name in @immutable_metadata and is_binary(bytes) do
+    result = MedEx.Storage.File.install_immutable(state.root, name, bytes,
+      namespace: :spool, max_bytes: 16_384)
+    case result do
+      {:error, {:unknown, {:close_failed, _, _}}} -> System.halt(1)
+      _ -> {:reply, result, state}
+    end
+  end
+
   defp handle_owned_call({:write_metadata, name, bytes}, _, %{owns_lock: true} = state)
        when name in @root_metadata and is_binary(bytes) do
     path = Path.join(state.root, name)
@@ -620,27 +633,6 @@ defmodule MedFabric.Handheld.Spool do
     end)
   rescue
     _ in [ArgumentError, ErlangError, MatchError] -> {:error, :unsafe_spool_root}
-  end
-
-  defp check_existing_namespace(root) do
-    case File.lstat(root) do
-      {:ok, %{type: :directory}} -> check_nonempty_namespace(root)
-      _ -> :ok
-    end
-  rescue
-    _ in [File.Error, JSON.DecodeError, ArgumentError] -> {:error, :corrupt_spool}
-  end
-
-  defp check_nonempty_namespace(root) do
-    if File.ls!(root) -- ["spool.lock"] == [] do
-      :ok
-    else
-      case read_json(Path.join(root, "namespace.json"), nil) do
-        value when value == @namespace -> :ok
-        nil -> {:error, :incompatible_spool}
-        _ -> {:error, :corrupt_spool}
-      end
-    end
   end
 
   defp namespace(root, path) do
@@ -1419,8 +1411,10 @@ defmodule MedFabric.Handheld.Spool do
         File.rm(tmp)
         raise File.Error, reason: reason, action: "stage spool record", path: tmp
 
-      {_, {:error, reason}} ->
-        raise File.Error, reason: reason, action: "close spool stage", path: tmp
+      {_, {:error, _reason}} ->
+        # The staging descriptor could still own dirty data; no queue can be
+        # reported retired and no successor can reuse the root on this result.
+        System.halt(1)
     end
   end
 

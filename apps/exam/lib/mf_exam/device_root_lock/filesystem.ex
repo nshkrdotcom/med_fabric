@@ -49,23 +49,25 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
   def ensure_lock_file(root, uid) do
     path = Path.join(root, "capture-service.lock")
 
-    result =
-      case File.lstat(path) do
-        {:error, :enoent} ->
-          File.open(path, [:write, :binary, :exclusive], fn io ->
-            :ok = File.chmod(path, 0o600)
-            :file.sync(io)
-          end)
-          |> synced(root)
+    result = case File.lstat(path) do
+      {:error, :enoent} ->
+        case :file.open(path, [:write, :raw, :binary, :exclusive]) do
+          {:ok, fd} ->
+            result = with :ok <- File.chmod(path, 0o600), do: :file.sync(fd)
+            case :file.close(fd) do
+              :ok -> result
+              _ -> System.halt(1)
+            end
+          {:error, :eexist} -> :ok
+          {:error, _} = error -> error
+        end
+      {:ok, _} -> :ok
+      _ -> {:error, :untrusted_lock_file}
+    end
 
-        {:ok, _} ->
-          :ok
-
-        _ ->
-          {:error, :untrusted_lock_file}
-      end
-
-    with :ok <- result, do: secure_file_identity(path, uid)
+    with :ok <- result,
+         {:ok, identity} <- secure_file_identity(path, uid),
+         :ok <- MedEx.Storage.File.sync_directory(root), do: {:ok, identity}
   end
 
   def secure_file_identity(path, uid) do
@@ -111,44 +113,41 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
     end
   end
 
+  # Called only after exclusive flock acquisition. A marker cannot be minted
+  # by a mere capability check or by a contender before it owns the lock.
   def identity(root, uuid, uid) do
     path = Path.join(root, "deployment-v4.json")
-    bytes = MedEx.CanonicalJSON.encode(%{"revision" => "4", "deployment_uuid" => uuid})
+    bytes = identity_bytes(uuid)
 
     case File.lstat(path) do
       {:error, :enoent} ->
-        initialize_identity(root, path, bytes)
-
+        if File.ls(root) == {:ok, ["capture-service.lock"]} do
+          MedEx.Storage.File.install_immutable(root, Path.basename(path), bytes,
+            namespace: :manifest, max_bytes: 1024)
+        else
+          {:error, :unmarked_artifact_namespace}
+        end
       {:ok, _} ->
-        with {:ok, _} <- secure_file_identity(path, uid),
-             {:ok, ^bytes} <- File.read(path),
-             do: :ok,
-             else: (_ -> {:error, :artifact_identity_mismatch})
-
-      _ ->
-        {:error, :artifact_identity_mismatch}
+        with :ok <- verify_identity(root, uuid, uid) do
+          MedEx.Storage.File.install_immutable(root, Path.basename(path), bytes,
+            namespace: :manifest, max_bytes: 1024)
+        end
+      _ -> {:error, :artifact_identity_mismatch}
     end
   end
 
-  defp synced({:ok, :ok}, root), do: MedEx.Storage.File.sync_directory(root)
-  defp synced(error, _), do: error
+  def verify_identity(root, uuid, uid) do
+    path = Path.join(root, "deployment-v4.json")
+    bytes = identity_bytes(uuid)
 
-  defp initialize_identity(root, path, bytes) do
-    case File.ls(root) do
-      {:ok, []} ->
-        File.open(path, [:write, :binary, :exclusive], fn io ->
-          :ok = File.chmod(path, 0o600)
-          write_identity(io, bytes)
-        end)
-        |> synced(root)
-
-      _ ->
-        {:error, :unmarked_artifact_namespace}
+    with {:ok, _} <- secure_file_identity(path, uid),
+         {:ok, ^bytes, _} <- MedEx.Storage.File.read_bounded_regular_file(path, 1024) do
+      :ok
+    else
+      _ -> {:error, :artifact_identity_mismatch}
     end
   end
 
-  defp write_identity(io, bytes) do
-    :ok = IO.binwrite(io, bytes)
-    :file.sync(io)
-  end
+  defp identity_bytes(uuid),
+    do: MedEx.CanonicalJSON.encode(%{"revision" => "4", "deployment_uuid" => uuid})
 end

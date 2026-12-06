@@ -33,6 +33,7 @@ defmodule MedFabric.Store.Deliveries do
 
   def defer_failure(db, id) do
     locked(db, id, fn tx, d ->
+      S.writable!(tx)
       # Only scheduling changes. An exception is not evidence of noncommit and
       # must not clear a live lease, alter attempt history or consume retries.
       S.rows(
@@ -61,6 +62,7 @@ defmodule MedFabric.Store.Deliveries do
 
   def save_mapping(db, id, mapping) do
     locked(db, id, fn tx, d ->
+      S.writable!(tx)
       unless d.status in ["pending", "blocked"] and is_nil(d.fingerprint) and
                attempts(tx, id) == [],
              do: S.abort(tx, :mapping_pinned)
@@ -95,6 +97,7 @@ defmodule MedFabric.Store.Deliveries do
   def block_preparation(db, id, code),
     do:
       locked(db, id, fn tx, d ->
+        S.writable!(tx)
         unless d.status in ["pending", "blocked"] and is_nil(d.fingerprint),
           do: S.abort(tx, :mapping_pinned)
 
@@ -172,6 +175,7 @@ defmodule MedFabric.Store.Deliveries do
 
   def record_attempt_outcome(db, claim, outcome) do
     locked(db, claim.id, fn tx, d ->
+      S.writable!(tx)
       if d.status == "confirmed", do: S.abort(tx, :already_confirmed)
       require_claim!(tx, d, claim)
       unless claim_history(tx, d) == :sent, do: S.abort(tx, :invalid_claim_history)
@@ -250,6 +254,7 @@ defmodule MedFabric.Store.Deliveries do
   def expire_claim(db, id),
     do:
       locked(db, id, fn tx, d ->
+        S.writable!(tx)
         if d.status == "dispatching" and
              S.rows(
                tx,
@@ -312,10 +317,25 @@ defmodule MedFabric.Store.Deliveries do
     end
   end
 
-  def reconcile(db, id, result) do
+  @doc "Snapshot the pinned intent and immutable history before external reconciliation."
+  def reconciliation_snapshot(db, id) do
     locked(db, id, fn tx, d ->
       unless d.status in ["unresolved", "conflict", "retryable"],
         do: S.abort(tx, :not_reconcilable)
+
+      %{intent: d, ordinal: history_ordinal(tx, id)}
+    end)
+  end
+
+  def reconcile(db, %{intent: observed, ordinal: ordinal}, result) do
+    id = observed.id
+    locked(db, id, fn tx, d ->
+      S.writable!(tx)
+      unless d.status in ["unresolved", "conflict", "retryable"],
+        do: S.abort(tx, :not_reconcilable)
+
+      unless d == observed and history_ordinal(tx, id) == ordinal,
+        do: S.abort(tx, :stale_reconciliation)
 
       history = attempts(tx, id)
 
@@ -343,6 +363,12 @@ defmodule MedFabric.Store.Deliveries do
     end)
   end
 
+  defp history_ordinal(tx, id) do
+    [[ordinal]] = S.rows(tx,
+      "SELECT COALESCE(max(ordinal),0) FROM delivery_attempts WHERE delivery_id=$1", [id])
+    ordinal
+  end
+
   defp reconciliation_status(result, history, d) do
     case result do
       {:matched, ref} when is_binary(ref) ->
@@ -367,6 +393,7 @@ defmodule MedFabric.Store.Deliveries do
 
   def remediate(db, id, actor) do
     locked(db, id, fn tx, d ->
+      S.writable!(tx)
       S.authorize_encounter!(tx, d.encounter, actor, :clinician, :read)
       unless d.status in ["blocked", "retryable", "unresolved"], do: S.abort(tx, :not_remediable)
 

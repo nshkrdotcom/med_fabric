@@ -68,11 +68,11 @@ defmodule MedFabric.Exam.DeliveryWorker do
             Deliveries.expire_claim(context.db, id)
 
           "unresolved" ->
-            Deliveries.reconcile(
-              context.db,
-              id,
-              FhirClient.reconcile(intent.resource, base_url: intent.destination)
-            )
+            with {:ok, snapshot} <- Deliveries.reconciliation_snapshot(context.db, id) do
+              observed = snapshot.intent
+              Deliveries.reconcile(context.db, snapshot,
+                FhirClient.reconcile(observed.resource, base_url: observed.destination))
+            end
 
           _ ->
             :idle

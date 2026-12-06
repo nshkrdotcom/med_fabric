@@ -2,7 +2,7 @@ defmodule MedFabric.Exam.PreviewGateway do
   @moduledoc "Exact registered latest slots, coalesced wakes and fixed independently bounded optional HTTP owners."
   use GenServer
   alias MedEx.Wire.FrameV1
-  alias MedFabric.Exam.{Context, DeviceRootLock, LogPrivacy}
+  alias MedFabric.Exam.{Context, LogPrivacy}
   alias MedFabric.Store.{AcquisitionSessions, Postgres}
   @slots __MODULE__.Slots
   @cap 64
@@ -71,7 +71,7 @@ defmodule MedFabric.Exam.PreviewGateway do
 
     workers =
       for _ <- 1..config.feed_workers do
-        pid = spawn_link(fn -> worker(parent, context, config) end)
+        pid = spawn_link(fn -> worker(parent, config) end)
         ref = Process.monitor(pid)
         {pid, %{ref: ref, token: nil, timer: nil, retired: false}}
       end
@@ -363,9 +363,14 @@ defmodule MedFabric.Exam.PreviewGateway do
   end
 
   defp dispatch_candidate(s, pid, worker, token, {:ok, row, at, raw}) do
-    if now() - at <= 200 do
-      deadline = now() + 200
-      timer = Process.send_after(self(), {:feed_deadline, pid, token}, 200)
+    {^token, _key, bind, _spec, _owner, expires} = row
+    deadline = min(expires, at + 200)
+
+    # Optional SQL is serialized by this existing gateway, not by clinical
+    # root ownership. A slow/refused lookup drops this coalesced frame.
+    if now() < deadline and authorize_candidate(s.context, bind, deadline) == :ok and
+         :ets.member(@slots, token) and now() < deadline do
+      timer = Process.send_after(self(), {:feed_deadline, pid, token}, max(1, deadline - now()))
       send(pid, {:feed, token, row, at, raw, deadline})
 
       dispatch(%{
@@ -397,18 +402,16 @@ defmodule MedFabric.Exam.PreviewGateway do
     }
   end
 
-  defp worker(parent, context, config) do
+  defp worker(parent, config) do
     parent_ref = Process.monitor(parent)
-    worker_loop(parent, parent_ref, context, config)
+    worker_loop(parent, parent_ref, config)
   end
 
-  defp worker_loop(parent, parent_ref, context, config) do
+  defp worker_loop(parent, parent_ref, config) do
     receive do
       {:feed, token, {token, _key, bind, spec, _owner, expires}, at, raw, deadline} ->
         result =
           with true <- now() < min(expires, deadline) and now() - at <= 200,
-               true <- :ets.member(@slots, token),
-               :ok <- authorize_candidate(context, bind, deadline),
                true <- :ets.member(@slots, token) and now() < deadline do
             http(
               config,
@@ -431,7 +434,7 @@ defmodule MedFabric.Exam.PreviewGateway do
           end
 
         send(parent, {:feed_done, self(), token, result})
-        worker_loop(parent, parent_ref, context, config)
+        worker_loop(parent, parent_ref, config)
 
       {:DOWN, ^parent_ref, :process, ^parent, _} ->
         :ok
@@ -439,17 +442,18 @@ defmodule MedFabric.Exam.PreviewGateway do
   end
 
   defp authorize_candidate(context, bind, deadline) do
-    with {:ok, token} <- DeviceRootLock.preview_slot(context.root_owner) do
-      result =
-        Postgres.write(
-          Context.effects(context),
-          fn tx -> verify_preview_authority!(tx, bind) end,
-          timeout: max(1, deadline - now())
-        )
+    result =
+      Postgres.write(
+        Context.effects(context),
+        fn tx -> verify_preview_authority!(tx, bind) end,
+        timeout: max(1, min(100, deadline - now()))
+      )
 
-      :ok = DeviceRootLock.preview_done(context.root_owner, token)
-      if result == {:ok, :ok} and now() < deadline, do: :ok, else: {:error, :preview_denied}
-    end
+    if result == {:ok, :ok} and now() < deadline, do: :ok, else: {:error, :preview_denied}
+  rescue
+    _ -> {:error, :preview_denied}
+  catch
+    :exit, _ -> {:error, :preview_denied}
   end
 
   defp verify_preview_authority!(tx, bind) do

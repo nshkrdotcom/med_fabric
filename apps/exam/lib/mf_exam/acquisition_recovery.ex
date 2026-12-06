@@ -148,7 +148,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   @doc false
   def namespace(context, catalog) do
     base = Path.join(context.artifact_dir, "acquisitions-v4")
-    known = Map.new(catalog.acquisitions, &{MedEx.Serialization.sha256(&1.id), &1})
+    known = Map.new(catalog.acquisitions, &{&1.artifact_key, &1})
 
     with {:ok, root_entries} <- File.ls(context.artifact_dir),
          true <-

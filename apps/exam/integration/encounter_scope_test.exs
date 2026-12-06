@@ -62,8 +62,38 @@ defmodule MedFabric.Exam.NativeScopeTest do
         DateTime.utc_now()
       )
 
-    assert {:error, :unauthorized} = Records.accept_plan(c.db, other)
+    assert ^first = Records.accept_plan(c.db, other)
     assert {:ok, %{status: "blocked"}} = Deliveries.get(c.db, id)
+  end
+
+  test "pulse retries retain the first time and reject changed intent", %{tmp_dir: root} do
+    c = F.context(root)
+    tasks = for _ <- 1..2, do: Task.async(fn -> Records.put_pulse(c.db, "encounter", "clinician", "pulse_request", 76) end)
+    assert [{:ok, id}, {:ok, id}] = Enum.map(tasks, &Task.await(&1, 10_000))
+    assert {:ok, %{id: ^id, evidence: body}} = Records.pulse_status(c.db, "encounter", "clinician", "pulse_request")
+    assert {:error, :manual_request_conflict} = Records.put_pulse(c.db, "encounter", "clinician", "pulse_request", 77)
+    assert {:ok, ^id} = Records.put_pulse(c.db, "encounter", "clinician", "pulse_request", 76)
+    assert {:ok, %{evidence: ^body}} = Records.pulse_status(c.db, "encounter", "clinician", "pulse_request")
+    assert {:error, :unauthorized} = Records.pulse_status(c.db, "encounter", "patient", "pulse_request")
+    assert [[1]] = AcquisitionSessions.rows(c.db, "SELECT count(*) FROM manual_evidence", [])
+  end
+
+  test "lost browser creation has own-scope status without page or secret authority", %{tmp_dir: root} do
+    c = F.context(root)
+    for session <- ["page_session", "reload_session"] do
+      assert {:ok, :ok} = Encounters.browser_session(c.db, session, "encounter", "patient", :patient)
+    end
+
+    assert {:ok, %{acquisition: nil, active: false}} = AcquisitionSessions.browser_status(c.db, "encounter", "patient", "page_session")
+    assert {:ok, created} = AcquisitionSessions.create_browser(c.db, "encounter", "patient", "page_session", "page", "create_request")
+    assert {:ok, ^created} = AcquisitionSessions.create_browser(c.db, "encounter", "patient", "page_session", "page", "create_request")
+    assert {:ok, status} = AcquisitionSessions.browser_status(c.db, "encounter", "patient", "reload_session")
+    assert status == %{acquisition: created.acquisition, state: "reserved", disposition: nil, active: true, digest: nil, committed_prefixes: [], unsent_tail: "unknown"}
+    assert {:error, :creation_conflict} = AcquisitionSessions.create_browser(c.db, "encounter", "patient", "reload_session", "new_page", "create_request")
+    assert {:error, :active_profile_busy} = AcquisitionSessions.create_browser(c.db, "encounter", "patient", "reload_session", "new_page", "other_request")
+    assert {:error, :session_expired} = AcquisitionSessions.browser_status(c.db, "encounter", "patient", "unknown_session")
+    assert {:error, :unauthorized} = AcquisitionSessions.browser_status(c.db, "encounter", "clinician", "page_session")
+    assert [[1]] = AcquisitionSessions.rows(c.db, "SELECT count(*) FROM browser_creations", [])
   end
 
   defp normalize_blocked(_, c, id) do

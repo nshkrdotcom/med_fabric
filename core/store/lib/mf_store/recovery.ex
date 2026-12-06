@@ -7,7 +7,7 @@ defmodule MedFabric.Store.Recovery do
   alias MedEx.Storage.RootAuthority
   alias MedFabric.Store.AcquisitionSessions, as: S
   @maximum_inventory 268_435_456
-  @catalog_tables ~w(encounters acquisitions acquisition_sessions stream_attempts acquisition_facts acquisition_frozen_inputs device_commands measurement_events acquisition_manifests manual_evidence reviews observations outbox_deliveries delivery_attempts)
+  @catalog_tables ~w(deployment_identity encounters browser_sessions encounter_exports device_credentials device_grants acquisitions browser_creations acquisition_sessions stream_attempts acquisition_facts measurement_events device_commands acquisition_frozen_inputs acquisition_manifests manual_evidence reviews observations outbox_deliveries delivery_attempts)
 
   def block(db, cut_point) when is_binary(cut_point) do
     if lsn?(cut_point) do
@@ -96,14 +96,17 @@ defmodule MedFabric.Store.Recovery do
       bounded_catalog!(tx)
 
       acquisitions =
-        for [id, descriptors, state] <-
+        for [id, artifact_key, descriptors, state] <-
               S.rows(
                 tx,
-                "SELECT a.id,COALESCE(s.descriptors,'{}'::jsonb),a.state FROM acquisitions a " <>
+                "SELECT a.id,a.artifact_key,COALESCE(s.descriptors,'{}'::jsonb),a.state FROM acquisitions a " <>
                   "LEFT JOIN acquisition_sessions s USING(id) ORDER BY a.id",
                 []
               ),
-            do: %{id: id, descriptors: descriptors, state: state}
+            do: (
+              unless artifact_key == Serialization.sha256(id), do: S.abort(tx, :artifact_identity_mismatch)
+              %{id: id, artifact_key: artifact_key, descriptors: descriptors, state: state}
+            )
 
       attempts =
         for [id, stream, fence, receipt, digest, descriptor, state, index] <-
@@ -228,7 +231,7 @@ defmodule MedFabric.Store.Recovery do
              S.rows(
                tx,
                "SELECT count(*) FROM acquisitions WHERE state IN " <>
-                 "('reserved','capturing','settlement_pending')",
+                 "('reserved','capturing','settlement_pending') OR settlement_run_id IS NOT NULL",
                []
              ) == [[0]] and
              S.rows(tx, "SELECT count(*) FROM outbox_deliveries WHERE status='dispatching'", []) ==
@@ -236,44 +239,76 @@ defmodule MedFabric.Store.Recovery do
            do: S.abort(tx, :effects_not_settled)
   end
 
-  # Full native bodies and append-only attempt history prevent absent post-cut-point
-  # acquisitions, decisions or possibly sent intents from masquerading as absence.
+  # Intermediate exact semantic row catalog. The remaining bounded streaming
+  # file and native backup cut proof must replace this aggregate envelope before
+  # release. No secret or clinical payload is emitted into the inventory itself.
   defp catalog(tx) do
     bounded_catalog!(tx)
 
     queries = [
-      {"encounters",
+      {"deployment_identity", 1,
+       "SELECT singleton,deployment_uuid::text,revision,schema_fingerprint,migration_sha256 FROM deployment_identity ORDER BY singleton"},
+      {"encounters", 1,
        "SELECT id,patient_actor,clinician_actor,closed_at FROM encounters ORDER BY id"},
-      {"acquisitions",
-       "SELECT id,encounter_id,source_kind,principal,profile,state,disposition,blocked_reason,verification_attempts,evidence_bytes,fact_count,event_count,parent_acquisition_id,created_at FROM acquisitions ORDER BY id"},
-      {"sessions",
-       "SELECT id,encounter_id,source_kind,principal,profile,boot,site,descriptors,generation,authority_state,final_inventory,frozen_at,frozen_generation FROM acquisition_sessions ORDER BY id"},
-      {"attempts",
-       "SELECT acquisition_id,stream,number,generation,fence,attempt_state,receipt,sealed_index,index_digest,terminal_status,terminal_reason FROM stream_attempts ORDER BY acquisition_id,stream,generation"},
-      {"facts",
+      {"browser_sessions", 1,
+       "SELECT id,encounter_id,actor,role,expires_at,revoked FROM browser_sessions ORDER BY id"},
+      {"encounter_exports", 1,
+       "SELECT encounter_id,destination,patient_ref,encounter_ref,conditional_create_qualified,qualification_ref FROM encounter_exports ORDER BY encounter_id"},
+      {"device_credentials", 1,
+       "SELECT device_id,token_hash,revoked FROM device_credentials ORDER BY device_id"},
+      {"device_grants", 3,
+       "SELECT encounter_id,device_id,profile,site,expires_at,authorized_by,revoked FROM device_grants ORDER BY encounter_id,device_id,profile"},
+      {"acquisitions", 1,
+       "SELECT id,artifact_key,encounter_id,source_kind,principal,profile,state,disposition,blocked_reason,verification_attempts,settlement_next_due_at,settlement_failures,settlement_failure_class,settlement_run_id,evidence_bytes,fact_count,event_count,parent_acquisition_id,created_at FROM acquisitions ORDER BY id"},
+      {"browser_creations", 3,
+       "SELECT encounter_id,actor,request_id,page,session_id,acquisition_id,binding_hash,binding_secret FROM browser_creations ORDER BY encounter_id,actor,request_id"},
+      {"acquisition_sessions", 1,
+       "SELECT id,encounter_id,source_kind,principal,profile,device_id,patient_actor,browser_session,boot,site,descriptors,generation,lease_hash,authority_state,connection_state,expires_at,maximum_at,final_inventory,frozen_at,frozen_generation FROM acquisition_sessions ORDER BY id"},
+      {"stream_attempts", 1,
+       "SELECT fence,acquisition_id,stream,number,generation,attempt_state,receipt,terminal_status,terminal_reason,sealed_index,index_digest FROM stream_attempts ORDER BY fence"},
+      {"acquisition_facts", 1,
        "SELECT ordinal,acquisition_id,kind,fact,recorded_at FROM acquisition_facts ORDER BY ordinal"},
-      {"frozen_inputs",
+      {"measurement_events", 2,
+       "SELECT acquisition_id,event_id,seq,fingerprint,body,received_at FROM measurement_events ORDER BY acquisition_id,event_id"},
+      {"device_commands", 1,
+       "SELECT id,acquisition_id,fingerprint,request_id,request,state,result,expires_at,updated_at,readback_count FROM device_commands ORDER BY id"},
+      {"acquisition_frozen_inputs", 1,
        "SELECT acquisition_id,freeze_id,digest,encode(bytes,'base64'),frozen_at FROM acquisition_frozen_inputs ORDER BY acquisition_id"},
-      {"commands",
-       "SELECT acquisition_id,id,fingerprint,request,state,result,readback_count FROM device_commands ORDER BY acquisition_id,id"},
-      {"events",
-       "SELECT acquisition_id,event_id,seq,fingerprint,body,received_at FROM measurement_events ORDER BY acquisition_id,seq"},
-      {"manifests",
-       "SELECT acquisition_id,encounter_id,digest,body,promoted_at FROM acquisition_manifests ORDER BY acquisition_id"},
-      {"manual",
+      {"acquisition_manifests", 1,
+       "SELECT acquisition_id,encounter_id,digest,body,promoted_at,freeze_id,frozen_digest FROM acquisition_manifests ORDER BY acquisition_id"},
+      {"manual_evidence", 1,
        "SELECT id,encounter_id,actor,effective_at,body,digest FROM manual_evidence ORDER BY id"},
-      {"reviews",
+      {"reviews", 1,
        "SELECT id,encounter_id,actor,request_id,request_content,request_digest,choice,decided_at,acquisition_id,manifest_digest,manual_id,manual_digest,repeat_id FROM reviews ORDER BY id"},
-      {"observations",
+      {"observations", 1,
        "SELECT id,encounter_id,decision_id,actor,effective_at,body,digest FROM observations ORDER BY id"},
-      {"intents",
-       "SELECT id,encounter_id,observation_id,identifier_system,identifier_value,status,destination,references_json,mapping_version,encode(resource_bytes,'base64'),fingerprint,conditional_qualified,qualification_ref,remote_ref,proof FROM outbox_deliveries ORDER BY id"},
-      {"external_attempts",
-       "SELECT ordinal,delivery_id,attempt_id,token,stage,outcome,conditional_protected,evidence_ref,at FROM delivery_attempts ORDER BY ordinal"}
+      {"outbox_deliveries", 1,
+       "SELECT id,encounter_id,observation_id,identifier_system,identifier_value,status,destination,references_json,mapping_version,resource,encode(resource_bytes,'base64'),fingerprint,conditional_qualified,qualification_ref,claim_token,attempt_id,lease_until,remote_ref,proof,last_error,next_due_at,executions FROM outbox_deliveries ORDER BY id"},
+      {"delivery_attempts", 1,
+       "SELECT ordinal,delivery_id,attempt_id,token,stage,outcome,conditional_protected,evidence_ref,at,settlement_actor,settlement_proof_digest FROM delivery_attempts ORDER BY ordinal"}
     ]
 
-    Map.new(queries, fn {name, query} -> {name, normalize(S.rows(tx, query, []))} end)
+    tables = Map.new(queries, fn {name, key_length, query} ->
+      records = Enum.map(S.rows(tx, query, []), fn row ->
+        %{
+          "key_sha256" => row_digest(name, Enum.take(row, key_length)),
+          "row_sha256" => row_digest(name, row)
+        }
+      end)
+      {name, records}
+    end)
+
+    sequences = Map.new(["acquisition_facts_ordinal_seq", "delivery_attempts_ordinal_seq"], fn name ->
+      [row] = S.rows(tx, "SELECT last_value,is_called FROM " <> name, [])
+      {name, row_digest(name, row)}
+    end)
+
+    %{"tables" => tables, "sequences" => sequences,
+      "normalization" => "deployment_identity.recovery_state,restored_cut_point,reconciliation_digest excluded"}
   end
+
+  defp row_digest(name, row),
+    do: Serialization.sha256(CanonicalJSON.encode(["medfabric.authority-row.v3", name, normalize(row)]))
 
   defp bounded_catalog!(tx) do
     _bytes =
@@ -296,12 +331,15 @@ defmodule MedFabric.Store.Recovery do
     :ok
   end
 
-  defp normalize(%DateTime{} = value), do: DateTime.to_iso8601(value)
-  defp normalize(%Decimal{} = value), do: %{"exact_decimal" => Decimal.to_string(value, :normal)}
-  defp normalize(value) when is_integer(value), do: %{"integer" => to_string(value)}
-  defp normalize(value) when is_list(value), do: Enum.map(value, &normalize/1)
-  defp normalize(value) when is_map(value), do: Map.new(value, fn {k, v} -> {k, normalize(v)} end)
-  defp normalize(value), do: value
+  defp normalize(%DateTime{} = value), do: ["timestamp_us", to_string(DateTime.to_unix(value, :microsecond))]
+  defp normalize(%Decimal{} = value), do: ["decimal", Decimal.to_string(value, :normal)]
+  defp normalize(value) when is_integer(value), do: ["integer", to_string(value)]
+  defp normalize(value) when is_binary(value), do: ["text", value]
+  defp normalize(value) when is_boolean(value), do: ["boolean", value]
+  defp normalize(nil), do: ["null"]
+  defp normalize(value) when is_list(value), do: ["array", Enum.map(value, &normalize/1)]
+  defp normalize(value) when is_map(value) and not is_struct(value),
+    do: ["object", Map.new(value, fn {k, v} -> {k, normalize(v)} end)]
 
   defp root_proof(%{
          root_owner: owner,

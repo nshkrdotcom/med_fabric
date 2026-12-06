@@ -17,6 +17,11 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
 
   setup context, do: F.trusted_tmp(context)
 
+  defp reconcile(c, id, result) do
+    {:ok, snapshot} = Deliveries.reconciliation_snapshot(c.db, id)
+    Deliveries.reconcile(c.db, snapshot, result)
+  end
+
   defp intent(c, qualified) do
     {:ok, body} = Evidence.pulse_rate(76, ~U[2026-11-24 12:00:00Z], "clinician")
     {:ok, _} = Records.put_manual(c.db, "encounter", "manual_one", "clinician", body)
@@ -71,7 +76,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     assert {:ok, "unresolved"} =
              Deliveries.record_attempt_outcome(c.db, claim, {:unknown, :timeout})
 
-    assert {:ok, "unresolved"} = Deliveries.reconcile(c.db, id, {:matched, "Observation/one"})
+    assert {:ok, "unresolved"} = reconcile(c, id, {:matched, "Observation/one"})
     assert {:ok, "unresolved"} = Deliveries.remediate(c.db, id, "clinician")
     assert {:error, :unsafe_dispatch} = Deliveries.claim_delivery(c.db, id)
     assert {:ok, afterward} = Deliveries.get(c.db, id)
@@ -86,6 +91,21 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
         [id]
       )
     end
+  end
+
+  test "a GET result observed before a subsequent claim cannot project", %{tmp_dir: root} do
+    c = F.context(root)
+    id = intent(c, true)
+    {:ok, first} = Deliveries.claim_delivery(c.db, id)
+    {:ok, _} = Deliveries.before_dispatch(c.db, first)
+    assert {:ok, "retryable"} = Deliveries.record_attempt_outcome(c.db, first, {:unknown, :timeout})
+    {:ok, snapshot} = Deliveries.reconciliation_snapshot(c.db, id)
+    {:ok, second} = Deliveries.claim_delivery(c.db, id)
+    {:ok, _} = Deliveries.before_dispatch(c.db, second)
+    assert {:ok, "retryable"} = Deliveries.record_attempt_outcome(c.db, second, {:unknown, :timeout})
+    assert {:error, :stale_reconciliation} =
+      Deliveries.reconcile(c.db, snapshot, {:matched, "Observation/stale"})
+    assert {:ok, %{status: "retryable", remote_ref: nil}} = Deliveries.get(c.db, id)
   end
 
   test "expired claim cannot confirm or overwrite a current disposition", %{tmp_dir: root} do
@@ -164,7 +184,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     assert {:ok, :unresolved} = Deliveries.expire_claim(c.db, id)
     assert [_, _, [_, "result", "unknown", true, "claim_expired"]] = history(c, id)
     assert {:ok, %{proof: %{"safe_confirmation" => false}}} = Deliveries.get(c.db, id)
-    assert {:ok, "confirmed"} = Deliveries.reconcile(c.db, id, {:matched, "Observation/one"})
+    assert {:ok, "confirmed"} = reconcile(c, id, {:matched, "Observation/one"})
   end
 
   test "missing, mismatched or terminal claim evidence is refused without historical repair", %{
@@ -231,7 +251,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     )
 
     assert {:ok, :unresolved} = Deliveries.expire_claim(c.db, id)
-    assert {:ok, "unresolved"} = Deliveries.reconcile(c.db, id, {:matched, "Observation/one"})
+    assert {:ok, "unresolved"} = reconcile(c, id, {:matched, "Observation/one"})
     assert {:error, :unsafe_dispatch} = Deliveries.claim_delivery(c.db, id)
   end
 
@@ -320,7 +340,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     assert {:ok, :ok} = Task.await(sender)
     assert {:ok, :unresolved} = Task.await(expiry)
     assert [_, _, [_, "result", "unknown", false, "claim_expired"]] = history(c, id)
-    assert {:ok, "unresolved"} = Deliveries.reconcile(c.db, id, {:matched, "Observation/one"})
+    assert {:ok, "unresolved"} = reconcile(c, id, {:matched, "Observation/one"})
   end
 
   defp expire(c, id) do
@@ -349,7 +369,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     assert {:ok, "retryable"} =
              Deliveries.record_attempt_outcome(c.db, claim, {:unknown, :timeout})
 
-    assert {:ok, "confirmed"} = Deliveries.reconcile(c.db, id, {:matched, "Observation/one"})
+    assert {:ok, "confirmed"} = reconcile(c, id, {:matched, "Observation/one"})
 
     assert {:ok,
             %{
@@ -379,12 +399,12 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
                {:conflict, :conflicting_remote_record}
              )
 
-    assert {:ok, "conflict"} = Deliveries.reconcile(c.db, id, {:unknown, :empty_search})
+    assert {:ok, "conflict"} = reconcile(c, id, {:unknown, :empty_search})
     assert {:error, :unsafe_dispatch} = Deliveries.claim_delivery(c.db, id)
     assert {:error, :not_remediable} = Deliveries.remediate(c.db, id, "clinician")
 
     assert {:ok, "confirmed"} =
-             Deliveries.reconcile(c.db, id, {:matched, "Observation/reconciled"})
+             reconcile(c, id, {:matched, "Observation/reconciled"})
 
     assert {:ok, %{status: "confirmed", remote_ref: "Observation/reconciled"}} =
              Deliveries.get(c.db, id)

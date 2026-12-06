@@ -317,7 +317,7 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
 
     assert File.read_link!(marker_path) == "absent-marker"
     assert File.read!(identity_path) == JSON.encode!(identity)
-    refute File.exists?(Path.join(spool, "spool.lock"))
+    assert File.regular?(Path.join(spool, "spool.lock"))
     File.rm!(marker_path)
 
     for invalid <- [
@@ -332,8 +332,34 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
                {:shutdown, {:handheld_failure, ArgumentError}}
 
       assert File.read!(identity_path) == bytes
-      assert Enum.sort(File.ls!(spool)) == ["identity.json", "namespace.json"]
+      assert Enum.sort(File.ls!(spool)) == ["identity.json", "namespace.json", "spool.lock"]
     end
+  end
+
+  test "failed first hello preserves the exact prepared boot without starting a source", %{tmp_dir: root} do
+    credential = Path.join(root, "credential")
+    File.write!(credential, String.duplicate("x", 32))
+    # Hold a loopback port open without accepting/TLS. No external network.
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    on_exit(fn -> :gen_tcp.close(listener) end)
+    {:ok, {_, port}} = :inet.sockname(listener)
+    config = %{"device" => "device", "encounter" => "exam", "acquisition" => "acq",
+      "spool_root" => root, "server" => "wss://127.0.0.1:#{port}", "credential_file" => credential}
+    spool = Path.join(root, "acq")
+    assert catch_exit(Session.run(config, "plx_spot_check")) ==
+             {:shutdown, {:handheld_failure, ArgumentError}}
+    bytes = File.read!(Path.join(spool, "identity.json"))
+    assert %{"boot" => boot, "descriptor_digest" => _} = JSON.decode!(bytes)
+    assert is_binary(boot)
+    refute File.exists?(Path.join(spool, "source_started.json"))
+    refute File.exists?(Path.join(spool, "events"))
+    assert catch_exit(Session.run(config, "plx_spot_check")) ==
+             {:shutdown, {:handheld_failure, ArgumentError}}
+    assert File.read!(Path.join(spool, "identity.json")) == bytes
+    assert catch_exit(Session.run(Map.put(config, "seed", 2), "plx_spot_check")) ==
+             {:shutdown, {:handheld_failure, ArgumentError}}
+    assert File.read!(Path.join(spool, "identity.json")) == bytes
+    refute File.exists?(Path.join(spool, "source_started.json"))
   end
 
   test "teardown of partially started sources leaves no linked worker" do
