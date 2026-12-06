@@ -61,39 +61,50 @@ defmodule MedFabric.Store.Records do
       S.encounter_scope(db, enc, fn tx ->
         S.authorize_encounter!(tx, enc, actor, :clinician, :read)
 
-        case S.rows(tx, "SELECT encounter_id,actor,body,digest FROM manual_evidence WHERE id=$1", [id]) do
-          [[^enc, ^actor, body, digest]] ->
-            with :ok <- Evidence.validate(body),
-                 true <- MedEx.Serialization.digest(body) == digest,
-                 {:ok, at, 0} <- DateTime.from_iso8601(body["effective_at"]),
-                 {:ok, ^body} <- Evidence.pulse_rate(value, at, actor) do
-              id
-            else
-              _ -> S.abort(tx, :manual_request_conflict)
-            end
-
-          [] ->
-            S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
-            S.writable!(tx)
-            [[at]] = S.rows(tx, "SELECT clock_timestamp()", [])
-
-            case Evidence.pulse_rate(value, at, actor) do
-              {:ok, body} ->
-                unless Evidence.validate(body) == :ok, do: S.abort(tx, :invalid_manual_evidence)
-                S.rows(tx,
-                  "INSERT INTO manual_evidence(id,encounter_id,actor,effective_at,body,digest) VALUES($1,$2,$3,$4,$5,$6)",
-                  [id, enc, actor, at, body, MedEx.Serialization.digest(body)]
-                )
-                id
-
-              {:error, reason} -> S.abort(tx, reason)
-            end
-
-          _ -> S.abort(tx, :manual_request_conflict)
-        end
+        put_pulse_in_scope(tx, enc, actor, id, value)
       end)
     else
       {:error, :invalid_request_id}
+    end
+  end
+
+  defp put_pulse_in_scope(tx, enc, actor, id, value) do
+    case S.rows(tx, "SELECT encounter_id,actor,body,digest FROM manual_evidence WHERE id=$1", [id]) do
+      [[^enc, ^actor, body, digest]] ->
+        with :ok <- Evidence.validate(body),
+             true <- MedEx.Serialization.digest(body) == digest,
+             {:ok, at, 0} <- DateTime.from_iso8601(body["effective_at"]),
+             {:ok, ^body} <- Evidence.pulse_rate(value, at, actor) do
+          id
+        else
+          _ -> S.abort(tx, :manual_request_conflict)
+        end
+
+      [] ->
+        insert_pulse(tx, enc, actor, id, value)
+
+      _ ->
+        S.abort(tx, :manual_request_conflict)
+    end
+  end
+
+  defp insert_pulse(tx, enc, actor, id, value) do
+    S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
+    S.writable!(tx)
+    [[at]] = S.rows(tx, "SELECT clock_timestamp()", [])
+
+    with {:ok, body} <- Evidence.pulse_rate(value, at, actor),
+         true <- Evidence.validate(body) == :ok do
+      S.rows(
+        tx,
+        "INSERT INTO manual_evidence(id,encounter_id,actor,effective_at,body,digest) VALUES($1,$2,$3,$4,$5,$6)",
+        [id, enc, actor, at, body, MedEx.Serialization.digest(body)]
+      )
+
+      id
+    else
+      false -> S.abort(tx, :invalid_manual_evidence)
+      {:error, reason} -> S.abort(tx, reason)
     end
   end
 
@@ -103,18 +114,30 @@ defmodule MedFabric.Store.Records do
 
       S.encounter_scope(db, enc, fn tx ->
         S.authorize_encounter!(tx, enc, actor, :clinician, :read, :share)
-        case S.rows(tx, "SELECT actor,body,digest FROM manual_evidence WHERE encounter_id=$1 AND id=$2", [enc, id]) do
-          [[^actor, body, digest]] ->
-            unless Evidence.validate(body) == :ok and MedEx.Serialization.digest(body) == digest,
-              do: S.abort(tx, :invalid_manual_evidence)
-            %{id: id, evidence: body}
-
-          [] -> :missing
-          _ -> S.abort(tx, :manual_request_conflict)
-        end
+        pulse_status_in_scope(tx, enc, actor, id)
       end)
     else
       {:error, :invalid_request_id}
+    end
+  end
+
+  defp pulse_status_in_scope(tx, enc, actor, id) do
+    case S.rows(
+           tx,
+           "SELECT actor,body,digest FROM manual_evidence WHERE encounter_id=$1 AND id=$2",
+           [enc, id]
+         ) do
+      [[^actor, body, digest]] ->
+        unless Evidence.validate(body) == :ok and MedEx.Serialization.digest(body) == digest,
+          do: S.abort(tx, :invalid_manual_evidence)
+
+        %{id: id, evidence: body}
+
+      [] ->
+        :missing
+
+      _ ->
+        S.abort(tx, :manual_request_conflict)
     end
   end
 
@@ -160,20 +183,28 @@ defmodule MedFabric.Store.Records do
           outcome(tx, id)
 
         [] ->
-          case source_review(tx, plan.source) do
-            [[id, content]] when content == plan.request -> outcome(tx, id)
-            [] ->
-              S.authorize_encounter!(tx, enc, plan.actor, :clinician, :mutate)
-              S.writable!(tx)
-              verify_source!(tx, plan.source)
-              insert_decision(tx, plan)
-            _ -> S.abort(tx, :review_conflict)
-          end
+          accept_source_plan(tx, enc, plan)
 
         _ ->
           S.abort(tx, :request_conflict)
       end
     end)
+  end
+
+  defp accept_source_plan(tx, enc, plan) do
+    case source_review(tx, plan.source) do
+      [[id, content]] when content == plan.request ->
+        outcome(tx, id)
+
+      [] ->
+        S.authorize_encounter!(tx, enc, plan.actor, :clinician, :mutate)
+        S.writable!(tx)
+        verify_source!(tx, plan.source)
+        insert_decision(tx, plan)
+
+      _ ->
+        S.abort(tx, :review_conflict)
+    end
   end
 
   @doc "Read the actual immutable decision for an exact source digest, without creating a new intent."
@@ -184,16 +215,28 @@ defmodule MedFabric.Store.Records do
       case source_review(tx, %{kind: kind, id: id, encounter: enc, digest: digest}) do
         [[decision, content]] ->
           Map.merge(outcome(tx, decision), %{actor: content["actor"], choice: content["choice"]})
-        [] -> :missing
+
+        [] ->
+          :missing
       end
     end)
   end
 
   defp source_review(tx, %{kind: :manual, id: id, encounter: enc, digest: digest}),
-    do: S.rows(tx, "SELECT id,request_content FROM reviews WHERE encounter_id=$1 AND manual_id=$2 AND manual_digest=$3", [enc, id, digest])
+    do:
+      S.rows(
+        tx,
+        "SELECT id,request_content FROM reviews WHERE encounter_id=$1 AND manual_id=$2 AND manual_digest=$3",
+        [enc, id, digest]
+      )
 
   defp source_review(tx, %{kind: :acquisition, id: id, encounter: enc, digest: digest}),
-    do: S.rows(tx, "SELECT id,request_content FROM reviews WHERE encounter_id=$1 AND acquisition_id=$2 AND manifest_digest=$3", [enc, id, digest])
+    do:
+      S.rows(
+        tx,
+        "SELECT id,request_content FROM reviews WHERE encounter_id=$1 AND acquisition_id=$2 AND manifest_digest=$3",
+        [enc, id, digest]
+      )
 
   defp verify_source!(tx, %{kind: :manual, id: id, encounter: enc, digest: digest, body: body}) do
     unless S.rows(

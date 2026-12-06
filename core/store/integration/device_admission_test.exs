@@ -35,7 +35,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     assert {:ok, "gateway"} = DeviceSessions.authenticate(c.db, String.duplicate("t", 48))
     assert {:error, :denied} = DeviceSessions.authenticate(c.db, String.duplicate("x", 48))
 
-    assert {:error, :incompatible_deployment} =
+    assert {:error, {:rejected, :incompatible_deployment}} =
              Postgres.migrate(c.db, "00000000-0000-4000-8000-000000000099")
 
     assert [["acquisition_sessions"]] =
@@ -168,7 +168,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     # Maximum lifetime is immutable source identity. Model a previously created
     # short-lived source at INSERT, without disabling or bypassing that guard.
     assert {:ok, :ok} =
-             Postgrex.transaction(c.db, fn tx ->
+             Postgrex.transaction(Postgres.pool(c.db), fn tx ->
                AcquisitionSessions.rows(
                  tx,
                  "INSERT INTO acquisitions(id,encounter_id,source_kind,principal,profile,state,artifact_key) VALUES($1,$2,'device',$3,$4,'capturing',encode(sha256(convert_to($1,'UTF8')),'hex'))",
@@ -196,8 +196,8 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     assert {:ok, resumed} = AcquisitionSessions.admit(c.db, c.principal, hello)
     assert resumed.authority_ms in 1..2000
 
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "UPDATE acquisition_sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
       [resumed.id]
     )
@@ -421,7 +421,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
 
     assert_receive {:locked, _}, 1_000
 
-    assert {:error, {:database_busy, :lock_not_available}} =
+    assert {:error, {:rollback, :contention, "55P03"}} =
              AcquisitionSessions.heartbeat(c.db, bind, "waiter")
 
     send(holder.pid, :release)
@@ -582,7 +582,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     assert [[1]] = AcquisitionSessions.rows(c.db, "SELECT count(*) FROM measurement_events", [])
 
     assert_raise Postgrex.Error, fn ->
-      AcquisitionSessions.rows(c.db, "DELETE FROM measurement_events", [])
+      Postgrex.query!(Postgres.pool(c.db), "DELETE FROM measurement_events", [])
     end
   end
 
@@ -621,8 +621,8 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
                "unity"
              )
 
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "UPDATE device_commands SET updated_at=clock_timestamp()-interval '4 seconds' WHERE id=$1",
       [command["id"]]
     )
@@ -703,8 +703,8 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
                "half"
              )
 
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "UPDATE device_commands SET expires_at=clock_timestamp()-interval '1 second' WHERE acquisition_id=$1",
       [bind.id]
     )
@@ -727,8 +727,8 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
 
     {:ok, %{"command" => command}} = DeviceCommands.poll(c.db, bind, "dispatch")
 
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "UPDATE device_commands SET updated_at=clock_timestamp()-interval '4 seconds' WHERE id=$1",
       [command["id"]]
     )
@@ -736,8 +736,8 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     assert {:ok, %{"type" => "state_query"}} = DeviceCommands.poll(c.db, bind, "timeout")
 
     for n <- 1..3 do
-      AcquisitionSessions.rows(
-        c.db,
+      Postgrex.query!(
+        Postgres.pool(c.db),
         "UPDATE device_commands SET updated_at=clock_timestamp()-interval '2 seconds' WHERE id=$1",
         [command["id"]]
       )
@@ -745,8 +745,8 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
       assert {:ok, %{"type" => "state_query"}} = DeviceCommands.poll(c.db, bind, "query_#{n}")
     end
 
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "UPDATE device_commands SET updated_at=clock_timestamp()-interval '2 seconds' WHERE id=$1",
       [command["id"]]
     )

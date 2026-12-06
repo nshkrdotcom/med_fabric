@@ -103,10 +103,7 @@ defmodule MedFabric.Store.Recovery do
                   "LEFT JOIN acquisition_sessions s USING(id) ORDER BY a.id",
                 []
               ),
-            do: (
-              unless artifact_key == Serialization.sha256(id), do: S.abort(tx, :artifact_identity_mismatch)
-              %{id: id, artifact_key: artifact_key, descriptors: descriptors, state: state}
-            )
+            do: catalog_acquisition!(tx, id, artifact_key, descriptors, state)
 
       attempts =
         for [id, stream, fence, receipt, digest, descriptor, state, index] <-
@@ -153,6 +150,11 @@ defmodule MedFabric.Store.Recovery do
 
       %{acquisitions: acquisitions, attempts: attempts, manifests: manifests, frozen: frozen}
     end)
+  end
+
+  defp catalog_acquisition!(tx, id, artifact_key, descriptors, state) do
+    unless artifact_key == Serialization.sha256(id), do: S.abort(tx, :artifact_identity_mismatch)
+    %{id: id, artifact_key: artifact_key, descriptors: descriptors, state: state}
   end
 
   defp require_catalog_mode!(tx, :blocked) do
@@ -288,27 +290,38 @@ defmodule MedFabric.Store.Recovery do
        "SELECT ordinal,delivery_id,attempt_id,token,stage,outcome,conditional_protected,evidence_ref,at,settlement_actor,settlement_proof_digest FROM delivery_attempts ORDER BY ordinal"}
     ]
 
-    tables = Map.new(queries, fn {name, key_length, query} ->
-      records = Enum.map(S.rows(tx, query, []), fn row ->
-        %{
-          "key_sha256" => row_digest(name, Enum.take(row, key_length)),
-          "row_sha256" => row_digest(name, row)
-        }
+    tables =
+      Map.new(queries, fn {name, key_length, query} ->
+        records =
+          Enum.map(S.rows(tx, query, []), fn row ->
+            %{
+              "key_sha256" => row_digest(name, Enum.take(row, key_length)),
+              "row_sha256" => row_digest(name, row)
+            }
+          end)
+
+        {name, records}
       end)
-      {name, records}
-    end)
 
-    sequences = Map.new(["acquisition_facts_ordinal_seq", "delivery_attempts_ordinal_seq"], fn name ->
-      [row] = S.rows(tx, "SELECT last_value,is_called FROM " <> name, [])
-      {name, row_digest(name, row)}
-    end)
+    sequences =
+      Map.new(["acquisition_facts_ordinal_seq", "delivery_attempts_ordinal_seq"], fn name ->
+        [row] = S.rows(tx, "SELECT last_value,is_called FROM " <> name, [])
+        {name, row_digest(name, row)}
+      end)
 
-    %{"tables" => tables, "sequences" => sequences,
-      "normalization" => "deployment_identity.recovery_state,restored_cut_point,reconciliation_digest excluded"}
+    %{
+      "tables" => tables,
+      "sequences" => sequences,
+      "normalization" =>
+        "deployment_identity.recovery_state,restored_cut_point,reconciliation_digest excluded"
+    }
   end
 
   defp row_digest(name, row),
-    do: Serialization.sha256(CanonicalJSON.encode(["medfabric.authority-row.v3", name, normalize(row)]))
+    do:
+      Serialization.sha256(
+        CanonicalJSON.encode(["medfabric.authority-row.v3", name, normalize(row)])
+      )
 
   defp bounded_catalog!(tx) do
     _bytes =
@@ -331,13 +344,16 @@ defmodule MedFabric.Store.Recovery do
     :ok
   end
 
-  defp normalize(%DateTime{} = value), do: ["timestamp_us", to_string(DateTime.to_unix(value, :microsecond))]
+  defp normalize(%DateTime{} = value),
+    do: ["timestamp_us", to_string(DateTime.to_unix(value, :microsecond))]
+
   defp normalize(%Decimal{} = value), do: ["decimal", Decimal.to_string(value, :normal)]
   defp normalize(value) when is_integer(value), do: ["integer", to_string(value)]
   defp normalize(value) when is_binary(value), do: ["text", value]
   defp normalize(value) when is_boolean(value), do: ["boolean", value]
   defp normalize(nil), do: ["null"]
   defp normalize(value) when is_list(value), do: ["array", Enum.map(value, &normalize/1)]
+
   defp normalize(value) when is_map(value) and not is_struct(value),
     do: ["object", Map.new(value, fn {k, v} -> {k, normalize(v)} end)]
 

@@ -73,7 +73,7 @@ defmodule MedFabric.Store.EffectLockOrderTest do
 
     projection =
       Task.async(fn ->
-        Postgrex.transaction(c.db, fn tx ->
+        Postgrex.transaction(Postgres.pool(c.db), fn tx ->
           send(parent, {:projection_started, Postgres.backend_id(tx)})
           S.record_receipt(tx, c.attempt.fence, c.receipt)
         end)
@@ -188,8 +188,9 @@ defmodule MedFabric.Store.EffectLockOrderTest do
         pool_size: 1
       )
 
+    backend = Postgres.bootstrap(backend, c.schema)
     assert :ok = Postgres.effect_probe(backend, System.monotonic_time(:millisecond) + 2_000)
-    :ok = GenServer.stop(backend)
+    :ok = GenServer.stop(Postgres.pool(backend))
 
     assert {:error, :backend_unavailable} =
              Postgres.effect_probe(backend, System.monotonic_time(:millisecond) + 2_000)

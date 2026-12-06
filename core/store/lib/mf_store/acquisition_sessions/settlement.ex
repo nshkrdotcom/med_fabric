@@ -400,18 +400,19 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   def finish_settlement_work(db, id, run_id, result) do
     S.settlement(db, id, fn tx, s ->
       S.writable!(tx)
-
-      if s.state == "sealed" do
-        # Promotion clears the token in its own transaction; readback of the
-        # sealed phase is conclusive, not permission to run again.
-        :ok
-      else
-        assert_run!(tx, id, run_id)
-        if failed_terminal?(tx, id),
-          do: block_failed_terminal!(tx, id),
-          else: finish_run!(tx, s, result)
-      end
+      finish_retired_run!(tx, s, run_id, result)
     end)
+  end
+
+  # Promotion clears the token in its own transaction.
+  defp finish_retired_run!(_tx, %{state: "sealed"}, _run_id, _result), do: :ok
+
+  defp finish_retired_run!(tx, s, run_id, result) do
+    assert_run!(tx, s.id, run_id)
+
+    if failed_terminal?(tx, s.id),
+      do: block_failed_terminal!(tx, s.id),
+      else: finish_run!(tx, s, result)
   end
 
   defp finish_run!(tx, s, {:error, reason})

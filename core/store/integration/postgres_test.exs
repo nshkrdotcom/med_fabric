@@ -55,7 +55,7 @@ defmodule MedFabric.Store.PostgresTest do
   test "rollback removes the whole clinical transaction while preserving entered manual evidence",
        c do
     assert {:error, :rollback_check} =
-             Postgrex.transaction(c.db, fn tx ->
+             Postgrex.transaction(Postgres.pool(c.db), fn tx ->
                assert {:ok, %{observations: [_]}} = Records.accept_plan(tx, c.plan)
                Postgrex.rollback(tx, :rollback_check)
              end)
@@ -107,7 +107,7 @@ defmodule MedFabric.Store.PostgresTest do
         ~U[2026-11-25 12:00:01Z]
       )
 
-    assert {:error, :unauthorized} = Records.accept_plan(c.db, fresh)
+    assert {:ok, ^original} = Records.accept_plan(c.db, fresh)
     assert Records.member?(c.db, "encounter", "clinician", :clinician, :read)
     refute Records.member?(c.db, "encounter", "clinician", :clinician, :mutate)
   end
@@ -132,13 +132,13 @@ defmodule MedFabric.Store.PostgresTest do
     assert [[1]] = AcquisitionSessions.rows(c.db, "SELECT count(*) FROM reviews", [])
 
     assert_raise Postgrex.Error, fn ->
-      AcquisitionSessions.rows(c.db, "UPDATE manual_evidence SET digest=$1", [
+      Postgrex.query!(Postgres.pool(c.db), "UPDATE manual_evidence SET digest=$1", [
         String.duplicate("a", 64)
       ])
     end
 
     assert_raise Postgrex.Error, fn ->
-      AcquisitionSessions.rows(c.db, "DELETE FROM reviews", [])
+      Postgrex.query!(Postgres.pool(c.db), "DELETE FROM reviews", [])
     end
   end
 
@@ -148,7 +148,7 @@ defmodule MedFabric.Store.PostgresTest do
 
     acceptance =
       Task.async(fn ->
-        Postgrex.transaction(c.db, fn tx ->
+        Postgrex.transaction(Postgres.pool(c.db), fn tx ->
           assert {:ok, outcome} = Records.accept_plan(tx, c.plan)
           send(parent, {:acceptance_locked, Postgres.backend_id(tx)})
 
@@ -174,7 +174,7 @@ defmodule MedFabric.Store.PostgresTest do
 
     close =
       Task.async(fn ->
-        Postgrex.transaction(c.db, fn tx ->
+        Postgrex.transaction(Postgres.pool(c.db), fn tx ->
           assert {:ok, :ok} = Encounters.close(tx, "encounter", "clinician")
           send(parent, {:closure_locked, Postgres.backend_id(tx)})
 
@@ -208,7 +208,7 @@ defmodule MedFabric.Store.PostgresTest do
     holder =
       Task.async(fn ->
         Postgrex.transaction(
-          c.db,
+          Postgres.pool(c.db),
           fn tx ->
             assert {:ok, :ok} = Postgres.migrate(tx, c.uuid)
             send(caller, {:migration_locked, Postgres.backend_id(tx)})

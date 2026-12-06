@@ -4,7 +4,7 @@ defmodule MedFabric.Store.EncounterExportsTest do
   # Each fixture owns its schema, deployment UUID and unnamed database pool.
   use ExUnit.Case, async: true
   alias MedFabric.Domain.Review
-  alias MedFabric.Store.{AcquisitionSessions, Deliveries, Encounters, Records}
+  alias MedFabric.Store.{Deliveries, Encounters, Postgres, Records}
   alias MedFabric.Store.IntegrationFixture, as: F
 
   setup do
@@ -103,8 +103,8 @@ defmodule MedFabric.Store.EncounterExportsTest do
              Encounters.export(c.db, "encounter")
 
     assert_raise Postgrex.Error, fn ->
-      AcquisitionSessions.rows(
-        c.db,
+      Postgrex.query!(
+        Postgres.pool(c.db),
         "UPDATE encounter_exports SET conditional_create_qualified=true,qualification_ref=NULL WHERE encounter_id=$1",
         ["encounter"]
       )
@@ -122,8 +122,8 @@ defmodule MedFabric.Store.EncounterExportsTest do
 
     assert remaining in 1..30_000
 
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "UPDATE browser_sessions SET expires_at=clock_timestamp()+interval '2 seconds' WHERE id='viewer'",
       []
     )
@@ -133,8 +133,8 @@ defmodule MedFabric.Store.EncounterExportsTest do
 
     assert short in 1..2000
 
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "UPDATE browser_sessions SET revoked=true WHERE id='viewer'",
       []
     )
@@ -303,8 +303,8 @@ defmodule MedFabric.Store.EncounterExportsTest do
 
     assert {:error, :destination_missing} = Encounters.export(c.db, "encounter")
 
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "UPDATE deployment_identity SET recovery_state='blocked' WHERE singleton",
       []
     )
