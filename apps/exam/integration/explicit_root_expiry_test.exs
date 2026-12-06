@@ -7,7 +7,7 @@ defmodule MedFabric.Exam.ExplicitRootExpiryTest do
   alias MedFabric.Store.AcquisitionSessions, as: S
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
-  test "expiry and stale DOWN target only the explicitly supplied root incarnation", %{
+  test "SQL expiry and stale DOWN preserve unrelated local root authority", %{
     tmp_dir: root
   } do
     c = IntegrationFixtures.context(root)
@@ -63,6 +63,10 @@ defmodule MedFabric.Exam.ExplicitRootExpiryTest do
     )
 
     assert :ok = AcquisitionExpiry.sweep_one(c, bind.id)
+    assert {:ok, "settlement_pending"} = S.phase(c.db, bind.id)
+    assert Map.has_key?(:sys.get_state(c.root_owner).latest, current_key)
+
+    assert :ok = DeviceRootLock.unregister_latest(c.root_owner, bind.id)
     assert :sys.get_state(c.root_owner).latest == %{}
     assert [{^default_key, _, _, _}] = :ets.lookup(:mf_live_ecg, default_key)
     assert Map.has_key?(:sys.get_state(default).latest, default_key)

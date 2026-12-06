@@ -92,7 +92,7 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
              Postgrex.transaction(Postgres.pool(c.db), fn snapshot ->
                Postgrex.query!(
                  snapshot,
-                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
                  []
                )
 

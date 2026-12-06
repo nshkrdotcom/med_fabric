@@ -482,7 +482,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
       )
 
     Enum.reduce_while(ids, :ok, fn [id, token], :ok ->
-      result = S.settlement(db, id, &recover_interrupted_run(&1, id, token))
+      result = S.settlement(db, id, fn tx, _session -> recover_interrupted_run(tx, id, token) end)
       if result == {:ok, :ok}, do: {:cont, :ok}, else: {:halt, result}
     end)
   end

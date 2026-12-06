@@ -102,30 +102,23 @@ defmodule MedFabric.Exam.IntegrationFixtures do
   # Hold actual checked-out connections, not the retired root permit mechanism.
   def with_held_connections(lanes, run) do
     parent = self()
+
     holders =
       for {db, count} <- lanes, _ <- 1..count do
-        Task.async(fn ->
-          Postgres.write(db, fn tx ->
-            [[1]] = AcquisitionSessions.rows(tx, "SELECT 1", [])
-            send(parent, {:fixture_checkout, self()})
-            receive do
-              :release_fixture_checkout -> :released
-            after
-              30_000 -> raise "fixture checkout not released"
-            end
-          end, timeout: 35_000)
-        end)
+        Task.async(fn -> hold_connection(db, parent) end)
       end
 
     try do
       for task <- holders do
         pid = task.pid
+
         receive do
           {:fixture_checkout, ^pid} -> :ok
         after
           5_000 -> raise "fixture checkout was not acquired"
         end
       end
+
       run.()
     after
       for task <- holders, do: send(task.pid, :release_fixture_checkout)
@@ -133,9 +126,27 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     end
   end
 
+  defp hold_connection(db, parent) do
+    Postgres.write(
+      db,
+      fn tx ->
+        [[1]] = AcquisitionSessions.rows(tx, "SELECT 1", [])
+        send(parent, {:fixture_checkout, self()})
+
+        receive do
+          :release_fixture_checkout -> :released
+        after
+          30_000 -> raise "fixture checkout not released"
+        end
+      end, timeout: 35_000)
+  end
+
   def arm(context, acquisition) do
     token = AcquisitionSessions.nonce()
-    {:ok, ^token} = AcquisitionSessions.begin_settlement_work(context.effect_db, acquisition, token)
+
+    {:ok, ^token} =
+      AcquisitionSessions.begin_settlement_work(context.effect_db, acquisition, token)
+
     token
   end
 
@@ -152,8 +163,12 @@ defmodule MedFabric.Exam.IntegrationFixtures do
       end)
 
     {:ok, :ok} =
-      S.finish_settlement_work(context.effect_db, acquisition, token,
-        {:error, :verification_deadline})
+      S.finish_settlement_work(
+        context.effect_db,
+        acquisition,
+        token,
+        {:error, :verification_deadline}
+      )
 
     :ok = make_due(context, acquisition)
     {:ok, frozen}
@@ -162,10 +177,14 @@ defmodule MedFabric.Exam.IntegrationFixtures do
   # Move the test DB clock eligibility, not the production scheduler policy.
   # A retry may only be forced after a positively retired run.
   def make_due(context, acquisition) do
-    [[^acquisition]] = mutate(context.db,
-      "UPDATE acquisitions SET settlement_next_due_at=clock_timestamp() " <>
-        "WHERE id=$1 AND settlement_run_id IS NULL AND settlement_next_due_at IS NOT NULL RETURNING id",
-      [acquisition])
+    [[^acquisition]] =
+      mutate(
+        context.db,
+        "UPDATE acquisitions SET settlement_next_due_at=clock_timestamp() " <>
+          "WHERE id=$1 AND settlement_run_id IS NULL AND settlement_next_due_at IS NOT NULL RETURNING id",
+        [acquisition]
+      )
+
     :ok
   end
 

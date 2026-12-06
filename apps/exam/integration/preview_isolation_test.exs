@@ -192,7 +192,6 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
         assert_receive {:browser_read_held, ^pid}, 2_000
       end
 
-
       assert {:ok, %{remaining_ms: remaining}} =
                AcquisitionSessions.heartbeat(c.urgent_db, bind, "renewal")
 
@@ -202,7 +201,9 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
                DeviceCommands.poll(c.urgent_db, bind, "renewal")
 
       assert generation == to_string(bind.generation)
-      assert {:ok, :current} = AcquisitionSessions.scoped(c.urgent_db, bind, fn _, _ -> :current end)
+
+      assert {:ok, :current} =
+               AcquisitionSessions.scoped(c.urgent_db, bind, fn _, _ -> :current end)
     after
       Enum.each(tasks, &send(&1.pid, :release))
     end
@@ -221,10 +222,15 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
              Encounters.browser_session(c.db, "viewer", "encounter", "clinician", :clinician)
 
     start_preview(c)
+
     IntegrationFixtures.with_held_connections([{c.db, 2}], fn ->
-      assert {:error, {:not_submitted, :unavailable}} = AcquisitionSessions.heartbeat(c.db, bind, "busy")
-      assert {:ok, %{remaining_ms: _}} = AcquisitionSessions.heartbeat(c.urgent_db, bind, "urgent")
+      assert {:error, {:not_submitted, :unavailable}} =
+               AcquisitionSessions.heartbeat(c.db, bind, "busy")
+
+      assert {:ok, %{remaining_ms: _}} =
+               AcquisitionSessions.heartbeat(c.urgent_db, bind, "urgent")
     end)
+
     IntegrationFixtures.with_held_connections([{c.urgent_db, 2}], fn ->
       reads = Context.reads(c)
 
@@ -296,7 +302,6 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
 
       assert {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, _} =
                AcquisitionSocket.handle_in({JSON.encode!(stale), [opcode: :text]}, socket)
-
     end)
 
     assert {:ok, %{remaining_ms: remaining}} =

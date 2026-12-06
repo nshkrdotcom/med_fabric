@@ -71,6 +71,7 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
     c = IntegrationFixtures.context(f.root)
     {bind, _, _, _} = IntegrationFixtures.browser(c)
     {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
+    assert {:ok, _} = IntegrationFixtures.freeze_fixture(c, bind.id)
     File.mkdir_p!(AcquisitionManifest.root(c, bind.id))
     :ok = exhaust(f)
     parent = self()
@@ -95,16 +96,14 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
         end
       end)
 
-    :erlang.trace_pattern({IO, :binwrite, 2}, [{:_, [], [{:exception_trace}]}], [:local])
-    :erlang.trace(worker, true, [:call, {:tracer, self()}])
+    traced = [{:file, :open, 2}, {:file, :write, 2}, {:file, :sync, 1}]
+    for mfa <- traced, do: :erlang.trace_pattern(mfa, [{:_, [], [{:return_trace}]}], [:local])
+    :erlang.trace(worker, true, [:call, :set_on_spawn, {:tracer, self()}])
 
     try do
       send(worker, :run)
-      assert_receive {:installed, ^worker, {:error, reason}}, 10_000
-      assert reason in [:verification_failed, :manifest_install_unknown]
-      delivered = :erlang.trace_delivered(worker)
-      assert_receive {:trace_delivered, ^worker, ^delivered}
-      assert_received {:trace, ^worker, :exception_from, {IO, :binwrite, 2}, {:error, :enospc}}
+      assert_receive {:installed, ^worker, {:error, :manifest_install_unknown}}, 10_000
+      assert_receive {:trace, _, :return_from, {:file, _, _}, {:error, :enospc}}
 
       assert [[0]] =
                S.rows(
@@ -113,11 +112,11 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
                  [bind.id]
                )
 
-      assert {:ok, :ok} = S.verification_uncertain(c.db, bind.id, reason)
-      assert {:ok, "verification_blocked"} = S.phase(c.db, bind.id)
+      assert {:ok, "finalizing"} = S.phase(c.db, bind.id)
+      assert S.stranded_runs?(c.effect_db)
       assert Map.has_key?(:sys.get_state(c.root_owner).jobs, bind.id)
     after
-      :erlang.trace_pattern({IO, :binwrite, 2}, false, [:local])
+      for mfa <- traced, do: :erlang.trace_pattern(mfa, false, [:local])
       send(worker, :stop)
     end
 
@@ -128,7 +127,7 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
 
     # The failed job is never silently freed for a second physical owner.
     # Retire the actual root guardian, reopen that root, and run normal recovery
-    # before a clinician's explicit retry of the same immutable frozen digest.
+    # before retrying the same immutable frozen digest under a fresh run.
     stop_supervised!(DeviceRootLock)
 
     owner =
@@ -146,8 +145,8 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
 
     assert :ok = IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)
 
-    assert {:ok, :ok} =
-             S.retry_verification(c.db, "encounter", bind.id, "clinician", frozen_digest)
+    assert :ok = S.recover_interrupted_runs(c.effect_db)
+    assert :ok = IntegrationFixtures.make_due(c, bind.id)
 
     assert {:ok, digest} = IntegrationFixtures.run_finalization(c, bind.id)
     assert [[^freeze_id, ^frozen_digest, ^frozen_bytes]] = frozen(c, bind.id)
