@@ -164,11 +164,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
     with true <- EffectiveUID.resolve() == {:ok, uid},
          true <- Filesystem.root_identity(root) == {:ok, root_identity},
          :ok <- Filesystem.trusted_path(root, uid),
-         {:ok, ^lock_identity} <- Filesystem.secure_file_identity(path, uid),
-         :ok <- Filesystem.identity(root, uuid, uid),
-         {:ok, marker_identity} <-
-           Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) do
+         {:ok, ^lock_identity} <- Filesystem.secure_file_identity(path, uid) do
       :ok = RootLock.activate(guardian, guardian_ref, guardian_token)
+      marker_identity = initialize_marker(root, uuid, uid, guardian, guardian_ref, guardian_token)
 
       {:ok,
        %{
@@ -204,12 +202,29 @@ defmodule MedFabric.Exam.DeviceRootLock do
        }}
     else
       error ->
-        RootLock.cancel(guardian, guardian_token)
+        RootLock.cancel(guardian, guardian_ref, guardian_token)
 
         case error do
           {:error, reason} -> {:stop, reason}
           _ -> {:stop, :untrusted_artifact_root}
         end
+    end
+  catch
+    {:marker_initialization_failed, reason} -> {:stop, reason}
+  end
+
+  defp initialize_marker(root, uuid, uid, guardian, ref, token) do
+    with :ok <- Filesystem.identity(root, uuid, uid),
+         {:ok, identity} <-
+           Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) do
+      identity
+    else
+      {:error, {:unknown, _}} ->
+        System.halt(1)
+
+      {:error, reason} ->
+        :ok = RootLock.release(guardian, ref, token)
+        throw({:marker_initialization_failed, reason})
     end
   end
 

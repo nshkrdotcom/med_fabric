@@ -5,6 +5,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   alias MedEx.Storage.RootAuthority
   alias MedFabric.Exam.{AcquisitionIngress, AcquisitionManifest, Context, DeviceRootLock}
   alias MedFabric.Store.{AcquisitionSessions, Recovery}
+  alias MedFabric.Store.Recovery.Inventory
+  alias MedEx.Storage.EffectiveUID
 
   @doc "Startup reconciles physical effects under gates before admission; catalog inspection itself never projects progress."
   def startup(context, mark_ready \\ true) do
@@ -138,6 +140,86 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   defp finish_startup_gate(owner, key, result) do
     DeviceRootLock.poison(owner, key)
     {:halt, result}
+  end
+
+  @doc "Read-only offline semantic inventory with full artifact verification; never unblocks a deployment."
+  def inventory_file(context, path), do: offline_file(context, path, &Inventory.write/2)
+
+  @doc "Compare a semantic inventory under the same offline custody; never authorizes a restore."
+  def verify_inventory_file(context, path), do: offline_file(context, path, &Inventory.verify/2)
+
+  defp offline_file(context, path, operation) do
+    with true <- is_binary(path) and Path.type(path) == :absolute,
+         false <- Path.expand(path) == context.artifact_dir or
+           String.starts_with?(Path.expand(path), context.artifact_dir <> "/"),
+         {:ok, identity} <- Recovery.offline_identity(context.db),
+         {:ok, proof} <- RootAuthority.request(context.root_owner, context.artifact_dir),
+         {:ok, uid} <- EffectiveUID.resolve(),
+         :ok <- DeviceRootLock.Filesystem.verify_identity(context.artifact_dir, identity["deployment_uuid"], uid),
+         {:ok, names} <- startup_namespace(context),
+         :ok <- offline_pages(context, "", names, proof, identity),
+         {:ok, ^names} <- startup_namespace(context),
+         {:ok, ^identity} <- Recovery.offline_identity(context.db),
+         :ok <- RootAuthority.check(context.root_owner, context.artifact_dir, proof),
+         {:ok, digest} <- operation.(context.db, path),
+         {:ok, ^identity} <- Recovery.offline_identity(context.db),
+         :ok <- RootAuthority.check(context.root_owner, context.artifact_dir, proof) do
+      {:ok, digest}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :offline_inventory_unverified}
+    end
+  end
+
+  defp offline_pages(context, cursor, names, proof, identity) do
+    with :ok <- RootAuthority.check(context.root_owner, context.artifact_dir, proof),
+         {:ok, ^identity} <- Recovery.offline_identity(context.db) do
+      case Recovery.artifact_catalog_page(context.db, :blocked, cursor) do
+        {:ok, :end} -> :ok
+        {:ok, {key, catalog}} when key > cursor ->
+          with :ok <- offline_page(context, key, catalog, names),
+               do: offline_pages(context, key, names, proof, identity)
+        {:error, _} = error -> error
+        _ -> {:error, :invalid_artifact_page}
+      end
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :offline_identity_changed}
+    end
+  end
+
+  defp offline_page(context, key, catalog, names) do
+    with {:ok, held} <- gates(context, catalog) do
+      result = with :ok <- startup_page(context, key, catalog, names, :namespace),
+                    {:ok, recovered} <- prefixes(context, catalog.attempts),
+                    true <- Enum.all?(recovered, &(&1.provenance[:scope] == :full_journal)),
+                    {:ok, installed} <- manifests(context, catalog.manifests),
+                    :ok <- verify_offline_frozen(context, catalog, installed) do
+        {:ok, :verified}
+      else
+        {:error, _} = error -> error
+        _ -> {:error, :offline_artifact_mismatch}
+      end
+
+      # Unknown physical cleanup poisons the gates rather than manufacturing retirement.
+      cleanup = Enum.map(held, &settle_gate(context, &1, result))
+      case {result, Enum.all?(cleanup, &(&1 == :ok))} do
+        {{:ok, :verified}, true} -> :ok
+        {{:error, _} = error, _} -> error
+        _ -> {:error, :offline_cleanup_unproved}
+      end
+    end
+  end
+
+  defp verify_offline_frozen(context, catalog, installed) do
+    frozen = Map.new(catalog.frozen, &{&1.acquisition, &1})
+    if Enum.all?(catalog.frozen, &(Serialization.sha256(&1.bytes) == &1.digest)) and
+         Enum.all?(installed, fn {id, bytes} ->
+           case frozen[id] do
+             nil -> false
+             entry -> AcquisitionManifest.verify_candidate(context, entry, bytes) == :ok
+           end
+         end), do: :ok, else: {:error, :frozen_manifest_mismatch}
   end
 
   @doc "Capture a quiesced authority inventory only after every artifact agrees with its current durable SQL projection."

@@ -35,16 +35,40 @@ defmodule MedFabric.Handheld.SpoolOwnershipTest do
     assert :ok = GenServer.stop(spool)
   end
 
-  test "spool ownership is rechecked before operations after root replacement", %{root: root} do
-    assert {:ok, spool} = Spool.start_link(root: root)
-    moved = root <> "-moved"
-    File.rename!(root, moved)
-    on_exit(fn -> File.rm_rf!(moved) end)
-    File.mkdir!(root)
-    File.chmod!(root, 0o700)
-    ref = Process.monitor(spool)
-    assert {:error, :unsafe_spool_root} = Spool.stats(spool)
-    assert_receive {:DOWN, ^ref, :process, ^spool, :normal}
-    assert File.ls!(root) == []
+  test "active spool namespace or lock replacement fail-stops the owning VM", %{root: root} do
+    executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
+    paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
+
+    for fault <- [:root, :lock] do
+      target = Path.join(root, Atom.to_string(fault))
+      script = """
+      root = #{inspect(target)}
+      File.mkdir!(root)
+      File.chmod!(root, 0o700)
+      {:ok, spool} = MedFabric.Handheld.Spool.start_link(root: root)
+      IO.puts("active spool ready")
+      case #{inspect(fault)} do
+        :root ->
+          File.rename!(root, root <> "-moved")
+          File.mkdir!(root)
+          File.chmod!(root, 0o700)
+        :lock ->
+          lock = Path.join(root, "spool.lock")
+          File.rename!(lock, lock <> "-moved")
+          File.write!(lock, "")
+          File.chmod!(lock, 0o600)
+      end
+      MedFabric.Handheld.Spool.stats(spool)
+      System.halt(20)
+      """
+
+      {output, status} =
+        System.cmd(executable, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
+
+      assert output =~ "active spool ready", output
+      assert status == 1, output
+      if fault == :root, do: assert(File.ls!(target) == [])
+      if fault == :lock, do: assert(File.read!(Path.join(target, "spool.lock")) == "")
+    end
   end
 end

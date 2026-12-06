@@ -54,6 +54,12 @@ defmodule MedFabric.ExamWeb.Router do
     )
 
     post(
+      "/encounters/:encounter_id/observations/:id/settle-delivery",
+      MedFabric.ExamWeb.DeviceAction,
+      :settle_delivery
+    )
+
+    post(
       "/encounters/:encounter_id/acquisitions/:id/preview",
       MedFabric.ExamWeb.DevicePreview,
       []

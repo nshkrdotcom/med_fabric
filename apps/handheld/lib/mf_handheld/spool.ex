@@ -131,11 +131,13 @@ defmodule MedFabric.Handheld.Spool do
          {:ok, uid} <- EffectiveUID.resolve(),
          :ok <- prepare_root(root, uid),
          {:ok, %{major_device: device, inode: inode}} <- File.lstat(root),
+         {:ok, lock_identity} <- RootLock.ensure_file(Path.join(root, "spool.lock"), uid),
          {:ok, guardian, guardian_ref, owner, guardian_token} <-
            RootLock.prepare(Path.join(root, "spool.lock")) do
       ownership = %{
         root: Path.expand(root),
         root_identity: {device, inode},
+        lock_identity: lock_identity,
         owner: owner,
         guardian: guardian,
         guardian_ref: guardian_ref,
@@ -151,7 +153,7 @@ defmodule MedFabric.Handheld.Spool do
         :ok = RootLock.activate(guardian, guardian_ref, guardian_token)
         initialize_owned_root(ownership, limit)
       else
-        RootLock.cancel(guardian, guardian_token)
+        RootLock.cancel(guardian, guardian_ref, guardian_token)
         {:stop, :unsafe_spool_root}
       end
     else
@@ -162,10 +164,12 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp initialize_owned_root(ownership, limit) do
+    unless owned_root?(ownership), do: System.halt(1)
+
     result =
-      if ownership.queue in ["root", "audio", "ecg", "events"] and owned_root?(ownership),
+      if ownership.queue in ["root", "audio", "ecg", "events"],
         do: initialize(ownership, limit),
-        else: {:error, :unsafe_spool_root}
+        else: {:error, :invalid_spool_options}
 
     case result do
       {:ok, state} ->
@@ -236,7 +240,7 @@ defmodule MedFabric.Handheld.Spool do
     Diagnostics.protect("spool", state, fn ->
       if owned_root?(state),
         do: handle_owned_call(request, from, state),
-        else: {:stop, :normal, {:error, :unsafe_spool_root}, state}
+        else: System.halt(1)
     end)
   end
 
@@ -248,6 +252,8 @@ defmodule MedFabric.Handheld.Spool do
          {:ok, %{type: :directory, uid: ^uid, mode: mode, major_device: device, inode: inode}} <-
            File.lstat(state.root),
          true <- band(mode, 0o022) == 0 and {device, inode} == state.root_identity,
+         true <- RootLock.file_identity(Path.join(state.root, "spool.lock"), uid) ==
+                   {:ok, state.lock_identity},
          :ok <- trusted_ancestors(state.root, uid) do
       true
     else
@@ -566,7 +572,7 @@ defmodule MedFabric.Handheld.Spool do
   defp handle_owned_call(_, _, state), do: {:reply, {:error, :invalid_spool_operation}, state}
 
   defp queue_ownership(state, token),
-    do: state |> Map.take([:root, :root_identity, :owner, :uid]) |> Map.put(:queue_token, token)
+    do: state |> Map.take([:root, :root_identity, :lock_identity, :owner, :uid]) |> Map.put(:queue_token, token)
 
   defp initialize(%{root: root} = ownership, limit) do
     namespace = Path.join(root, "namespace.json")
@@ -613,12 +619,13 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp prepare_root(root, uid) do
-    with true <- Path.type(root) == :absolute,
+    with true <- Path.type(root) == :absolute and Path.expand(root) == root,
          :ok <- trusted_ancestors(root, uid),
+         existed = File.exists?(root),
          :ok <- File.mkdir_p(root),
+         :ok <- if(existed, do: :ok, else: File.chmod(root, 0o700)),
          {:ok, stat} <- File.lstat(root),
-         true <- stat.type == :directory and stat.uid == uid,
-         :ok <- File.chmod(root, 0o700) do
+         true <- stat.type == :directory and stat.uid == uid and band(stat.mode, 0o022) == 0 do
       :ok
     else
       _ -> {:error, :unsafe_spool_root}
@@ -1426,6 +1433,7 @@ defmodule MedFabric.Handheld.Spool do
     do: RootLock.release(state.guardian, state.guardian_ref, state.guardian_token)
 
   def terminate(_, %{owns_lock: true} = state) do
+    unless owned_root?(state), do: System.halt(1)
     deadline = System.monotonic_time(:millisecond) + 30_000
     Enum.each(state.queue_owners, &retire_queue(&1, deadline))
     release_lock(state)

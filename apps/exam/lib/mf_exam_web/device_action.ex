@@ -10,7 +10,12 @@ defmodule MedFabric.ExamWeb.DeviceAction do
     enc = conn.path_params["encounter_id"]
     id = conn.path_params["id"]
     actor = get_session(conn, :exam_actor)
-    body = if operation == :deliver, do: %{"action" => "deliver"}, else: conn.body_params
+    body =
+      case operation do
+        :deliver -> %{"action" => "deliver"}
+        :settle_delivery -> Map.put(conn.body_params, "action", "settle_delivery")
+        _ -> conn.body_params
+      end
     context = Exam.context()
 
     with "clinician" <- get_session(conn, :exam_role),
@@ -65,6 +70,9 @@ defmodule MedFabric.ExamWeb.DeviceAction do
 
   defp action(%{"action" => "stop"}, c, e, id, a),
     do: AcquisitionWorkflow.stop(c, e, id, a)
+
+  defp action(%{"action" => "settle_delivery", "attempt_id" => attempt, "evidence" => evidence}, c, e, id, a),
+    do: Exam.settle_delivery(e, id, attempt, a, evidence, c)
 
   defp action(%{"action" => "deliver"}, c, e, id, a), do: Exam.deliver(e, id, a, c)
   defp action(_, _, _, _, _), do: {:error, :invalid_action}

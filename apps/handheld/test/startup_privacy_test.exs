@@ -119,6 +119,15 @@ defmodule MedFabric.Handheld.StartupPrivacyTest do
     assert {_, 0} = System.cmd(real_flock, ["-n", Path.join(moved, "spool.lock"), "true"])
   end
 
+  test "a spool lock symlink is refused without touching its target", %{root: root} do
+    target = Path.join(root, "target")
+    File.write!(target, "unchanged")
+    File.ln_s!(target, Path.join(root, "spool.lock"))
+    assert {:error, :untrusted_lock_file} = Spool.start_link(root: root)
+    assert File.read!(target) == "unchanged"
+    refute File.exists?(Path.join(root, "namespace.json"))
+  end
+
   defp links do
     {:links, values} = Process.info(self(), :links)
     MapSet.new(values)

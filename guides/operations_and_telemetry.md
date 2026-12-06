@@ -152,3 +152,34 @@ actual end-to-end ACK latency. Existing checkpoint/writer_checkpoint events
 remain. Capture both distributions and maxima by stream and phase. Collector
 identifiers are correlation hashes, not acquisition/actor/source data, and
 telemetry never serializes waveform bytes, descriptors, leases or receipts.
+
+### Destination audit settlement (D4)
+
+The optional `destination_audit_file` in Exam configuration names an
+ administrator-managed JSON file with `operators` (approved actor IDs) and
+`authorities` (exact pinned HTTPS destination URL -> `{public_key,
+qualification_ref}`). `public_key` is the canonical base64 encoding of a raw
+32-byte Ed25519 public key. No trust anchors or qualification identifiers are
+accepted from a browser. Provision an anchor only after independently qualifying
+that destination's authoritative audit process for exact dispatch resolution,
+resource identity/content, uniqueness and exclusion of a late effect. A signature
+alone does not qualify a remote audit process. Default is no verifier, GET-only
+reconciliation of unknown effects.
+
+An authenticated encounter clinician who is also an approved operator may POST
+to `/encounters/:encounter_id/observations/:id/settle-delivery` with normal
+session/CSRF protection, `attempt_id` and `evidence` containing canonical base64
+`statement` and `signature`. The signed message is the ASCII domain prefix
+`medfabric.destination-audit.v1\n` (actual newline) followed by exact canonical
+MEJ1 bytes. Statement fields are the exact delivery, destination, observation,
+identifier system/value, pinned fingerprint, attempt, original token, result and
+history ordinals, `audit_ref`, `qualification_ref`, `format`, `outcome`,
+`remote_ref`, `finality`, and `remote_count` defined in `DestinationAudit`.
+A unique matched effect requires `committed_no_late_effect` and count 1;
+noncommit requires `noncommit_final`, count 0 and null remote reference.
+An ordinary GET, a missing resource, or a verified flag is insufficient.
+Store rechecks all original attempt/history bindings under its existing locks;
+repeat the exact evidence after an unknown response, never issue a new POST
+just to resolve uncertainty. Do not log or retain the submitted clinical receipt
+in the browser; the immutable SQL history retains bounded audit reference and
+proof digest. This signed adapter is not destination qualification evidence.

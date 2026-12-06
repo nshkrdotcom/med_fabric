@@ -66,4 +66,14 @@ defmodule MedFabric.Exam do
         else: {:ok, intent.status}
     end
   end
+
+  @doc "Resolve one delivery attempt with qualified, signed destination audit evidence."
+  def settle_delivery(enc, id, attempt_id, actor, evidence, context \\ context()) do
+    with {:ok, :ok} <- Deliveries.authorize(context.db, id, enc, actor),
+         {:ok, status} <- Deliveries.settle_attempt(context.db, id, attempt_id, actor, evidence) do
+      announce(enc, context)
+      {:ok, status}
+    end
+  end
+
 end

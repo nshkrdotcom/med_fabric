@@ -1,7 +1,7 @@
 defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
   @moduledoc false
   import Bitwise
-  alias MedEx.Storage.{EffectiveUID, RootAuthority}
+  alias MedEx.Storage.{EffectiveUID, RootAuthority, RootLock}
 
   # Charge allocated chunk blocks plus every retained directory entry.
   # Measurement never deletes evidence to manufacture quota headroom.
@@ -46,44 +46,8 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
     end
   end
 
-  def ensure_lock_file(root, uid) do
-    path = Path.join(root, "capture-service.lock")
-
-    result =
-      case File.lstat(path) do
-        {:error, :enoent} ->
-          create_lock_file(path)
-
-        {:ok, _} ->
-          :ok
-
-        _ ->
-          {:error, :untrusted_lock_file}
-      end
-
-    with :ok <- result,
-         {:ok, identity} <- secure_file_identity(path, uid),
-         :ok <- MedEx.Storage.File.sync_directory(root),
-         do: {:ok, identity}
-  end
-
-  defp create_lock_file(path) do
-    case :file.open(path, [:write, :raw, :binary, :exclusive]) do
-      {:ok, fd} ->
-        result = with :ok <- File.chmod(path, 0o600), do: :file.sync(fd)
-
-        case :file.close(fd) do
-          :ok -> result
-          _ -> System.halt(1)
-        end
-
-      {:error, :eexist} ->
-        :ok
-
-      {:error, _} = error ->
-        error
-    end
-  end
+  def ensure_lock_file(root, uid),
+    do: RootLock.ensure_file(Path.join(root, "capture-service.lock"), uid)
 
   def secure_file_identity(path, uid) do
     case File.lstat(path) do

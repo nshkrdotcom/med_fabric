@@ -437,6 +437,7 @@ defmodule MedFabric.Store.Deliveries do
     with true <- S.identifier?(actor) and S.identifier?(attempt_id),
          true <- approved_operator?(actor),
          {:ok, d} <- get(db, id),
+         {:ok, :ok} <- authorize(db, id, d.encounter, actor),
          {:ok, proof} <- verify_settlement_evidence(d, attempt_id, evidence) do
       settle_verified_attempt(db, id, attempt_id, actor, proof)
     else
