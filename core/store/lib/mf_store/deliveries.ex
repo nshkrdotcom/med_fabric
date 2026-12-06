@@ -63,6 +63,7 @@ defmodule MedFabric.Store.Deliveries do
   def save_mapping(db, id, mapping) do
     locked(db, id, fn tx, d ->
       S.writable!(tx)
+
       unless d.status in ["pending", "blocked"] and is_nil(d.fingerprint) and
                attempts(tx, id) == [],
              do: S.abort(tx, :mapping_pinned)
@@ -98,6 +99,7 @@ defmodule MedFabric.Store.Deliveries do
     do:
       locked(db, id, fn tx, d ->
         S.writable!(tx)
+
         unless d.status in ["pending", "blocked"] and is_nil(d.fingerprint),
           do: S.abort(tx, :mapping_pinned)
 
@@ -255,6 +257,7 @@ defmodule MedFabric.Store.Deliveries do
     do:
       locked(db, id, fn tx, d ->
         S.writable!(tx)
+
         if d.status == "dispatching" and
              S.rows(
                tx,
@@ -329,8 +332,10 @@ defmodule MedFabric.Store.Deliveries do
 
   def reconcile(db, %{intent: observed, ordinal: ordinal}, result) do
     id = observed.id
+
     locked(db, id, fn tx, d ->
       S.writable!(tx)
+
       unless d.status in ["unresolved", "conflict", "retryable"],
         do: S.abort(tx, :not_reconcilable)
 
@@ -356,17 +361,23 @@ defmodule MedFabric.Store.Deliveries do
         status,
         remote,
         proof,
-        if(status == "confirmed", do: nil,
-          else: if(match?({:matched, _}, result), do: "matched_but_unproved", else: "reconciliation_incomplete"))
+        reconciliation_error(status, result)
       )
 
       status
     end)
   end
 
+  defp reconciliation_error("confirmed", _), do: nil
+  defp reconciliation_error(_, {:matched, _}), do: "matched_but_unproved"
+  defp reconciliation_error(_, _), do: "reconciliation_incomplete"
+
   defp history_ordinal(tx, id) do
-    [[ordinal]] = S.rows(tx,
-      "SELECT COALESCE(max(ordinal),0) FROM delivery_attempts WHERE delivery_id=$1", [id])
+    [[ordinal]] =
+      S.rows(tx, "SELECT COALESCE(max(ordinal),0) FROM delivery_attempts WHERE delivery_id=$1", [
+        id
+      ])
+
     ordinal
   end
 
@@ -427,20 +438,24 @@ defmodule MedFabric.Store.Deliveries do
          true <- approved_operator?(actor),
          {:ok, d} <- get(db, id),
          {:ok, proof} <- verify_settlement_evidence(d, attempt_id, evidence) do
-      locked(db, id, fn tx, current ->
-        S.writable!(tx)
-        unless approved_operator?(actor), do: S.abort(tx, :settlement_unauthorized)
-        S.authorize_encounter!(tx, current.encounter, actor, :clinician, :read)
-        require_exact_proof!(tx, current, attempt_id, proof)
-        settle_locked(tx, current, attempt_id, actor, proof)
-      end)
+      settle_verified_attempt(db, id, attempt_id, actor, proof)
     else
       _ -> {:error, :settlement_proof_unavailable}
     end
   end
 
-  defp approved_operator?(actor), do:
-    actor in Application.get_env(:mf_store, :delivery_settlement_operators, [])
+  defp settle_verified_attempt(db, id, attempt_id, actor, proof) do
+    locked(db, id, fn tx, current ->
+      S.writable!(tx)
+      unless approved_operator?(actor), do: S.abort(tx, :settlement_unauthorized)
+      S.authorize_encounter!(tx, current.encounter, actor, :clinician, :read)
+      require_exact_proof!(tx, current, attempt_id, proof)
+      settle_locked(tx, current, attempt_id, actor, proof)
+    end)
+  end
+
+  defp approved_operator?(actor),
+    do: actor in Application.get_env(:mf_store, :delivery_settlement_operators, [])
 
   defp verify_settlement_evidence(d, attempt_id, evidence) do
     # A trusted installation must explicitly configure and qualify this module
@@ -461,36 +476,63 @@ defmodule MedFabric.Store.Deliveries do
   end
 
   defp valid_settlement_proof?(p) do
-    required = ~w(delivery_id destination observation identifier_system identifier_value fingerprint attempt_id token result_ordinal history_ordinal outcome remote_ref audit_ref evidence_digest)
+    required =
+      ~w(delivery_id destination observation identifier_system identifier_value fingerprint attempt_id token result_ordinal history_ordinal outcome remote_ref audit_ref evidence_digest)
+
     Enum.sort(Map.keys(p)) == Enum.sort(required) and
-      Enum.all?(~w(delivery_id destination observation identifier_system identifier_value fingerprint attempt_id token audit_ref evidence_digest), fn key ->
-        is_binary(p[key]) and byte_size(p[key]) in 1..4096
-      end) and MedEx.ContractRules.digest?(p["evidence_digest"]) and
-      is_integer(p["result_ordinal"]) and p["result_ordinal"] > 0 and
-      is_integer(p["history_ordinal"]) and p["history_ordinal"] >= p["result_ordinal"] and
-      ((p["outcome"] == "noncommitted" and is_nil(p["remote_ref"])) or
-       (p["outcome"] == "matched" and is_binary(p["remote_ref"]) and byte_size(p["remote_ref"]) in 1..4096))
+      Enum.all?(
+        ~w(delivery_id destination observation identifier_system identifier_value fingerprint attempt_id token audit_ref evidence_digest),
+        &proof_string?(p[&1])
+      ) and
+      MedEx.ContractRules.digest?(p["evidence_digest"]) and valid_proof_ordinals?(p) and
+      valid_proof_outcome?(p["outcome"], p["remote_ref"])
   end
 
+  defp proof_string?(value), do: is_binary(value) and byte_size(value) in 1..4096
+
+  defp valid_proof_ordinals?(%{"result_ordinal" => result, "history_ordinal" => history}),
+    do: is_integer(result) and result > 0 and is_integer(history) and history >= result
+
+  defp valid_proof_outcome?("noncommitted", nil), do: true
+  defp valid_proof_outcome?("matched", ref), do: proof_string?(ref)
+  defp valid_proof_outcome?(_, _), do: false
+
   defp require_exact_proof!(tx, d, attempt_id, p) do
-    unless p["delivery_id"] == d.id and p["destination"] == d.destination and
-      p["observation"] == d.observation and p["identifier_system"] == d.identifier_system and
-      p["identifier_value"] == d.identifier_value and p["fingerprint"] == d.fingerprint and
-      p["attempt_id"] == attempt_id and is_binary(d.resource_bytes) and
-      MedEx.Serialization.sha256(d.resource_bytes) == d.fingerprint,
-      do: S.abort(tx, :settlement_proof_mismatch)
+    expected = %{
+      "delivery_id" => d.id,
+      "destination" => d.destination,
+      "observation" => d.observation,
+      "identifier_system" => d.identifier_system,
+      "identifier_value" => d.identifier_value,
+      "fingerprint" => d.fingerprint,
+      "attempt_id" => attempt_id
+    }
+
+    unless Map.take(p, Map.keys(expected)) == expected and is_binary(d.resource_bytes) and
+             MedEx.Serialization.sha256(d.resource_bytes) == d.fingerprint,
+           do: S.abort(tx, :settlement_proof_mismatch)
   end
 
   defp settle_locked(tx, d, attempt_id, actor, p) do
     digest = MedEx.Serialization.digest(p)
     outcome = if p["outcome"] == "matched", do: "settled", else: "noncommitted"
-    rows = S.rows(tx, "SELECT ordinal,token,stage,outcome,conditional_protected,evidence_ref,settlement_actor,settlement_proof_digest FROM delivery_attempts WHERE delivery_id=$1 AND attempt_id=$2 ORDER BY ordinal", [d.id, attempt_id])
+
+    rows =
+      S.rows(
+        tx,
+        "SELECT ordinal,token,stage,outcome,conditional_protected,evidence_ref,settlement_actor,settlement_proof_digest FROM delivery_attempts WHERE delivery_id=$1 AND attempt_id=$2 ORDER BY ordinal",
+        [d.id, attempt_id]
+      )
+
     case List.last(rows) do
       [_, token, "settlement", ^outcome, _, ref, ^actor, ^digest] ->
-        if token == p["token"] and ref == p["audit_ref"], do: d.status,
+        if token == p["token"] and ref == p["audit_ref"],
+          do: d.status,
           else: S.abort(tx, :settlement_conflict)
+
       [_, _, "settlement", _, _, _, _, _] ->
         S.abort(tx, :settlement_conflict)
+
       _ ->
         append_verified_settlement(tx, d, attempt_id, actor, p, digest, outcome, rows)
     end
@@ -499,41 +541,92 @@ defmodule MedFabric.Store.Deliveries do
   defp append_verified_settlement(tx, d, attempt_id, actor, p, digest, outcome, rows) do
     token = p["token"]
     result = p["result_ordinal"]
-    case rows do
-      [[claim, ^token, "claim", "admitted", protected, nil, nil, nil],
-       [send, ^token, "send", "possible_send", protected, nil, nil, nil],
-       [^result, ^token, "result", prior, protected, _, nil, nil]]
-          when claim < send and send < result and prior in ["unknown", "conflict"] ->
-        unless d.status in ["unresolved", "conflict", "retryable"] and
-          is_nil(d.token) and is_nil(d.lease_until) and
-          history_ordinal(tx, d.id) == p["history_ordinal"],
-          do: S.abort(tx, :stale_settlement)
-        if outcome == "noncommitted" and (prior != "unknown" or d.status == "conflict"),
-          do: S.abort(tx, :settlement_conflict)
 
-        # Any subsequent possible effect is incompatible with this attempt's
-        # proof. Claim-only noncommit rows are harmless, but live claims are not.
-        unless S.rows(tx, "SELECT ordinal FROM delivery_attempts WHERE delivery_id=$1 AND attempt_id<>$2 AND ordinal>$3 AND stage='send' LIMIT 1", [d.id, attempt_id, claim]) == [],
-          do: S.abort(tx, :settlement_later_effect)
-        unless is_nil(d.remote_ref) or (outcome == "settled" and d.remote_ref == p["remote_ref"]),
-          do: S.abort(tx, :settlement_remote_conflict)
-        [[_]] = S.rows(tx, "INSERT INTO delivery_attempts(delivery_id,attempt_id,token,stage,outcome,conditional_protected,evidence_ref,settlement_actor,settlement_proof_digest) VALUES($1,$2,$3,'settlement',$4,$5,$6,$7,$8) RETURNING ordinal", [d.id, attempt_id, token, outcome, protected, p["audit_ref"], actor, digest])
+    case rows do
+      [
+        [claim, ^token, "claim", "admitted", protected, nil, nil, nil],
+        [send, ^token, "send", "possible_send", protected, nil, nil, nil],
+        [^result, ^token, "result", prior, protected, _, nil, nil]
+      ]
+      when claim < send and send < result and prior in ["unknown", "conflict"] ->
+        validate_settlement_history!(tx, d, attempt_id, p, outcome, prior, claim)
+
+        [[_]] =
+          S.rows(
+            tx,
+            "INSERT INTO delivery_attempts(delivery_id,attempt_id,token,stage,outcome,conditional_protected,evidence_ref,settlement_actor,settlement_proof_digest) VALUES($1,$2,$3,'settlement',$4,$5,$6,$7,$8) RETURNING ordinal",
+            [d.id, attempt_id, token, outcome, protected, p["audit_ref"], actor, digest]
+          )
+
         project_settlement(tx, d, attempt_id, p, outcome)
-      _ -> S.abort(tx, :settlement_history_invalid)
+
+      _ ->
+        S.abort(tx, :settlement_history_invalid)
     end
+  end
+
+  defp validate_settlement_history!(tx, d, attempt_id, p, outcome, prior, claim) do
+    validate_settlement_state!(tx, d, p, outcome, prior)
+
+    # Any subsequent possible effect is incompatible with this attempt's
+    # proof. Claim-only noncommit rows are harmless, but live claims are not.
+    unless S.rows(
+             tx,
+             "SELECT ordinal FROM delivery_attempts WHERE delivery_id=$1 AND attempt_id<>$2 AND ordinal>$3 AND stage='send' LIMIT 1",
+             [d.id, attempt_id, claim]
+           ) == [],
+           do: S.abort(tx, :settlement_later_effect)
+
+    unless is_nil(d.remote_ref) or (outcome == "settled" and d.remote_ref == p["remote_ref"]),
+      do: S.abort(tx, :settlement_remote_conflict)
+  end
+
+  defp validate_settlement_state!(tx, d, p, outcome, prior) do
+    unless d.status in ["unresolved", "conflict", "retryable"] and
+             is_nil(d.token) and is_nil(d.lease_until) and
+             history_ordinal(tx, d.id) == p["history_ordinal"],
+           do: S.abort(tx, :stale_settlement)
+
+    if outcome == "noncommitted" and (prior != "unknown" or d.status == "conflict"),
+      do: S.abort(tx, :settlement_conflict)
   end
 
   defp project_settlement(tx, d, attempt, p, outcome) do
     history = attempts(tx, d.id)
+
     cond do
       outcome == "settled" and confirmation_allowed?(history, false) ->
-        persist_outcome(tx, d, "confirmed", p["remote_ref"], %{"safe_confirmation" => true, "basis" => "verified_remote_audit", "attempt" => attempt}, nil)
+        persist_outcome(
+          tx,
+          d,
+          "confirmed",
+          p["remote_ref"],
+          %{
+            "safe_confirmation" => true,
+            "basis" => "verified_remote_audit",
+            "attempt" => attempt
+          },
+          nil
+        )
+
         "confirmed"
+
       outcome == "noncommitted" and dispatch_allowed?(history, false) ->
-        S.rows(tx, "UPDATE outbox_deliveries SET status='retryable',executions=0,next_due_at=clock_timestamp(),last_error=NULL,claim_token=NULL,lease_until=NULL WHERE id=$1", [d.id])
+        S.rows(
+          tx,
+          "UPDATE outbox_deliveries SET status='retryable',executions=0,next_due_at=clock_timestamp(),last_error=NULL,claim_token=NULL,lease_until=NULL WHERE id=$1",
+          [d.id]
+        )
+
         "retryable"
+
       true ->
-        S.rows(tx, "UPDATE outbox_deliveries SET status='unresolved',next_due_at=NULL,last_error='settlement_incomplete' WHERE id=$1", [d.id])
+        S.rows(
+          tx,
+          "UPDATE outbox_deliveries SET status='unresolved',next_due_at=NULL,last_error='settlement_incomplete' WHERE id=$1",
+          [d.id]
+        )
+
         "unresolved"
     end
   end

@@ -156,14 +156,19 @@ defmodule MedFabric.Store.Recovery do
   def reclamation_candidate(db, %{acquisition: id, stream: stream, fence: fence}) do
     S.write(db, fn tx ->
       S.writable!(tx)
-      S.rows(tx, """
+
+      S.rows(
+        tx,
+        """
         SELECT a.fence FROM stream_attempts a
         WHERE a.acquisition_id=$1 AND a.stream=$2 AND a.fence=$3
           AND a.attempt_state='quiescent' AND a.receipt IS NULL
           AND a.index_digest IS NULL AND a.sealed_index IS NULL
           AND NOT EXISTS(SELECT 1 FROM acquisition_frozen_inputs f WHERE f.acquisition_id=a.acquisition_id)
           AND NOT EXISTS(SELECT 1 FROM acquisition_manifests m WHERE m.acquisition_id=a.acquisition_id)
-        """, [id, stream, fence]) == [[fence]]
+        """,
+        [id, stream, fence]
+      ) == [[fence]]
     end)
   end
 
@@ -173,55 +178,95 @@ defmodule MedFabric.Store.Recovery do
     S.write(db, fn tx ->
       require_catalog_mode!(tx, mode)
 
-      case S.rows(tx, """
+      case S.rows(
+             tx,
+             """
              SELECT a.id,a.artifact_key,COALESCE(s.descriptors,'{}'::jsonb),a.state
              FROM acquisitions a LEFT JOIN acquisition_sessions s USING(id)
              WHERE a.artifact_key > $1 ORDER BY a.artifact_key LIMIT 1
-             """, [after_key]) do
+             """,
+             [after_key]
+           ) do
         [] ->
           :end
 
         [[id, key, descriptors, state]] ->
-          acquisition = catalog_acquisition!(tx, id, key, descriptors, state)
+          artifact_page(tx, id, key, descriptors, state)
+      end
+    end)
+  end
 
-          # Check the acquisition-local allocation before decoding retained objects.
-          # Do not charge unrelated historical tables to the startup page.
-          [[count, bytes]] = S.rows(tx, """
-            SELECT count(*),COALESCE(sum(octet_length(row_to_json(a)::text)),0)::bigint
-            FROM stream_attempts a WHERE acquisition_id=$1
-            """, [id])
+  defp artifact_page(tx, id, key, descriptors, state) do
+    acquisition = catalog_acquisition!(tx, id, key, descriptors, state)
 
-          unless bytes + count * 1024 <= @maximum_inventory,
-            do: S.abort(tx, :artifact_page_capacity)
+    # Check the acquisition-local allocation before decoding retained objects.
+    # Do not charge unrelated historical tables to the startup page.
+    [[count, bytes]] =
+      S.rows(
+        tx,
+        """
+        SELECT count(*),COALESCE(sum(octet_length(row_to_json(a)::text)),0)::bigint
+        FROM stream_attempts a WHERE acquisition_id=$1
+        """,
+        [id]
+      )
 
-          attempts = for [stream, fence, receipt, digest, descriptor, state, index] <-
-            S.rows(tx, """
+    unless bytes + count * 1024 <= @maximum_inventory,
+      do: S.abort(tx, :artifact_page_capacity)
+
+    attempts =
+      for [stream, fence, receipt, digest, descriptor, state, index] <-
+            S.rows(
+              tx,
+              """
               SELECT a.stream,a.fence,a.receipt,a.index_digest,s.descriptors->a.stream,
                      a.attempt_state,a.sealed_index
               FROM stream_attempts a JOIN acquisition_sessions s ON s.id=a.acquisition_id
               WHERE a.acquisition_id=$1 ORDER BY a.stream,a.generation,a.number
-              """, [id]),
-            do: %{acquisition: id, stream: stream, fence: fence, receipt: receipt,
-                  index_digest: digest, index: index, descriptor: descriptor, state: state}
+              """,
+              [id]
+            ),
+          do: %{
+            acquisition: id,
+            stream: stream,
+            fence: fence,
+            receipt: receipt,
+            index_digest: digest,
+            index: index,
+            descriptor: descriptor,
+            state: state
+          }
 
-          manifests = for [digest, body] <- S.rows(tx,
-            "SELECT digest,body FROM acquisition_manifests WHERE acquisition_id=$1", [id]),
-            do: %{acquisition: id, digest: digest, body: body}
+    manifests =
+      for [digest, body] <-
+            S.rows(tx, "SELECT digest,body FROM acquisition_manifests WHERE acquisition_id=$1", [
+              id
+            ]),
+          do: %{acquisition: id, digest: digest, body: body}
 
-          frozen = for [freeze_id, digest, bytes] <- S.rows(tx,
-            "SELECT freeze_id,digest,bytes FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [id]),
-            do: %{acquisition: id, freeze_id: freeze_id, digest: digest, bytes: bytes}
+    frozen =
+      for [freeze_id, digest, bytes] <-
+            S.rows(
+              tx,
+              "SELECT freeze_id,digest,bytes FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
+              [id]
+            ),
+          do: %{acquisition: id, freeze_id: freeze_id, digest: digest, bytes: bytes}
 
-          {key, %{acquisitions: [acquisition], attempts: attempts,
-                  manifests: manifests, frozen: frozen}}
-      end
-    end)
+    {key,
+     %{acquisitions: [acquisition], attempts: attempts, manifests: manifests, frozen: frozen}}
   end
 
   @doc "Reverse namespace proof using the unique artifact-key index."
   def artifact_keys_present(db, keys) when is_list(keys) and length(keys) <= 128 do
     S.write(db, fn tx ->
-      rows = S.rows(tx, "SELECT artifact_key,id FROM acquisitions WHERE artifact_key=ANY($1::text[])", [keys])
+      rows =
+        S.rows(
+          tx,
+          "SELECT artifact_key,id FROM acquisitions WHERE artifact_key=ANY($1::text[])",
+          [keys]
+        )
+
       Enum.all?(rows, fn [key, id] -> Serialization.sha256(id) == key end) and
         MapSet.new(Enum.map(rows, &hd/1)) == MapSet.new(keys)
     end)
