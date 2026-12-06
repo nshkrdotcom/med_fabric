@@ -203,6 +203,22 @@ defmodule MedFabric.Preview.PeerTest do
     end)
   end
 
+  @tag preview_fault: "feed_crash"
+  test "Feed crash with an active native peer stops the disposable Preview domain" do
+    FatalFixture.run(__ENV__.file, "feed_crash", fn ->
+      {_, _peer, _grant, _config} = connect()
+      feed = Process.whereis(Feed)
+      assert is_pid(feed)
+      FatalFixture.cut("feed_crash")
+      Process.exit(feed, :kill)
+
+      receive do
+      after
+        5_000 -> :ok
+      end
+    end)
+  end
+
   test "an admitted close outlives the caller grant without freeing an active owner" do
     {_, peer, grant, config} = connect()
     %{peer: rtc} = :sys.get_state(peer)

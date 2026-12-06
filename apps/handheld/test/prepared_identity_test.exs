@@ -54,6 +54,16 @@ defmodule MedFabric.Handheld.PreparedIdentityTest do
     assert {:error, :spool_already_owned} = Spool.start_link(root: spool, queue: "root")
     kill(first, spool)
 
+    # Missing required field in identity.json refuses with permanent exit status 78 before hello.
+    broken = Map.delete(prepared, "boot")
+    File.chmod!(path, 0o600)
+    File.write!(path, MedEx.CanonicalJSON.encode(broken))
+    File.chmod!(path, 0o400)
+    bad_schema = launch(config, :before_hello)
+    await_refusal(bad_schema)
+    File.chmod!(path, 0o600)
+    File.write!(path, bytes)
+
     second = launch(config, :before_hello)
     await_cut(second, "before_hello")
     assert File.read!(path) == bytes

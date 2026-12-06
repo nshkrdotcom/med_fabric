@@ -201,12 +201,18 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     id = intent(c, true)
     {:ok, first} = Deliveries.claim_delivery(c.db, id)
     {:ok, _} = Deliveries.before_dispatch(c.db, first)
-    assert {:ok, "retryable"} = Deliveries.record_attempt_outcome(c.db, first, {:unknown, :timeout})
+
+    assert {:ok, "retryable"} =
+             Deliveries.record_attempt_outcome(c.db, first, {:unknown, :timeout})
+
     {:ok, prior} = Deliveries.reconciliation_snapshot(c.db, id)
 
     {:ok, second} = Deliveries.claim_delivery(c.db, id)
     {:ok, _} = Deliveries.before_dispatch(c.db, second)
-    assert {:ok, "retryable"} = Deliveries.record_attempt_outcome(c.db, second, {:unknown, :timeout})
+
+    assert {:ok, "retryable"} =
+             Deliveries.record_attempt_outcome(c.db, second, {:unknown, :timeout})
+
     {:ok, latest} = Deliveries.reconciliation_snapshot(c.db, id)
 
     keys = [:delivery_settlement_verifier, :delivery_settlement_operators, :audit_fixture]
@@ -358,6 +364,73 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     assert {:ok, %{status: "confirmed", remote_ref: "Observation/one"}} = Deliveries.get(c.db, id)
     assert length(history(c, id)) == 4
     assert {:error, _} = Deliveries.claim_delivery(c.db, id)
+
+    # Forged signature on valid statement must be rejected without mutating history.
+    forged = %{evidence | "signature" => Base.encode64(:binary.copy(<<0>>, 64))}
+
+    assert {:error, _} =
+             MedFabric.Exam.settle_delivery(
+               "encounter",
+               id,
+               claim.attempt_id,
+               "clinician",
+               forged,
+               c
+             )
+
+    # Conflicting second signed proof on already-settled attempt must fail without mutating history.
+    conflict_stmt = %{
+      statement
+      | "audit_ref" => "audit-conflict",
+        "remote_ref" => "Observation/other"
+    }
+
+    conflict_bytes = MedEx.CanonicalJSON.encode(conflict_stmt)
+
+    conflict_sig =
+      :crypto.sign(:eddsa, :none, "medfabric.destination-audit.v1\n" <> conflict_bytes, [
+        private,
+        :ed25519
+      ])
+
+    conflict_evidence = %{
+      "statement" => Base.encode64(conflict_bytes),
+      "signature" => Base.encode64(conflict_sig)
+    }
+
+    assert {:error, :settlement_conflict} =
+             MedFabric.Exam.settle_delivery(
+               "encounter",
+               id,
+               claim.attempt_id,
+               "clinician",
+               conflict_evidence,
+               c
+             )
+
+    assert length(history(c, id)) == 4
+    assert {:ok, %{status: "confirmed", remote_ref: "Observation/one"}} = Deliveries.get(c.db, id)
+  end
+
+  test "settlement is refused while a delivery is actively dispatching", %{tmp_dir: root} do
+    c = F.context(root)
+    id = intent(c, false)
+    {:ok, claim} = Deliveries.claim_delivery(c.db, id)
+    {:ok, _} = Deliveries.before_dispatch(c.db, claim)
+
+    assert {:error, _} =
+             Deliveries.settle_attempt(
+               c.db,
+               id,
+               claim.attempt_id,
+               "clinician",
+               %{
+                 "audit_ref" => "audit-while-dispatching",
+                 "outcome" => "noncommitted"
+               }
+             )
+
+    assert {:ok, %{status: "dispatching"}} = Deliveries.get(c.db, id)
   end
 
   test "a GET result observed before a subsequent claim cannot project", %{tmp_dir: root} do
