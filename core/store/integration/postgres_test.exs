@@ -3,7 +3,7 @@ Code.require_file("support/fixture.exs", __DIR__)
 defmodule MedFabric.Store.PostgresTest do
   # Each fixture owns its schema, deployment UUID and unnamed database pool.
   use ExUnit.Case, async: true
-  alias MedFabric.Domain.Review
+  alias MedFabric.Domain.{Evidence, Review}
   alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres, Records}
   alias MedFabric.Store.IntegrationFixture, as: F
 
@@ -519,8 +519,7 @@ defmodule MedFabric.Store.PostgresTest do
     tasks =
       for i <- 1..6 do
         Task.async(fn ->
-          {:ok, body} =
-            MedFabric.Domain.Evidence.pulse_rate(70 + i, DateTime.utc_now(), "clinician")
+          {:ok, body} = Evidence.pulse_rate(70 + i, DateTime.utc_now(), "clinician")
 
           r1 = Records.put_manual(c.db, "encounter", "lock_m_#{i}", "clinician", body)
 
@@ -550,19 +549,22 @@ defmodule MedFabric.Store.PostgresTest do
   defp proxy_accept_loop(listen, pg_host, pg_port, drop_flag, parent) do
     case :gen_tcp.accept(listen, 5_000) do
       {:ok, client} ->
-        case :gen_tcp.connect(pg_host, pg_port, [:binary, active: false], 2_000) do
-          {:ok, server} ->
-            spawn_link(fn -> proxy_c2s(client, server, drop_flag, parent) end)
-            spawn_link(fn -> proxy_s2c(server, client, drop_flag, parent) end)
-
-          _ ->
-            :gen_tcp.close(client)
-        end
-
+        proxy_connect(client, pg_host, pg_port, drop_flag, parent)
         proxy_accept_loop(listen, pg_host, pg_port, drop_flag, parent)
 
       _ ->
         :ok
+    end
+  end
+
+  defp proxy_connect(client, pg_host, pg_port, drop_flag, parent) do
+    case :gen_tcp.connect(pg_host, pg_port, [:binary, active: false], 2_000) do
+      {:ok, server} ->
+        spawn_link(fn -> proxy_c2s(client, server, drop_flag, parent) end)
+        spawn_link(fn -> proxy_s2c(server, client, drop_flag, parent) end)
+
+      _ ->
+        :gen_tcp.close(client)
     end
   end
 
