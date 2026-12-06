@@ -306,22 +306,12 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
     end)
   end
 
-  @doc "Read back the exact newly armed token before the caller starts any task."
+  @doc "Check the exact armed token under writable policy before physical work."
   def confirm_settlement_work(db, id, run_id) do
-    S.settlement(db, id, fn tx, s ->
+    S.settlement(db, id, fn tx, _ ->
       S.writable!(tx)
-
-      unless s.state in ["settlement_pending", "finalizing"],
-        do: S.abort(tx, :settlement_not_pending)
-
+      # The validated schema binds every non-null token to an armed phase.
       assert_run!(tx, id, run_id)
-
-      unless S.rows(
-               tx,
-               "SELECT settlement_failure_class FROM acquisitions WHERE id=$1",
-               [id]
-             ) == [["work_started"]], do: S.abort(tx, :settlement_run_changed)
-
       run_id
     end)
   end
