@@ -194,6 +194,73 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     assert ^history = AcquisitionSessions.rows(c.db, history_sql, [id])
   end
 
+  test "audit for an earlier unknown send cannot settle after a later possible effect", %{
+    tmp_dir: root
+  } do
+    c = F.context(root)
+    id = intent(c, true)
+    {:ok, first} = Deliveries.claim_delivery(c.db, id)
+    {:ok, _} = Deliveries.before_dispatch(c.db, first)
+    assert {:ok, "retryable"} = Deliveries.record_attempt_outcome(c.db, first, {:unknown, :timeout})
+    {:ok, prior} = Deliveries.reconciliation_snapshot(c.db, id)
+
+    {:ok, second} = Deliveries.claim_delivery(c.db, id)
+    {:ok, _} = Deliveries.before_dispatch(c.db, second)
+    assert {:ok, "retryable"} = Deliveries.record_attempt_outcome(c.db, second, {:unknown, :timeout})
+    {:ok, latest} = Deliveries.reconciliation_snapshot(c.db, id)
+
+    keys = [:delivery_settlement_verifier, :delivery_settlement_operators, :audit_fixture]
+    original = Map.new(keys, &{&1, Application.fetch_env(:mf_store, &1)})
+
+    on_exit(fn ->
+      Enum.each(original, fn
+        {key, {:ok, value}} -> Application.put_env(:mf_store, key, value)
+        {key, :error} -> Application.delete_env(:mf_store, key)
+      end)
+    end)
+
+    Application.put_env(:mf_store, :delivery_settlement_verifier, AuditFixture)
+    Application.put_env(:mf_store, :delivery_settlement_operators, ["clinician"])
+    history_sql = "SELECT * FROM delivery_attempts WHERE delivery_id=$1 ORDER BY ordinal"
+    history = AcquisitionSessions.rows(c.db, history_sql, [id])
+
+    for {outcome, remote_ref} <- [{"matched", "Observation/one"}, {"noncommitted", nil}] do
+      proof = %{
+        "delivery_id" => id,
+        "destination" => first.destination,
+        "observation" => first.observation,
+        "identifier_system" => first.identifier_system,
+        "identifier_value" => first.identifier_value,
+        "fingerprint" => first.fingerprint,
+        "attempt_id" => first.attempt_id,
+        "token" => first.token,
+        "result_ordinal" => prior.ordinal,
+        "history_ordinal" => prior.ordinal,
+        "outcome" => outcome,
+        "remote_ref" => remote_ref,
+        "audit_ref" => "later-history-fixture",
+        "evidence_digest" => MedEx.Serialization.sha256("fixture authenticated audit")
+      }
+
+      Application.put_env(:mf_store, :audit_fixture, {"old-audit", proof})
+
+      assert {:error, :stale_settlement} =
+               Deliveries.settle_attempt(c.db, id, first.attempt_id, "clinician", "old-audit")
+
+      Application.put_env(
+        :mf_store,
+        :audit_fixture,
+        {"current-audit", Map.put(proof, "history_ordinal", latest.ordinal)}
+      )
+
+      assert {:error, :settlement_later_effect} =
+               Deliveries.settle_attempt(c.db, id, first.attempt_id, "clinician", "current-audit")
+
+      assert {:ok, ^latest} = Deliveries.reconciliation_snapshot(c.db, id)
+      assert ^history = AcquisitionSessions.rows(c.db, history_sql, [id])
+    end
+  end
+
   test "signed production audit resolves the exact committed attempt without replay", %{
     tmp_dir: root
   } do

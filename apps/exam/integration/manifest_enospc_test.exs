@@ -146,6 +146,7 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
     assert :ok = IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)
 
     assert :ok = S.recover_interrupted_runs(c.effect_db)
+    assert :ok = DeviceRootLock.reconciled(c.root_owner)
     assert :ok = IntegrationFixtures.make_due(c, bind.id)
 
     assert {:ok, digest} = IntegrationFixtures.run_finalization(c, bind.id)

@@ -203,3 +203,6 @@ stop_exam
 if "$owns_hapi"; then ops/local_services.sh restart-hapi; fi
 start_exam
 node ops/browser/check.mjs --after-restart "${relay_args[@]}"
+
+# A disposable real browser loses a create reply and then its active renderer.
+node ops/browser/check.mjs --reload-faults "${relay_args[@]}"

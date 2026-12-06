@@ -70,9 +70,17 @@ defmodule MedFabric.OfflineRecoveryCLI do
 
   defp execute("status", context, _, _), do: Postgres.identity(context.db)
 
-  defp execute("block", context, _, maintenance_url) do
-    with {:ok, :ok} <- exclude_writers(context.db, maintenance_url),
-         do: Recovery.block_offline(context.db)
+  defp execute("block", context, opts, maintenance_url) do
+    with_maintenance(maintenance_url, fn maintenance ->
+      case Keyword.fetch(opts, :inventory) do
+        {:ok, path} ->
+          AcquisitionRecovery.block_inventory(context, maintenance, path)
+
+        :error ->
+          with {:ok, :ok} <- Recovery.exclude_writers(context.db, maintenance),
+               do: Recovery.block_offline(context.db)
+      end
+    end)
   end
 
   defp execute(command, context, opts, maintenance_url) when command in ~w(inventory verify) do
@@ -91,17 +99,20 @@ defmodule MedFabric.OfflineRecoveryCLI do
   # A matching semantic inventory is not native backup-cut authority.
   defp execute("reconcile", _, _, _), do: {:error, :native_backup_cut_proof_required}
 
-  defp exclude_writers(db, url) when is_binary(url) do
+  defp exclude_writers(db, url),
+    do: with_maintenance(url, &Recovery.exclude_writers(db, &1))
+
+  defp with_maintenance(url, operation) when is_binary(url) do
     with {:ok, pool} <- Postgres.start_link(url: url, pool_size: 1) do
       try do
-        Recovery.exclude_writers(db, %Postgres{pool: pool, lane: :offline})
+        operation.(%Postgres{pool: pool, lane: :offline})
       after
         GenServer.stop(pool, :normal, 5_000)
       end
     end
   end
 
-  defp exclude_writers(_, _), do: {:error, :maintenance_database_url_required}
+  defp with_maintenance(_, _), do: {:error, :maintenance_database_url_required}
 end
 
 result =

@@ -10,6 +10,7 @@ const remote = process.argv.includes("--relay");
 const relayOnly = remote || process.argv.includes("--local-relay");
 const capture = process.argv.includes("--capture");
 const afterRestart = process.argv.includes("--after-restart");
+const reloadFaults = process.argv.includes("--reload-faults");
 const encounter = env.MF_EXAM_ID;
 assert.ok(encounter && env.MF_BROWSER_EVIDENCE, "MF_EXAM_ID and MF_BROWSER_EVIDENCE required");
 const origin = remote ? env.MF_PUBLIC_ORIGIN : `http://127.0.0.1:${env.MF_HTTP_PORT}`;
@@ -87,9 +88,110 @@ async function segments(clinician, patient, acquisition) {
   return result;
 }
 
+// Exercise the actual browser, HTTP route, database and authority expiry.
+// Route.fetch commits the real create while abort discards only its reply.
+async function reloadCuts(clinician) {
+  let patient = await enter("patient");
+  const context = patient.context();
+  const createUrl = new URL(url + "/acquisitions/browser");
+  const statusUrl = createUrl.href + "/status";
+  const status = async page => {
+    const response = await page.request.get(statusUrl);
+    assert.equal(response.status(), 200);
+    const body = await response.json();
+    for (const key of ["page", "creation", "stream_token", "binding_secret"]) {
+      assert.ok(!(key in body), `status exposed ${key}`);
+    }
+    return body;
+  };
+  const until = async (page, predicate, limit) => {
+    const end = Date.now() + limit;
+    do {
+      const body = await status(page);
+      if (predicate(body)) return body;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    } while (Date.now() < end);
+    assert.fail("browser authority state did not settle within its bound");
+  };
+  const start = page => page.locator("#capture [data-start]");
+  const attempts = [];
+  let routeError;
+  await patient.route(createUrl.href, async route => {
+    try {
+      assert.equal(route.request().method(), "POST");
+      const response = await route.fetch();
+      assert.equal(response.status(), 201);
+      const body = await response.json();
+      attempts.push({intent: route.request().postDataJSON(), id: body.acquisition});
+      await route.abort("failed");
+    } catch (error) {
+      routeError = error;
+      await route.abort("failed").catch(() => {});
+    }
+  });
+  await start(patient).click();
+  const creationDeadline = Date.now() + 15_000;
+  while (attempts.length < 2 && !routeError && Date.now() < creationDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if (routeError) throw routeError;
+  assert.equal(attempts.length, 2, "real same-page retry was not observed");
+  assert.deepEqual(attempts[0], attempts[1], "lost create retry changed durable intent");
+  const lost = attempts[0].id;
+  await patient.unroute(createUrl.href);
+  await patient.reload();
+  await patient.waitForSelector(".phx-connected");
+  const reserved = await status(patient);
+  assert.equal(reserved.acquisition, lost);
+  assert.equal(reserved.state, "reserved");
+  assert.equal(reserved.active, true);
+  assert.equal(reserved.unsent_tail, "unknown");
+  await patient.waitForFunction(id => document.querySelector("#capture").dataset.acquisition === id, lost);
+  assert.equal(await start(patient).isDisabled(), true);
+  assert.equal((await clinician.request.get(statusUrl)).status(), 403);
+  const expired = await until(patient, x => x.acquisition === lost && !x.active, 45_000);
+  assert.equal(expired.disposition, "no_evidence");
+  assert.deepEqual(expired.committed_prefixes, []);
+  // Wait for the UI's actual status poll rather than manually enabling it.
+  await start(patient).click({timeout: 10_000});
+  await patient.waitForFunction(() => document.querySelector("#capture").dataset.state === "capturing");
+  const live = await until(patient, x => x.acquisition !== lost && x.active &&
+    x.committed_prefixes.some(p => BigInt(p.durable_sample) > 0n), 15_000);
+  const committed = x => x.committed_prefixes.reduce((n, p) => {
+    const v = BigInt(p.durable_sample); return v > n ? v : n;
+  }, 0n);
+  // Renderer crash, not a graceful finish/pagehide handler: no new producer is
+  // allowed to inherit the old page's volatile tail. Keep the same auth cookie.
+  const cdp = await context.newCDPSession(patient);
+  const crashed = patient.waitForEvent("crash", {timeout: 10_000});
+  void cdp.send("Page.crash").catch(() => {});
+  await crashed;
+  patient = await context.newPage();
+  await patient.goto(url);
+  await patient.waitForSelector(".phx-connected");
+  const reloaded = await status(patient);
+  assert.equal(reloaded.acquisition, live.acquisition);
+  assert.equal(reloaded.unsent_tail, "unknown");
+  assert.ok(committed(reloaded) >= committed(live), "committed prefix regressed across page crash");
+  if (reloaded.active) {
+    await patient.waitForFunction(id => document.querySelector("#capture").dataset.acquisition === id, live.acquisition);
+    assert.equal(await start(patient).isDisabled(), true);
+  }
+  const settled = await until(patient, x => x.acquisition === live.acquisition && !x.active, 90_000);
+  assert.ok(committed(settled) >= committed(live));
+  assert.notEqual(settled.disposition, "finished", "crashed producer cannot prove clean completion");
+  assert.equal(settled.unsent_tail, "unknown");
+  return {lostCreate: {id: lost, attempts: attempts.length, disposition: expired.disposition},
+    pageCrash: {id: live.acquisition, before: String(committed(live)), after: String(committed(settled)),
+      state: settled.state, disposition: settled.disposition, unsentTail: settled.unsent_tail}};
+}
+
 try {
   const clinician = await enter("clinician");
-  if (capture) {
+  if (reloadFaults) {
+    metrics.reload = await reloadCuts(clinician);
+    await writeFile(env.MF_BROWSER_EVIDENCE + ".reload.json", JSON.stringify(metrics));
+  } else if (capture) {
     const patient = await enter("patient");
     const finishWire = captureWire(patient);
     await watchReceiver(clinician);

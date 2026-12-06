@@ -99,7 +99,7 @@ defmodule MedFabric.Exam.Application do
     context = Exam.context()
 
     with {:ok, epoch} <- Exam.DeviceRootLock.reset_for_recovery(context.root_owner),
-         :ok <- AcquisitionRecovery.startup(context, false),
+         :ok <- AcquisitionRecovery.startup(context),
          :ok <- AcquisitionSessions.recover_interrupted_runs(context.effect_db),
          :ok <- restore_source_reservation(context),
          :ok <- open_encounters(Exam.lab().encounters),

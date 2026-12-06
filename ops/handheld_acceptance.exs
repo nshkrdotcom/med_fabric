@@ -2440,7 +2440,7 @@ defmodule MedFabric.HandheldAcceptance do
       "restart admission"
     )
 
-    cutoffs =
+    {cutoffs, prepared} =
       outage!(lab, fn ->
         ProcessLab.wait!(
           fn ->
@@ -2463,12 +2463,20 @@ defmodule MedFabric.HandheldAcceptance do
         check!(status == 73, "Duplicate spool owner not refused")
 
         ProcessLab.kill!(child)
-        Map.new(names, &{&1, Oracle.restart_cutoff!(Path.join(root, &1))})
+
+        prepared =
+          Map.new(~w(identity.json source_started.json), &{&1, File.read!(Path.join(root, &1))})
+
+        {Map.new(names, &{&1, Oracle.restart_cutoff!(Path.join(root, &1))}), prepared}
       end)
 
     resumed = run_client!(lab, cfg, "paired_exam")
     ProcessLab.await_success!(resumed, 45_000)
     {artifact, digest, manifest} = manifest!(lab, cfg)
+
+    Enum.each(prepared, fn {name, bytes} ->
+      check!(File.read!(Path.join(root, name)) == bytes, "Restart changed immutable #{name}")
+    end)
 
     check!(
       Enum.all?(Map.values(manifest["streams"]), &(&1["index"]["terminal"] == "interrupted")),

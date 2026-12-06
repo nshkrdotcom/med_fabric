@@ -314,7 +314,19 @@ defmodule MedFabric.Acceptance.Oracle do
     if clock["state"] != "bounded" or edge == 0 do
       %{state: "unavailable", tested: 0, violations: 0}
     else
-      identity = read(Path.join([directory, "spool", cfg["acquisition"], "identity.json"]))
+      spool = Path.join([directory, "spool", cfg["acquisition"]])
+      identity_bytes = File.read!(Path.join(spool, "identity.json"))
+      identity = JSON.decode!(identity_bytes)
+      witness = read(Path.join(spool, "source_started.json"))
+      origin = witness["origin_us"]
+
+      check!(
+        map_size(witness) == 3 and witness["boot"] == identity["boot"] and
+          witness["identity_digest"] == sha(identity_bytes) and is_binary(origin) and
+          Regex.match?(~r/\A[1-9][0-9]{0,19}\z/, origin) and
+          integer(origin) <= 0xFFFFFFFFFFFFFFFF,
+        "Invalid source-start witness binding"
+      )
       mapping = clock["wall_mapping"]
       fit = clock["estimate"]
       vertices = Enum.map(fit["vertices"], fn [k, t] -> {fraction(k), fraction(t)} end)
@@ -332,7 +344,7 @@ defmodule MedFabric.Acceptance.Oracle do
           error = mul(high([{0, 1}, sub(observed_first, a), sub(b, observed_last)]), holdover)
           lo = sub(low(project_vertices(vertices, a)), error)
           hi = add(high(project_vertices(vertices, b)), error)
-          outside_clock_interval?(device, lo, hi, identity, mapping, drift)
+          outside_clock_interval?(device, lo, hi, origin, mapping, drift)
         end)
 
       %{
@@ -348,9 +360,9 @@ defmodule MedFabric.Acceptance.Oracle do
     Enum.map(vertices, fn {rate, offset} -> add(mul(rate, point), offset) end)
   end
 
-  defp outside_clock_interval?(device, lo, hi, identity, mapping, drift) do
+  defp outside_clock_interval?(device, lo, hi, origin, mapping, drift) do
     ground =
-      integer(identity["origin_us"]) +
+      integer(origin) +
         trunc_r(mul(sub(device, {180_000, 1}), ratio(1_000_000 + drift, 1_000_000)))
 
     lower =

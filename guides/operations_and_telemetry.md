@@ -32,9 +32,7 @@ server configuration containing the absolute artifact root, deployment UUID,
 the same PostgreSQL cluster.
 
 ```
-mix run --no-start ../../ops/recovery.exs -- block --config /private/server.json
-mix run --no-start ../../ops/recovery.exs -- inventory --config /private/server.json --inventory /private/cut.mfri
-mix run --no-start ../../ops/recovery.exs -- verify --config /private/server.json --inventory /private/cut.mfri
+mix run --no-start ../../ops/recovery.exs -- block --config /private/server.json --inventory /private/cut.mfri
 ```
 
 The command uses one target PostgreSQL connection and an existing-only root
@@ -42,7 +40,11 @@ lock. It closes target admission from the separate maintenance connection
 and verifies the target backend census afterward.
 It refuses schema drift, missing identity and other database sessions or
 prepared transactions. `block` disables connections, commits the marker and
-reads it back; it must precede the native backup. Its LSN is a lower bound
+reads it back; it must precede the native backup. With `--inventory`, it also
+writes and independently reads back the semantic inventory through the same
+target backend, holding the root lock throughout. Use a new private output
+path outside the artifact root. Failure after admission closure leaves the
+deployment inhibited; never infer completion from a partial file. Its LSN is a lower bound
 for the blocked-marker commit, not a native backup stop LSN. It does not
 terminate other sessions, start a listener or automatically re-enable
 connections. For another offline invocation, a trusted DBA must explicitly

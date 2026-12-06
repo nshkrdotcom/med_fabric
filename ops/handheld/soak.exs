@@ -23,14 +23,19 @@ defmodule MedFabric.Acceptance.Soak do
 
   def sample(root, seconds, elapsed_ms, previous, children, database) do
     capture_ms =
-      if File.regular?(Path.join(root, "source_started.json")) do
-        case read_json(Path.join(root, "identity.json")) do
-          %{"origin_us" => origin} ->
-            max(0, div(System.system_time(:microsecond) - origin, 1_000))
+      case read_json(Path.join(root, "source_started.json")) do
+        %{"origin_us" => origin} when is_binary(origin) ->
+          case Integer.parse(origin) do
+            {at, ""} when at > 0 and at <= 0xFFFFFFFFFFFFFFFF ->
+              if to_string(at) == origin,
+                do: max(0, div(System.system_time(:microsecond) - at, 1_000))
 
-          _ ->
-            nil
-        end
+            _ ->
+              nil
+          end
+
+        _ ->
+          nil
       end
 
     rates = if previous, do: previous.streams, else: %{}

@@ -29,6 +29,9 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     epoch = :sys.get_state(c.root_owner).allocation_epoch
     assert File.exists?(Path.join(dir, "00000001.mec4"))
     assert :ok = IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)
+    # Cold evidence alone is not readiness; structural recovery owns that transition.
+    assert {:error, :maintenance_busy} = DeviceRootLock.maintain(c)
+    assert :ok = DeviceRootLock.reconciled(c.root_owner)
     assert :ok = IntegrationFixtures.run_owned(fn -> DeviceRootLock.maintain(c) end)
     refute File.exists?(dir)
     assert :sys.get_state(c.root_owner).allocation_epoch > epoch
@@ -210,6 +213,7 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
       artifact_dir: #{inspect(root)}, registry: nil, writers: nil, pubsub: nil}
     run = fn ->
       :ok = MedFabric.Exam.AcquisitionRecovery.startup(context)
+      :ok = MedFabric.Exam.DeviceRootLock.reconciled(owner)
       :ok = MedFabric.Exam.DeviceRootLock.maintain(context)
     end
     if #{inspect(crash?)} do

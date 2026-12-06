@@ -586,6 +586,29 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     end
   end
 
+  test "concurrent identical command keys return one authorized command", c do
+    {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello())
+    key = AcquisitionSessions.nonce()
+    request = fn actor, request_id, gain ->
+      DeviceCommands.request(c.db, "encounter", bind.id, actor, request_id, gain)
+    end
+
+    tasks = for _ <- 1..2, do: Task.async(fn -> request.("clinician", key, "half") end)
+    assert [{:ok, %{id: id, state: "requested"}}, {:ok, %{id: id, state: "requested"}}] =
+             Enum.map(tasks, &Task.await(&1, 10_000))
+
+    assert {:error, :unauthorized} = request.("other_actor", key, "half")
+    assert {:error, :unauthorized} = request.("other_actor", AcquisitionSessions.nonce(), "half")
+    assert {:error, :request_conflict} = request.("clinician", key, "unity")
+
+    assert [[^id, ^key]] =
+             AcquisitionSessions.rows(c.db, "SELECT id,request_id FROM device_commands", [])
+
+    assert {:ok, %{"command" => %{"id" => ^id}}} = DeviceCommands.poll(c.db, bind, "poll")
+    assert {:ok, %{id: ^id, state: "dispatching"}} = request.("clinician", key, "half")
+    assert {:error, :unauthorized} = request.("other_actor", key, "half")
+  end
+
   test "timed-out command requires exact historical application and preserves an unknown sample boundary",
        c do
     {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello())

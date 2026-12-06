@@ -110,6 +110,64 @@ defmodule MedFabric.Store.PostgresTest do
     assert Enum.map(holders, &Task.await(&1, 2_000)) == [{:ok, :ok}, {:ok, :ok}]
   end
 
+  test "backend termination after application DML is unknown and reconnect is durable", c do
+    pool =
+      start_supervised!(
+        {Postgres,
+         url: System.fetch_env!("DATABASE_URL"),
+         pool_size: 1,
+         parameters: [search_path: c.schema, synchronous_commit: "remote_apply"]}
+      )
+
+    db = %{c.db | pool: pool}
+    parent = self()
+
+    assert {:ok, :ok} =
+             Postgres.write(c.db, fn tx ->
+               Postgrex.query!(tx, "CREATE TABLE shutdown_probe (id integer PRIMARY KEY)", [])
+               :ok
+             end)
+
+    worker =
+      Task.async(fn ->
+        Postgres.write(db, fn tx ->
+          Postgrex.query!(tx, "INSERT INTO shutdown_probe VALUES (1)", [])
+          send(parent, {:submitted, Postgres.backend_id(tx)})
+
+          receive do
+            :continue -> Postgrex.query!(tx, "SELECT 1", [])
+          after
+            5_000 -> flunk("backend termination barrier not released")
+          end
+        end, timeout: 10_000)
+      end)
+
+    try do
+      assert_receive {:submitted, backend}, 3_000
+      # Independent real connection kills the backend after DML was accepted.
+      assert [[true]] =
+               Postgrex.query!(Postgres.pool(c.db), "SELECT pg_terminate_backend($1, 5000)", [backend]).rows
+
+      send(worker.pid, :continue)
+      assert {:error, :commit_unknown} = Task.await(worker, 5_000)
+
+      assert {:ok, [[0]]} =
+               Postgres.read(c.db, fn tx ->
+                 Postgrex.query!(tx, "SELECT count(*) FROM shutdown_probe", []).rows
+               end)
+
+      # Exercise the physical replacement connection and its after_connect
+      # policy, not just a different connection already in a pool.
+      assert {:ok, [[replacement, "remote_apply", "on", "on"]]} =
+               await_reconnect(db, 100)
+
+      refute replacement == backend
+    after
+      send(worker.pid, :continue)
+      if Process.alive?(worker.pid), do: Task.shutdown(worker)
+    end
+  end
+
   test "concurrent retries commit exactly one native decision, observation and unprepared intent",
        c do
     tasks = for _ <- 1..4, do: Task.async(fn -> Records.accept_plan(c.db, c.plan) end)
@@ -340,4 +398,25 @@ defmodule MedFabric.Store.PostgresTest do
     assert {:ok, %{deployment_uuid: uuid}} = Postgres.identity(second.db)
     assert uuid == second.uuid
   end
+
+  defp await_reconnect(db, attempts) do
+    result =
+      Postgres.write(db, fn tx ->
+        Postgrex.query!(
+          tx,
+          "SELECT pg_backend_pid(), current_setting('synchronous_commit'), current_setting('fsync'), current_setting('full_page_writes')",
+          []
+        ).rows
+      end)
+
+    case result do
+      {:error, {:not_submitted, :unavailable}} when attempts > 0 ->
+        Process.sleep(50)
+        await_reconnect(db, attempts - 1)
+
+      other ->
+        other
+    end
+  end
+
 end

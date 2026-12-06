@@ -95,13 +95,20 @@ defmodule MedFabric.Store.Postgres do
   rescue
     error in Postgrex.Error ->
       state = error.postgres && error.postgres[:pg_code]
-      # Connection loss cannot establish a rolled-back transaction.
-      if is_binary(state) and not String.starts_with?(state, "08") do
+      # Wire-level connection exceptions and operator/crash shutdown may
+      # arrive after submission. They do not establish a rolled-back transaction.
+      if confirmed_sql_error?(state) do
         Postgrex.rollback(tx, {:sql_rollback, rollback_kind(state), state})
       else
         reraise error, __STACKTRACE__
       end
   end
+
+  defp confirmed_sql_error?(state) when is_binary(state) do
+    not String.starts_with?(state, "08") and state not in ["57P01", "57P02", "57P03"]
+  end
+
+  defp confirmed_sql_error?(_), do: false
 
   defp normalize({:ok, value}, _), do: {:ok, value}
 

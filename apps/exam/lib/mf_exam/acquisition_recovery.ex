@@ -9,13 +9,13 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   alias MedFabric.Store.Recovery.Inventory
 
   @doc "Startup reconciles physical effects under gates before admission; catalog inspection itself never projects progress."
-  def startup(context, mark_ready \\ true) do
+  def startup(context) do
     with {:ok, names} <- startup_namespace(context),
          :ok <- startup_pages(context, "", names, :namespace),
          :ok <- startup_pages(context, "", names, :reconcile),
          :ok <- startup_pages(context, "", names, :verify),
          {:ok, ^names} <- startup_namespace(context) do
-      if mark_ready, do: DeviceRootLock.reconciled(context.root_owner), else: :ok
+      :ok
     else
       {:ok, _} -> {:error, :artifact_catalog_changed}
       error -> error
@@ -150,11 +150,34 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   @doc "Compare a semantic inventory under the same offline custody; never authorizes a restore."
   def verify_inventory_file(context, path), do: offline_file(context, path, &Inventory.verify/2)
 
+  @doc "Block and verify a semantic inventory without releasing target or root custody."
+  def block_inventory(context, maintenance, path) do
+    with :ok <- inventory_path(context, path),
+         {:error, :enoent} <- File.lstat(path),
+         {:ok, :ok} <- Recovery.exclude_writers(context.db, maintenance),
+         {:ok, identity} <- Recovery.block_offline(context.db),
+         {:ok, digest} <- inventory_file(context, path),
+         {:ok, ^digest} <- verify_inventory_file(context, path),
+         {:ok, ^identity} <- Recovery.offline_identity(context.db) do
+      {:ok, %{identity: identity, semantic_inventory_sha256: digest}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :offline_inventory_unverified}
+    end
+  end
+
+  defp inventory_path(context, path) do
+    with :ok <- Inventory.validate_path(path),
+         false <- path == context.artifact_dir,
+         false <- String.starts_with?(path, context.artifact_dir <> "/") do
+      :ok
+    else
+      _ -> {:error, :untrusted_inventory_path}
+    end
+  end
+
   defp offline_file(context, path, operation) do
-    with true <- is_binary(path) and Path.type(path) == :absolute,
-         false <-
-           Path.expand(path) == context.artifact_dir or
-             String.starts_with?(Path.expand(path), context.artifact_dir <> "/"),
+    with :ok <- inventory_path(context, path),
          {:ok, identity} <- Recovery.offline_identity(context.db),
          {:ok, :ok} <- Postgres.verify_existing(context.db, identity["deployment_uuid"]),
          {:ok, proof} <- RootAuthority.request(context.root_owner, context.artifact_dir),

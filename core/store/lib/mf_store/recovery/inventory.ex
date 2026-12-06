@@ -15,7 +15,7 @@ defmodule MedFabric.Store.Recovery.Inventory do
 
   @doc "Install an immutable semantic inventory; require blocked, exclusive database custody."
   def write(db, path) do
-    with :ok <- private_path(path),
+    with :ok <- validate_path(path),
          {:ok, identity} <- Recovery.offline_identity(db) do
       temp = path <> ".part-" <> Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
       publish(temp, path, producer(db, identity))
@@ -24,7 +24,7 @@ defmodule MedFabric.Store.Recovery.Inventory do
 
   @doc "Compare every frame in lockstep against current SQL authority; no unblocking."
   def verify(db, path) do
-    with :ok <- private_path(path),
+    with :ok <- validate_path(path),
          {:ok, identity} <- Recovery.offline_identity(db),
          {:ok, %{type: :regular, uid: uid, mode: mode}} <- Elixir.File.lstat(path),
          {:ok, ^uid} <- EffectiveUID.resolve(),
@@ -184,7 +184,8 @@ defmodule MedFabric.Store.Recovery.Inventory do
     end
   end
 
-  defp private_path(path) when is_binary(path) do
+  @doc false
+  def validate_path(path) when is_binary(path) do
     with true <- Path.type(path) == :absolute and Path.expand(path) == path,
          {:ok, uid} <- EffectiveUID.resolve(),
          {:ok, %{type: :directory, uid: ^uid, mode: mode}} <-
@@ -197,7 +198,7 @@ defmodule MedFabric.Store.Recovery.Inventory do
     end
   end
 
-  defp private_path(_), do: {:error, :untrusted_inventory_path}
+  def validate_path(_), do: {:error, :untrusted_inventory_path}
 
   defp trusted_ancestors(path, uid) do
     with {:ok, stat} <- Elixir.File.lstat(path),
