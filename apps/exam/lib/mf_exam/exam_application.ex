@@ -97,6 +97,7 @@ defmodule MedFabric.Exam.Application do
 
   def recover do
     context = Exam.context()
+
     with {:ok, epoch} <- Exam.DeviceRootLock.reset_for_recovery(context.root_owner),
          :ok <- AcquisitionRecovery.startup(context, false),
          :ok <- AcquisitionSessions.recover_interrupted_runs(context.effect_db),
@@ -115,26 +116,38 @@ defmodule MedFabric.Exam.Application do
 
   def runtime do
     context = Exam.context()
+
     with {:ok, epoch} <- Exam.DeviceRootLock.runtime_epoch(context.root_owner) do
-      Supervisor.start_link(__MODULE__.RuntimeSupervisor,
-        {context, Application.get_env(:mf_exam, :sidecar), epoch})
+      Supervisor.start_link(
+        __MODULE__.RuntimeSupervisor,
+        {context, Application.get_env(:mf_exam, :sidecar), epoch}
+      )
     end
   end
 
   defmodule RuntimeSupervisor do
+    @moduledoc false
+    alias MedFabric.Exam.DeviceRootLock
     use Supervisor
 
     def init({context, sidecar, epoch}) do
-      :ok = MedFabric.Exam.DeviceRootLock.bind_runtime(context.root_owner, epoch, self())
+      :ok = DeviceRootLock.bind_runtime(context.root_owner, epoch, self())
       application = MedFabric.Exam.Application
-      preview = if is_nil(sidecar), do: [], else: [
-        %{id: :preview, type: :supervisor, start: {application, :preview, [context, sidecar]}}
-      ]
+
+      preview =
+        if is_nil(sidecar),
+          do: [],
+          else: [
+            %{id: :preview, type: :supervisor, start: {application, :preview, [context, sidecar]}}
+          ]
 
       Supervisor.init(
         [%{id: :background, type: :supervisor, start: {application, :background, [context]}}] ++
           preview ++ [MedFabric.ExamWeb.Endpoint],
-        strategy: :one_for_one, max_restarts: 3, max_seconds: 10)
+        strategy: :one_for_one,
+        max_restarts: 3,
+        max_seconds: 10
+      )
     end
   end
 
@@ -143,19 +156,36 @@ defmodule MedFabric.Exam.Application do
   # session is a contradiction, not an arbitrary choice on reboot.
   defp restore_source_reservation(context) do
     case Postgres.read(context.effect_db, fn tx ->
-      AcquisitionSessions.rows(tx, """
-        SELECT a.id,s.encounter_id,s.source_kind,s.principal,s.browser_session,s.profile,s.boot,s.generation
-        FROM acquisitions a JOIN acquisition_sessions s USING(id)
-        WHERE a.state='capturing' ORDER BY a.id LIMIT 2
-        """, [])
-    end) do
-      {:ok, []} -> :ok
+           AcquisitionSessions.rows(
+             tx,
+             """
+             SELECT a.id,s.encounter_id,s.source_kind,s.principal,s.browser_session,s.profile,s.boot,s.generation
+             FROM acquisitions a JOIN acquisition_sessions s USING(id)
+             WHERE a.state='capturing' ORDER BY a.id LIMIT 2
+             """,
+             []
+           )
+         end) do
+      {:ok, []} ->
+        :ok
+
       {:ok, [[id, encounter, kind, principal, browser_session, profile, boot, generation]]} ->
-        bind = %{id: id, encounter: encounter, source_kind: kind, principal: principal,
-          browser_session: browser_session, profile: profile, boot: boot, generation: generation}
+        bind = %{
+          id: id,
+          encounter: encounter,
+          source_kind: kind,
+          principal: principal,
+          browser_session: browser_session,
+          profile: profile,
+          boot: boot,
+          generation: generation
+        }
+
         with :ok <- Exam.DeviceRootLock.admit_source(context.root_owner, id, self()),
-             :ok <- Exam.DeviceRootLock.confirm_source(context.root_owner, bind), do: :ok
-      _ -> {:error, :source_reservation_conflict}
+             do: Exam.DeviceRootLock.confirm_source(context.root_owner, bind)
+
+      _ ->
+        {:error, :source_reservation_conflict}
     end
   end
 
@@ -172,7 +202,12 @@ defmodule MedFabric.Exam.Application do
         {AcquisitionExpiry, context},
         {DeliveryWorker, context},
         {MedFabric.Exam.ChunkReclamationWorker, context},
-        %{id: :settlement, type: :supervisor, shutdown: 90_000, start: {__MODULE__, :settlement, [context]}}
+        %{
+          id: :settlement,
+          type: :supervisor,
+          shutdown: 90_000,
+          start: {__MODULE__, :settlement, [context]}
+        }
       ] ++ preview,
       strategy: :one_for_one
     )

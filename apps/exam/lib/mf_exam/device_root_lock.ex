@@ -29,11 +29,17 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def reconciled(pid, epoch), do: GenServer.call(pid, {:reconciled, epoch}, 5_000)
   def reset_for_recovery(pid), do: GenServer.call(pid, :reset_for_recovery, 5_000)
   def runtime_epoch(pid), do: GenServer.call(pid, :runtime_epoch, 5_000)
-  def bind_runtime(pid, epoch, runtime), do: GenServer.call(pid, {:bind_runtime, epoch, runtime}, 5_000)
 
-  @dependencies [MedFabric.Exam.Database, MedFabric.Exam.UrgentDatabase,
-                 MedFabric.Exam.EffectDatabase, MedFabric.Exam.AcquisitionRegistry,
-                 MedFabric.Exam.Writers]
+  def bind_runtime(pid, epoch, runtime),
+    do: GenServer.call(pid, {:bind_runtime, epoch, runtime}, 5_000)
+
+  @dependencies [
+    MedFabric.Exam.Database,
+    MedFabric.Exam.UrgentDatabase,
+    MedFabric.Exam.EffectDatabase,
+    MedFabric.Exam.AcquisitionRegistry,
+    MedFabric.Exam.Writers
+  ]
 
   @doc "Bounded quiescent maintenance; unknown cleanup retains the exclusive claim."
   def maintain(context) do
@@ -59,7 +65,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   defp finish_maintenance(owner, token, {:pre_effect_refusal, reason}) do
     with :ok <- GenServer.call(owner, {:maintenance_done, token}, 5_000),
-      do: {:error, {:maintenance_refused, reason}}
+         do: {:error, {:maintenance_refused, reason}}
   end
 
   defp finish_maintenance(_, _, _), do: System.halt(1)
@@ -104,8 +110,14 @@ defmodule MedFabric.Exam.DeviceRootLock do
         {:stop, {:shutdown, reason}}
 
       {:ok, state} ->
-        {:ok, Map.merge(state, %{creator: caller, runtime_required: Keyword.get(opts, :runtime_required, false),
-          runtime: nil, dependencies: %{}, recovery_owner: nil})}
+        {:ok,
+         Map.merge(state, %{
+           creator: caller,
+           runtime_required: Keyword.get(opts, :runtime_required, false),
+           runtime: nil,
+           dependencies: %{},
+           recovery_owner: nil
+         })}
     end
   end
 
@@ -240,9 +252,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
     prior = s.sessions[id]
 
     if caller == owner and runtime_admission?(s, caller) and Ledger.source_eligible?(s, id, owner) and
-         (prior == nil or prior.confirmed or prior.owner == owner or not Process.alive?(prior.owner)) do
-      if prior != nil and not prior.confirmed, do: Process.demonitor(prior.ref, [:flush])
-      retained = if prior != nil and prior.confirmed, do: prior, else: prior && prior.retained
+         replaceable_source?(prior, owner) do
+      retained = retain_confirmed_source(prior)
       next = %{owner: owner, ref: Process.monitor(owner), confirmed: false, retained: retained}
       {:reply, :ok, put_in(s.sessions[id], next)}
     else
@@ -271,7 +282,10 @@ defmodule MedFabric.Exam.DeviceRootLock do
     case s.sessions[id] do
       %{owner: ^owner, confirmed: false, ref: ref, retained: retained} ->
         Process.demonitor(ref, [:flush])
-        sessions = if retained, do: Map.put(s.sessions, id, retained), else: Map.delete(s.sessions, id)
+
+        sessions =
+          if retained, do: Map.put(s.sessions, id, retained), else: Map.delete(s.sessions, id)
+
         {:reply, :ok, %{s | sessions: sessions}}
 
       _ ->
@@ -291,7 +305,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call(:allocation_context, {owner, _}, s) do
     assert_root_trusted!(s)
-    if runtime_admission?(s, owner), do: {:reply, {:ok, s.root, s.token, s.allocation_epoch}, s},
+
+    if runtime_admission?(s, owner),
+      do: {:reply, {:ok, s.root, s.token, s.allocation_epoch}, s},
       else: {:reply, {:error, :runtime_fenced}, s}
   end
 
@@ -315,7 +331,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
       purpose: purpose
     }
 
-    if runtime_admission?(s, owner), do: reply_reserve_resources(s, owner, request),
+    if runtime_admission?(s, owner),
+      do: reply_reserve_resources(s, owner, request),
       else: {:reply, {:error, :runtime_fenced}, s}
   end
 
@@ -345,9 +362,10 @@ defmodule MedFabric.Exam.DeviceRootLock do
     prior = s.jobs[id]
     alive = not is_nil(prior) and Process.alive?(prior.owner)
 
-    result = if runtime_admission?(s, owner),
-      do: Ledger.verification(s, id, token, epoch, disk_bytes, disk_entries, alive),
-      else: {:error, :runtime_fenced}
+    result =
+      if runtime_admission?(s, owner),
+        do: Ledger.verification(s, id, token, epoch, disk_bytes, disk_entries, alive),
+        else: {:error, :runtime_fenced}
 
     case result do
       :ok ->
@@ -372,7 +390,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def handle_call({:acquire_playback, token, deadline}, {owner, _}, s) do
     assert_root_trusted!(s)
 
-    if runtime_admission?(s, owner) and is_nil(s.maintenance) and is_reference(token) and is_integer(deadline) and
+    if runtime_admission?(s, owner) and is_nil(s.maintenance) and is_reference(token) and
+         is_integer(deadline) and
          System.monotonic_time(:millisecond) < deadline and
          map_size(s.playbacks) < 2 and
          Enum.all?(s.playbacks, fn {_, v} -> v.owner != owner end) and
@@ -390,8 +409,12 @@ defmodule MedFabric.Exam.DeviceRootLock do
         if consumer_ref = s.consumers[owner], do: Process.demonitor(consumer_ref, [:flush])
 
         {:reply, :ok,
-         %{s | jobs: Map.delete(s.jobs, id), consumers: Map.delete(s.consumers, owner),
-           allocation_epoch: s.allocation_epoch + 1}}
+         %{
+           s
+           | jobs: Map.delete(s.jobs, id),
+             consumers: Map.delete(s.consumers, owner),
+             allocation_epoch: s.allocation_epoch + 1
+         }}
 
       _ ->
         {:reply, {:error, :verification_owner_required}, s}
@@ -415,27 +438,22 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
-  def handle_call({:med_ex_begin_consumer, path, {epoch, token} = scope, mode, parent}, {pid, _}, s)
+  def handle_call(
+        {:med_ex_begin_consumer, path, {epoch, token} = scope, mode, parent},
+        {pid, _},
+        s
+      )
       when is_reference(token) do
     assert_root_trusted!(s)
 
-    inside = is_binary(path) and Path.expand(path) == path and
-      (path == s.root or String.starts_with?(path, s.root <> "/"))
-
-    allowed =
-      case {s.maintenance, mode} do
-        {nil, mode} when mode in [:read, :write] -> true
-        {%{owner: ^pid}, :read} -> true
-        {%{token: claim}, {:read, claim}} when is_reference(claim) -> true
-        _ -> false
-      end
-
     # Recovery's bounded SDK workers run before runtime bind. Their parent is
     # the structural recovery owner, whose exact epoch is held by the root.
-    physical_admission = runtime_admission?(s, pid) or
-      (parent == s.recovery_owner and recovery_active?(s) and monitored_child?(parent, pid))
+    physical_admission =
+      runtime_admission?(s, pid) or
+        (parent == s.recovery_owner and recovery_active?(s) and monitored_child?(parent, pid))
 
-    if inside and epoch == s.token and allowed and physical_admission and not Map.has_key?(s.scopes, scope) do
+    if physical_admission and scope_allowed?(s, path, epoch, mode, pid) and
+         not Map.has_key?(s.scopes, scope) do
       entry = %{owner: pid, ref: Process.monitor(pid), mode: mode, path: path}
       {:reply, :ok, put_in(s.scopes[scope], entry)}
     else
@@ -450,56 +468,92 @@ defmodule MedFabric.Exam.DeviceRootLock do
         Process.demonitor(ref, [:flush])
         s = forget_scope_receipt(s, pid)
         receipt = %{scope: scope, outcome: outcome, ref: Process.monitor(pid)}
-        {:reply, :ok, %{s | scopes: Map.delete(s.scopes, scope),
-          scope_receipts: Map.put(s.scope_receipts, pid, receipt)}}
-      _ -> {:reply, {:error, :root_scope_owner_required}, s}
+
+        {:reply, :ok,
+         %{
+           s
+           | scopes: Map.delete(s.scopes, scope),
+             scope_receipts: Map.put(s.scope_receipts, pid, receipt)
+         }}
+
+      _ ->
+        {:reply, {:error, :root_scope_owner_required}, s}
     end
   end
 
   def handle_call({:med_ex_consumer_status, {epoch, token} = scope}, {pid, _}, s)
       when is_reference(token) do
     assert_root_trusted!(s)
-    status = cond do
-      epoch != s.token -> {:error, :root_epoch_changed}
-      match?(%{owner: ^pid}, s.scopes[scope]) -> :active
-      Map.has_key?(s.scopes, scope) -> {:error, :root_scope_owner_required}
-      match?(%{scope: ^scope}, s.scope_receipts[pid]) ->
-        {:retired, s.scope_receipts[pid].outcome}
-      true -> :absent
-    end
+
+    status =
+      cond do
+        epoch != s.token ->
+          {:error, :root_epoch_changed}
+
+        match?(%{owner: ^pid}, s.scopes[scope]) ->
+          :active
+
+        Map.has_key?(s.scopes, scope) ->
+          {:error, :root_scope_owner_required}
+
+        match?(%{scope: ^scope}, s.scope_receipts[pid]) ->
+          {:retired, s.scope_receipts[pid].outcome}
+
+        true ->
+          :absent
+      end
+
     {:reply, status, s}
   end
 
   def handle_call(:reset_for_recovery, {owner, _}, %{creator: owner, runtime_required: true} = s) do
     assert_root_trusted!(s)
 
-    if s.unsafe_consumer or map_size(s.scopes) != 0 or map_size(s.consumers) != 0 or
-         map_size(s.playbacks) != 0 or s.maintenance != nil or active_metadata_owners?(s) or
-         (s.runtime != nil and Process.alive?(s.runtime.pid)), do: System.halt(1)
+    unless recovery_quiescent?(s), do: System.halt(1)
 
     deps = Map.new(@dependencies, &{&1, Process.whereis(&1)})
+
     unless Enum.all?(deps, fn {_, pid} -> is_pid(pid) and Process.alive?(pid) end),
       do: System.halt(1)
 
     Enum.each(s.dependencies, fn {_, dep} -> Process.demonitor(dep.ref, [:flush]) end)
     if s.runtime, do: Process.demonitor(s.runtime.ref, [:flush])
+
     for map <- [s.gates, s.openings, s.connections, s.resources, s.sessions, s.jobs],
-        {_, value} <- map, do: demonitor_owner(value)
+        {_, value} <- map,
+        do: demonitor_owner(value)
+
     s = Enum.reduce(Map.keys(s.latest), s, fn {id, _, _}, acc -> drop_latest(acc, id) end)
     s = Enum.reduce(Map.keys(s.scope_receipts), s, &forget_scope_receipt(&2, &1))
     epoch = make_ref()
-    monitored = Map.new(deps, fn {name, pid} -> {name, %{pid: pid, ref: Process.monitor(pid)}} end)
 
-    {:reply, {:ok, epoch}, %{s | token: epoch, dependencies: monitored,
-      recovery_owner: owner, runtime: nil, reconciled: false,
-      gates: %{}, openings: %{}, connections: %{}, resources: %{}, sessions: %{},
-      jobs: %{}, handoffs: %{}, allocation_epoch: s.allocation_epoch + 1}}
+    monitored =
+      Map.new(deps, fn {name, pid} -> {name, %{pid: pid, ref: Process.monitor(pid)}} end)
+
+    {:reply, {:ok, epoch},
+     %{
+       s
+       | token: epoch,
+         dependencies: monitored,
+         recovery_owner: owner,
+         runtime: nil,
+         reconciled: false,
+         gates: %{},
+         openings: %{},
+         connections: %{},
+         resources: %{},
+         sessions: %{},
+         jobs: %{},
+         handoffs: %{},
+         allocation_epoch: s.allocation_epoch + 1
+     }}
   end
 
   def handle_call(:reset_for_recovery, _, s), do: {:reply, {:error, :recovery_owner_required}, s}
 
   def handle_call({:reconciled, epoch}, {owner, _}, s) do
     assert_root_trusted!(s)
+
     if owner == s.recovery_owner and epoch == s.token and dependencies_live?(s) and
          map_size(s.scopes) == 0 and map_size(s.consumers) == 0 and
          map_size(s.gates) == 0 and map_size(s.resources) == 0 do
@@ -518,13 +572,16 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call(:runtime_epoch, {owner, _}, %{creator: owner} = s) do
     if s.runtime != nil, do: System.halt(1)
-    if s.reconciled and dependencies_live?(s), do: {:reply, {:ok, s.token}, s},
+
+    if s.reconciled and dependencies_live?(s),
+      do: {:reply, {:ok, s.token}, s},
       else: {:reply, {:error, :runtime_fenced}, s}
   end
 
   def handle_call({:bind_runtime, epoch, pid}, {pid, _}, s) do
     assert_root_trusted!(s)
     if s.runtime != nil, do: System.halt(1)
+
     if s.runtime_required and s.reconciled and s.token == epoch and dependencies_live?(s) do
       {:reply, :ok, %{s | runtime: %{pid: pid, ref: Process.monitor(pid)}}}
     else
@@ -554,10 +611,13 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call({:maintenance_effect, token}, {owner, _}, s) do
     assert_root_trusted!(s)
+
     case s.maintenance do
       %{owner: ^owner, token: ^token} when map_size(s.scopes) == 0 ->
         {:reply, :ok, put_in(s.maintenance.phase, :mutating)}
-      _ -> {:reply, {:error, :maintenance_owner_required}, s}
+
+      _ ->
+        {:reply, {:error, :maintenance_owner_required}, s}
     end
   end
 
@@ -585,9 +645,10 @@ defmodule MedFabric.Exam.DeviceRootLock do
     gate = s.gates[key]
     alive = not is_nil(gate) and Process.alive?(gate.owner)
 
-    result = if runtime_admission?(s, caller),
-      do: Gate.begin_open(gate, s.openings[key], incoming, alive),
-      else: {:error, :runtime_fenced}
+    result =
+      if runtime_admission?(s, caller),
+        do: Gate.begin_open(gate, s.openings[key], incoming, alive),
+        else: {:error, :runtime_fenced}
 
     case result do
       {:ok, gate} when is_nil(s.maintenance) ->
@@ -737,25 +798,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call({:recover_gate, key}, {pid, _}, s) do
-    if runtime_admission?(s, pid), do: recover_gate_current(s, key, pid),
+    if runtime_admission?(s, pid),
+      do: recover_gate_current(s, key, pid),
       else: {:reply, {:error, :runtime_fenced}, s}
-  end
-
-  defp recover_gate_current(s, key, pid) do
-    case s.gates[key] do
-      %{owner: owner, ref: ref, poisoned: true} = gate ->
-        if owner == pid or not Process.alive?(owner) do
-          Process.demonitor(ref, [:flush])
-
-          {:reply, :ok,
-           put_in(s.gates[key], Gate.recovered_owner(gate, pid, Process.monitor(pid)))}
-        else
-          {:reply, {:error, :prior_owner_alive}, s}
-        end
-
-      _ ->
-        {:reply, {:error, :recovery_not_required}, s}
-    end
   end
 
   def handle_call(
@@ -860,8 +905,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   defp monitored_child?(_, _), do: false
 
-  defp recovery_active?(s), do: is_pid(s.recovery_owner) and Process.alive?(s.recovery_owner) and dependencies_live?(s)
+  defp recovery_active?(s),
+    do: is_pid(s.recovery_owner) and Process.alive?(s.recovery_owner) and dependencies_live?(s)
+
   defp runtime_admission?(%{runtime_required: false}, _), do: true
+
   defp runtime_admission?(s, owner) do
     (s.reconciled and s.runtime != nil and Process.alive?(s.runtime.pid) and dependencies_live?(s)) or
       (owner == s.recovery_owner and recovery_active?(s))
@@ -870,7 +918,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
   defp fence_dependency(s, ref) do
     if (s.runtime != nil and s.runtime.ref == ref) or
          Enum.any?(s.dependencies, fn {_, dep} -> dep.ref == ref end),
-      do: %{s | reconciled: false}, else: s
+       do: %{s | reconciled: false},
+       else: s
   end
 
   defp reply_reserve_resources(s, owner, r) do
@@ -935,6 +984,59 @@ defmodule MedFabric.Exam.DeviceRootLock do
     %{s | latest: Map.new(keep)}
   end
 
+  defp replaceable_source?(nil, _owner), do: true
+  defp replaceable_source?(%{confirmed: true}, _owner), do: true
+  defp replaceable_source?(%{owner: owner}, owner), do: true
+  defp replaceable_source?(prior, _owner), do: not Process.alive?(prior.owner)
+
+  defp retain_confirmed_source(nil), do: nil
+  defp retain_confirmed_source(%{confirmed: true} = prior), do: prior
+
+  defp retain_confirmed_source(prior) do
+    Process.demonitor(prior.ref, [:flush])
+    prior.retained
+  end
+
+  defp scope_allowed?(s, path, epoch, mode, pid) do
+    inside =
+      is_binary(path) and Path.expand(path) == path and
+        (path == s.root or String.starts_with?(path, s.root <> "/"))
+
+    inside and epoch == s.token and scope_mode_allowed?(s.maintenance, mode, pid)
+  end
+
+  defp scope_mode_allowed?(maintenance, mode, pid) do
+    case {maintenance, mode} do
+      {nil, mode} when mode in [:read, :write] -> true
+      {%{owner: ^pid}, :read} -> true
+      {%{token: claim}, {:read, claim}} when is_reference(claim) -> true
+      _ -> false
+    end
+  end
+
+  defp recovery_quiescent?(s) do
+    not (s.unsafe_consumer or map_size(s.scopes) != 0 or map_size(s.consumers) != 0 or
+           map_size(s.playbacks) != 0 or s.maintenance != nil or active_metadata_owners?(s) or
+           (s.runtime != nil and Process.alive?(s.runtime.pid)))
+  end
+
+  defp recover_gate_current(s, key, pid) do
+    case s.gates[key] do
+      %{owner: owner, ref: ref, poisoned: true} = gate ->
+        if owner == pid or not Process.alive?(owner) do
+          Process.demonitor(ref, [:flush])
+
+          {:reply, :ok,
+           put_in(s.gates[key], Gate.recovered_owner(gate, pid, Process.monitor(pid)))}
+        else
+          {:reply, {:error, :prior_owner_alive}, s}
+        end
+
+      _ ->
+        {:reply, {:error, :recovery_not_required}, s}
+    end
+  end
+
   def handle_info({:release_playback, owner, token}, s),
     do: {:noreply, release_playback(s, owner, token)}
 
@@ -955,7 +1057,14 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_info({:DOWN, ref, :process, pid, reason}, s) do
     if match?(%{owner: ^pid, ref: ^ref}, s.maintenance), do: System.halt(1)
-    s = s |> scope_down(ref, pid) |> consumer_down(ref, pid, reason) |> playback_down(ref, pid) |> fence_dependency(ref)
+
+    s =
+      s
+      |> scope_down(ref, pid)
+      |> consumer_down(ref, pid, reason)
+      |> playback_down(ref, pid)
+      |> fence_dependency(ref)
+
     ids = for {key, row} <- s.latest, row.ref == ref, do: elem(key, 0)
     s = Enum.reduce(ids, s, &drop_latest(&2, &1))
 
@@ -985,9 +1094,21 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def source_quiescent(pid, id), do: GenServer.call(pid, {:source_quiescent, id}, 1_000)
 
   def confirm_source(pid, binding) do
-    identity = Map.take(binding, [:id, :encounter, :source_kind, :principal, :browser_session, :profile, :boot, :generation])
+    identity =
+      Map.take(binding, [
+        :id,
+        :encounter,
+        :source_kind,
+        :principal,
+        :browser_session,
+        :profile,
+        :boot,
+        :generation
+      ])
+
     GenServer.call(pid, {:confirm_source, binding.id, identity}, 1_000)
   end
+
   def abandon_source(pid, id), do: GenServer.call(pid, {:abandon_source, id}, 1_000)
 
   def acquire_playback(pid, token, deadline),
@@ -1106,7 +1227,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
   # retirement result. This is a readback receipt, not a physical obligation.
   defp forget_scope_receipt(s, pid) do
     case Map.pop(s.scope_receipts, pid) do
-      {nil, _} -> s
+      {nil, _} ->
+        s
+
       {%{ref: ref}, remaining} ->
         Process.demonitor(ref, [:flush])
         %{s | scope_receipts: remaining}
@@ -1117,8 +1240,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
     if Enum.any?(s.scopes, fn {_, c} -> c.ref == ref and c.owner == pid end),
       do: System.halt(1)
 
-    if match?(%{ref: ^ref}, s.scope_receipts[pid]),
-      do: forget_scope_receipt(s, pid), else: s
+    if match?(%{ref: ^ref}, s.scope_receipts[pid]), do: forget_scope_receipt(s, pid), else: s
   end
 
   defp track_consumer(s, pid) do
@@ -1166,7 +1288,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
       s.unsafe_consumer ->
         false
 
-      map_size(consumers) == 0 and map_size(s.scopes) == 0 and not active and map_size(s.playbacks) == 0 ->
+      map_size(consumers) == 0 and map_size(s.scopes) == 0 and not active and
+          map_size(s.playbacks) == 0 ->
         true
 
       remaining <= 0 ->
@@ -1192,7 +1315,10 @@ defmodule MedFabric.Exam.DeviceRootLock do
     receive do
       {:DOWN, ref, :process, pid, reason} ->
         if ref == s.guardian_ref, do: System.halt(1)
-        next = s |> scope_down(ref, pid) |> consumer_down(ref, pid, reason) |> playback_down(ref, pid)
+
+        next =
+          s |> scope_down(ref, pid) |> consumer_down(ref, pid, reason) |> playback_down(ref, pid)
+
         await_physical_shutdown(next, deadline)
 
       {:"$gen_call", from, {:med_ex_finish_consumer, scope, outcome}} ->

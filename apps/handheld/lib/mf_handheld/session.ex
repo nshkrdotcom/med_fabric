@@ -210,6 +210,7 @@ defmodule MedFabric.Handheld.Session do
     unless ContractRules.id?(boot), do: raise(Diagnostics.PermanentError, "invalid prepared boot")
     invocation = config |> Map.merge(%{"boot" => boot, "profile" => profile, "spool" => root})
     sources = if profile == "paired_exam", do: Paired.sources(invocation), else: %{}
+
     unless preflight(invocation, sources) == :ok,
       do: raise(Diagnostics.PermanentError, "invalid source configuration")
 
@@ -221,6 +222,15 @@ defmodule MedFabric.Handheld.Session do
 
     origin = source_origin(marker, boot, digest, existing)
 
+    install_source_identity(owner, identity, marker)
+
+    {invocation
+     |> Map.put("identity_digest", digest)
+     |> Map.put("origin_us", origin)
+     |> Map.put("resuming_source", not is_nil(origin)), sources}
+  end
+
+  defp install_source_identity(owner, identity, marker) do
     # Reconfirm exact installed bytes and directory durability on restart too.
     :ok = Spool.install_metadata(owner, "identity.json", MedEx.CanonicalJSON.encode(identity))
 
@@ -228,11 +238,6 @@ defmodule MedFabric.Handheld.Session do
       do:
         :ok =
           Spool.install_metadata(owner, "source_started.json", MedEx.CanonicalJSON.encode(marker))
-
-    {invocation
-     |> Map.put("identity_digest", digest)
-     |> Map.put("origin_us", origin)
-     |> Map.put("resuming_source", not is_nil(origin)), sources}
   end
 
   defp source_defaults(config) do
@@ -287,7 +292,8 @@ defmodule MedFabric.Handheld.Session do
     end
   end
 
-  defp source_origin(_, _, _, _), do: raise(Diagnostics.PermanentError, "spool source marker mismatch")
+  defp source_origin(_, _, _, _),
+    do: raise(Diagnostics.PermanentError, "spool source marker mismatch")
 
   defp read_prepared(path) do
     case File.lstat(path) do
@@ -1509,13 +1515,16 @@ defmodule MedFabric.Handheld.CLI do
           {:exit, reason} -> fail(Diagnostics.exit_status(reason))
         end
 
-      {:error, :invalid_configuration} -> fail(78)
+      {:error, :invalid_configuration} ->
+        fail(78)
     end
   end
 
   defp invocation(args) do
-    with {options, [], []} <- OptionParser.parse(Enum.reject(args, &(&1 == "--")),
-           strict: [config: :string, scenario: :string]),
+    with {options, [], []} <-
+           OptionParser.parse(Enum.reject(args, &(&1 == "--")),
+             strict: [config: :string, scenario: :string]
+           ),
          path when is_binary(path) <- options[:config],
          profile when profile in ~w(paired_exam plx_spot_check) <- options[:scenario],
          {:ok, bytes} <- File.read(path),
@@ -1526,6 +1535,7 @@ defmodule MedFabric.Handheld.CLI do
     end
   end
 
+  @spec fail(non_neg_integer()) :: no_return()
   defp fail(status) do
     IO.puts(:stderr, "Acquisition stopped; retained source requires reconciliation")
     Logger.flush()

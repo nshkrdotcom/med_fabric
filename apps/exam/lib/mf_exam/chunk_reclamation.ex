@@ -36,11 +36,20 @@ defmodule MedFabric.Exam.ChunkReclamation do
            ] ->
         {:blocked_integrity, :unaccounted_artifacts}
 
-      {:error, :maintenance_unknown} -> {:unknown, :maintenance_unknown}
-      {:error, reason} -> {:pre_effect_refusal, reason}
-      false -> {:pre_effect_refusal, :maintenance_owner_required}
-      {:ok, count} -> {:complete, count}
-      other -> other
+      {:error, :maintenance_unknown} ->
+        {:unknown, :maintenance_unknown}
+
+      {:error, reason} ->
+        {:pre_effect_refusal, reason}
+
+      false ->
+        {:pre_effect_refusal, :maintenance_owner_required}
+
+      {:ok, count} ->
+        {:complete, count}
+
+      other ->
+        other
     end
   end
 
@@ -162,15 +171,7 @@ defmodule MedFabric.Exam.ChunkReclamation do
              {:ok, names} <- File.ls(dir),
              true <- length(names) <= @entry_limit,
              true <- Enum.all?(names, &safe_unpublished?(dir, &1)) do
-          # Mark the actual destructive phase before *any* unlink/rmdir. A
-          # timeout or exception after this point cannot become a refusal.
-          :ok = DeviceRootLock.maintenance_effect(owner, token)
-          with :ok <- unlink_files(dir, Enum.sort(names)),
-               :ok <- Storage.sync_directory(dir),
-               :ok <- File.rmdir(dir),
-               :ok <- Storage.sync_directory(Path.dirname(dir)),
-               do: :ok,
-               else: (_ -> {:error, :maintenance_unknown})
+          unlink_abandoned(dir, names, owner, token)
         else
           _ -> {:error, :retained}
         end
@@ -178,6 +179,19 @@ defmodule MedFabric.Exam.ChunkReclamation do
       _ ->
         {:error, :retained}
     end
+  end
+
+  defp unlink_abandoned(dir, names, owner, token) do
+    # Mark the actual destructive phase before *any* unlink/rmdir. A
+    # timeout or exception after this point cannot become a refusal.
+    :ok = DeviceRootLock.maintenance_effect(owner, token)
+
+    with :ok <- unlink_files(dir, Enum.sort(names)),
+         :ok <- Storage.sync_directory(dir),
+         :ok <- File.rmdir(dir),
+         :ok <- Storage.sync_directory(Path.dirname(dir)),
+         do: :ok,
+         else: (_ -> {:error, :maintenance_unknown})
   end
 
   defp safe_unpublished?(dir, name) do

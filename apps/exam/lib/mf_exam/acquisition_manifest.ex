@@ -716,7 +716,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          path = manifest_path(context, id, digest),
          {:ok, bytes, _stamp} <- Storage.read_bounded_regular_file(path, @manifest_bytes),
          true <- Serialization.sha256(bytes) == digest,
-         {:ok, value} <- CanonicalJSON.decode(bytes, CanonicalJSON.limits(@manifest_bytes, 32_000_000)),
+         {:ok, value} <-
+           CanonicalJSON.decode(bytes, CanonicalJSON.limits(@manifest_bytes, 32_000_000)),
          true <- CanonicalJSON.encode(value) == bytes do
       {:ok, bytes}
     else
@@ -726,6 +727,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
 
   defp manifest_scope(context, id, mode, fun) do
     dir = root(context, id)
+
     with {:ok, proof} <- RootAuthority.request(context.root_owner, dir),
          {:ok, scope} <- RootAuthority.begin_consumer(context.root_owner, dir, proof, mode) do
       result = fun.()
@@ -742,6 +744,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   defp install(context, id, bytes, digest, deadline) do
     manifest_scope(context, id, :write, fn ->
       dir = root(context, id)
+
       with :ok <- before_deadline(deadline),
            :ok <- File.mkdir_p(dir),
            :ok <- DeviceRootLock.trusted_path(dir),

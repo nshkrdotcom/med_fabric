@@ -1,6 +1,6 @@
 defmodule MedFabric.Exam.ManifestLimitTest do
   use ExUnit.Case, async: true
-  alias MedFabric.Exam.AcquisitionManifest
+  alias MedFabric.Exam.{AcquisitionManifest, DeviceRootLock}
 
   test "an oversized manifest is refused before opening it for evidence reads" do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
@@ -8,7 +8,15 @@ defmodule MedFabric.Exam.ManifestLimitTest do
     File.mkdir!(root)
     on_exit(fn -> File.rm_rf!(root) end)
 
-    context = %{artifact_dir: root}
+    File.chmod!(root, 0o700)
+
+    owner =
+      start_supervised!(
+        {DeviceRootLock,
+         name: nil, root: root, deployment_uuid: "00000000-0000-4000-8000-000000000002"}
+      )
+
+    context = %{artifact_dir: root, root_owner: owner}
     path = AcquisitionManifest.manifest_path(context, "acq", String.duplicate("0", 64))
     File.mkdir_p!(Path.dirname(path))
     {:ok, fd} = :file.open(path, [:write, :raw, :binary, :exclusive])

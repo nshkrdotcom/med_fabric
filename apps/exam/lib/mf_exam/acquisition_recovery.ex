@@ -24,8 +24,11 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     base = Path.join(context.artifact_dir, "acquisitions-v4")
 
     with {:ok, root_entries} <- File.ls(context.artifact_dir),
-         true <- Enum.all?(root_entries,
-           &(&1 in ["deployment-v4.json", "capture-service.lock", "acquisitions-v4"])),
+         true <-
+           Enum.all?(
+             root_entries,
+             &(&1 in ["deployment-v4.json", "capture-service.lock", "acquisitions-v4"])
+           ),
          {:ok, names} <- children(base),
          true <- Enum.all?(names, &Regex.match?(~r/\A[0-9a-f]{64}\z/, &1)),
          :ok <- reverse_namespace(context, names) do
@@ -37,7 +40,9 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   end
 
   defp reverse_namespace(context, names) do
-    names |> Enum.chunk_every(128) |> Enum.reduce_while(:ok, fn keys, :ok ->
+    names
+    |> Enum.chunk_every(128)
+    |> Enum.reduce_while(:ok, fn keys, :ok ->
       case Recovery.artifact_keys_present(context.db, keys) do
         {:ok, true} -> {:cont, :ok}
         _ -> {:halt, {:error, :unaccounted_acquisition_artifacts}}
@@ -47,18 +52,25 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   defp startup_pages(context, cursor, names, phase) do
     case Recovery.artifact_catalog_page(context.db, :startup, cursor) do
-      {:ok, :end} -> :ok
+      {:ok, :end} ->
+        :ok
+
       {:ok, {key, catalog}} when key > cursor ->
         with :ok <- startup_page(context, key, catalog, names, phase),
-          do: startup_pages(context, key, names, phase)
-      {:ok, _} -> {:error, :invalid_artifact_page}
-      error -> error
+             do: startup_pages(context, key, names, phase)
+
+      {:ok, _} ->
+        {:error, :invalid_artifact_page}
+
+      error ->
+        error
     end
   end
 
   defp startup_page(context, key, catalog, names, :namespace) do
     if MapSet.member?(names, key) do
       base = Path.join(context.artifact_dir, "acquisitions-v4")
+
       case namespace_acquisition(context, base, key, hd(catalog.acquisitions), catalog) do
         {:cont, :ok} -> :ok
         {:halt, error} -> error
@@ -73,7 +85,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   defp startup_page(context, key, catalog, names, :verify) do
     with :ok <- startup_page(context, key, catalog, names, :namespace),
-         {:ok, _} <- manifests(context, catalog.manifests), do: :ok
+         {:ok, _} <- manifests(context, catalog.manifests),
+         do: :ok
   end
 
   defp reconcile_startup_attempts(context, catalog) do

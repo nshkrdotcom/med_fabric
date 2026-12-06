@@ -4,7 +4,7 @@ Code.require_file("../test/support/source_barrier.exs", __DIR__)
 defmodule MedFabric.Exam.ManifestReadFaultTest do
   # Hot-reloads Storage.Objects and changes the process-wide TZ environment.
   use ExUnit.Case, async: false
-  alias MedFabric.Exam.{AcquisitionManifest, IntegrationFixtures}
+  alias MedFabric.Exam.{AcquisitionManifest, DeviceRootLock, IntegrationFixtures}
   alias MedFabric.SourceBarrier
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
@@ -15,7 +15,7 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
         else: ""
 
     test "bounded FD read refuses #{mutation} at #{point}", %{tmp_dir: root} do
-      context = %{artifact_dir: root}
+      context = manifest_context(root)
       bytes = MedEx.CanonicalJSON.encode(%{"schema" => "fixture", "value" => "original"})
       digest = MedEx.Serialization.sha256(bytes)
       path = AcquisitionManifest.manifest_path(context, "acq", digest)
@@ -55,6 +55,16 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
     end
   end
 
+  defp manifest_context(root) do
+    owner =
+      start_supervised!(
+        {DeviceRootLock,
+         name: nil, root: root, deployment_uuid: "00000000-0000-4000-8000-000000000002"}
+      )
+
+    %{artifact_dir: root, root_owner: owner}
+  end
+
   defp barrier_call(:open), do: ":file.open(path, [:raw, :binary, :read])"
   defp barrier_call(:read), do: ":file.read(fd, stamp.size + 1)"
 
@@ -74,7 +84,7 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
   test "stable FD identity uses POSIX timestamps independently of the local timezone", %{
     tmp_dir: root
   } do
-    context = %{artifact_dir: root}
+    context = manifest_context(root)
     bytes = MedEx.CanonicalJSON.encode(%{"value" => "timezone-independent"})
     digest = MedEx.Serialization.sha256(bytes)
     path = AcquisitionManifest.manifest_path(context, "acq", digest)
