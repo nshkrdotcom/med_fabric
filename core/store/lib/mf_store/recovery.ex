@@ -445,16 +445,29 @@ defmodule MedFabric.Store.Recovery do
   def offline_identity(_), do: {:error, :offline_lane_required}
 
   @doc "Durably block admissions after a confirmed historical integrity contradiction."
-  def block_integrity(%Postgres{} = db) do
+  def block_integrity(%Postgres{} = db, expected_uuid) when is_binary(expected_uuid) do
     S.write(db, fn tx ->
       case S.rows(
              tx,
-             "UPDATE deployment_identity SET recovery_state='blocked',restored_cut_point=pg_current_wal_lsn()::text,reconciliation_digest=NULL WHERE singleton RETURNING deployment_uuid::text,restored_cut_point",
-             []
+             "UPDATE deployment_identity SET recovery_state='blocked',restored_cut_point=pg_current_wal_lsn()::text,reconciliation_digest=NULL WHERE singleton AND revision=3 AND deployment_uuid::text=$1 RETURNING deployment_uuid::text,restored_cut_point",
+             [expected_uuid]
            ) do
-        [[uuid, cut]] -> %{deployment_uuid: uuid, cut_point: cut}
+        [[^expected_uuid, cut]] -> %{deployment_uuid: expected_uuid, cut_point: cut}
         _ -> S.abort(tx, :restore_identity_conflict)
       end
+    end)
+  end
+
+  @doc "Confirm the exact durable blocked identity without submitting another mutation."
+  def confirm_integrity_blocked(%Postgres{} = db, expected_uuid) when is_binary(expected_uuid) do
+    S.write(db, fn tx ->
+      unless S.rows(
+               tx,
+               "SELECT deployment_uuid::text,revision,recovery_state FROM deployment_identity WHERE singleton FOR SHARE",
+               []
+             ) == [[expected_uuid, 3, "blocked"]], do: S.abort(tx, :restore_identity_conflict)
+
+      :ok
     end)
   end
 

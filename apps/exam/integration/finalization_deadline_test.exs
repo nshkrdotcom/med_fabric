@@ -189,6 +189,11 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     assert {:ok, :ok} = Task.await(locker, 2_000)
     assert {:ok, digest} = Task.await(worker, 2_000)
     assert digest == proof.digest
+    assert {:error, :unconfirmed_settlement_result} =
+             S.finish_settlement_work(c.effect_db, id, proof.run_id, {:ok, String.duplicate("0", 64)})
+    assert {:error, :unconfirmed_settlement_result} =
+             S.finish_settlement_work(c.effect_db, id, proof.run_id, {:error, :verification_deadline})
+    assert {:ok, :ok} = S.finish_settlement_work(c.effect_db, id, proof.run_id, {:ok, digest})
 
     assert {:ok, ^digest} =
              IntegrationFixtures.run_owned(fn -> S.promote(c.db, id, proof, now() - 1) end)
@@ -218,6 +223,45 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     end)
     assert {:noreply, retired} = AcquisitionFinalizer.handle_info(:scan, state)
     assert retired.jobs == %{}
+  end
+
+  test "a failed due poll cannot resurrect a successfully retired job", %{tmp_dir: root} do
+    {c, id, _} = frozen(root)
+    token = IntegrationFixtures.arm(c, id)
+    {dead, ref} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^ref, :process, ^dead, :normal}
+    job = %{id: id, token: token, pid: dead, result: {:error, :verification_deadline},
+            down: true, retire_by: now() + 30_000}
+    state = %{context: c, jobs: %{ref => job}, limit: 1, verified_clean: true}
+    anchor = "  def recovery_ids(db) do\n"
+
+    SourceBarrier.with_source(S,
+      [{anchor, anchor <> "    MedFabric.Exam.FinalizationDeadlineTest.fail_due_poll!()\n"}], fn ->
+      assert {:noreply, retired} = AcquisitionFinalizer.handle_info(:scan, state)
+      assert retired.jobs == %{}
+      assert [[nil, "capacity", 0]] = S.rows(c.db,
+        "SELECT settlement_run_id,settlement_failure_class,verification_attempts FROM acquisitions WHERE id=$1", [id])
+      assert {:noreply, ^retired} = AcquisitionFinalizer.handle_info(:scan, retired)
+    end)
+  end
+
+  # Fault injection is confined to this test's separately identified module.
+  def fail_due_poll!, do: raise(DBConnection.ConnectionError, message: "test due-poll refusal")
+
+  test "arm confirmation and retirement cannot clear another token", %{tmp_dir: root} do
+    {c, id, _} = frozen(root)
+    token = IntegrationFixtures.arm(c, id)
+    wrong = S.nonce()
+    assert {:ok, ^token} = S.confirm_settlement_work(c.effect_db, id, token)
+    assert {:error, :settlement_run_changed} = S.confirm_settlement_work(c.effect_db, id, wrong)
+    assert {:error, :settlement_run_changed} =
+             S.finish_settlement_work(c.effect_db, id, wrong, {:error, :verification_deadline})
+    assert {:error, :unconfirmed_settlement_result} =
+             S.finish_settlement_work(c.effect_db, id, token, {:error, {:rollback, :constraint, "23514"}})
+    assert [[^token, "work_started", 0]] = S.rows(c.db,
+      "SELECT settlement_run_id,settlement_failure_class,verification_attempts FROM acquisitions WHERE id=$1", [id])
+    assert {:ok, :ok} = S.finish_settlement_work(c.effect_db, id, token, {:error, :verification_deadline})
+    assert {:error, :settlement_run_changed} = S.confirm_settlement_work(c.effect_db, id, token)
   end
 
   test "a reconciled DOWN job at the limit frees a slot for a different ID in the same scan", %{tmp_dir: root} do

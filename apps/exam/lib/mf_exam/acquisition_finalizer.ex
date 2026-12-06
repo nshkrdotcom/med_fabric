@@ -54,15 +54,20 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     s = %{s | jobs: jobs}
     active = Enum.map(jobs, fn {_, j} -> j.id end)
     free = max(0, s.limit - map_size(jobs))
-    ids = if free > 0, do: S.recovery_ids(effects_db(s.context)), else: []
+    ids = if free > 0, do: due_ids(s), else: []
     s = Enum.reduce(Enum.take(ids -- active, free), s, &launch(&2, &1))
     Process.send_after(self(), :scan, 1_000)
     {:noreply, s}
+  end
+
+  # Only the read-only poll can be retried without knowledge of a new effect.
+  # In particular, never return the pre-retirement state after a failed poll.
+  defp due_ids(s) do
+    S.recovery_ids(effects_db(s.context))
   rescue
     error in [DBConnection.ConnectionError, Postgrex.Error] ->
       LogPrivacy.failure("settlement_scan", error, __STACKTRACE__)
-      Process.send_after(self(), :scan, 1_000)
-      {:noreply, s}
+      []
   end
 
   defp retire_job(context, ref, job, acc, now) do
@@ -71,6 +76,9 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
 
       case S.finish_settlement_work(Context.effects(context), job.id, job.token, job.result) do
         {:ok, :ok} -> acc
+        {:ok, :retired_no_claim} ->
+          LogPrivacy.failure("settlement_retired_no_claim", :commit_unknown)
+          acc
         _ -> keep_job(ref, job, acc, now)
       end
     else
@@ -100,7 +108,10 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
         launch_armed(s, id, token)
 
       {:error, :commit_unknown} ->
-        System.halt(1)
+        case S.confirm_settlement_work(Context.effects(s.context), id, token) do
+          {:ok, ^token} -> launch_armed(s, id, token)
+          _ -> System.halt(1)
+        end
 
       {:error, :durability_policy_violation} ->
         System.halt(1)
@@ -108,6 +119,14 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
       _ ->
         s
     end
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      LogPrivacy.failure("settlement_launch_unknown", error, __STACKTRACE__)
+      System.halt(1)
+  catch
+    :exit, reason ->
+      LogPrivacy.failure("settlement_launch_unknown", reason, __STACKTRACE__)
+      System.halt(1)
   end
 
   defp launch_armed(s, id, token) do

@@ -9,12 +9,12 @@ Package versions below are candidate targets, not a statement of publication.
 
 | Package | Version | Build | Direct ecosystem requirements |
 |---|---|---|---|
-| med_ex | 0.7.0 | Weld: MedCore + MedCapture | None |
-| med_ex_opus | 0.4.0, unchanged production behavior | Direct Mix | None |
-| med_ex_rtc | 0.3.2 | Direct Mix | None |
-| mf_exam | 0.6.0 | Weld: Domain + Store + Interop + Exam | med_ex ~> 0.7.0 |
-| mf_handheld | 0.6.0 | Direct Mix | med_ex ~> 0.7.0 |
-| mf_preview | 0.6.0 | Direct Mix | med_ex ~> 0.7.0; Opus ~> 0.4.0; RTC ~> 0.3.2 |
+| med_ex | 0.7.1 | Weld: MedCore + MedCapture | None |
+| med_ex_opus | 0.4.1, unchanged production behavior | Direct Mix | None |
+| med_ex_rtc | 0.3.3 | Direct Mix | None |
+| mf_exam | 0.6.1 | Weld: Domain + Store + Interop + Exam | med_ex ~> 0.7.1 |
+| mf_handheld | 0.6.1 | Direct Mix | med_ex ~> 0.7.1 |
+| mf_preview | 0.6.1 | Direct Mix | med_ex ~> 0.7.1; Opus ~> 0.4.1; RTC ~> 0.3.3 |
 
 There are six public packages, two Weld artifacts and four direct packages.
 The private projects and the Fabric coordinator are not published packages.
@@ -30,10 +30,10 @@ All existing clinical, recording, receipt, recovery and optional media roles rem
 This source snapshot is **not release-qualified**. Elixir/OTP, PostgreSQL 18,
 real native encoder/RTC/browser runs, generated Weld artifacts and genuine new
 locks must be exercised locally. No new lock, bundle, artifact checksum, release
-receipt, tag or publication has been invented. The unchanged Opus version must
-use its original lock-verified Hex archive; edits to tests or documentation
-do not authorize rebuilding different bytes as version 0.4.0. Only a proved native
-fix permits a 0.4.1 version/requirement change and qualification of that pair.
+receipt, tag or publication has been invented. The coordinated
+release uses a new Opus package identity.
+The original 0.4.0 archive remains immutable; qualify the new 0.4.1 archive
+with genuine locks and native proof. No native behavior change is implied.
 
 ## Choose the operation
 

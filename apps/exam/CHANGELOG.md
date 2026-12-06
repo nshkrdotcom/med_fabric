@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1] - 2026-12-06
+
+- Preserve retired finalizer state across failed due-row polling; require exact
+  work-arm readback before launching after an unknown commit outcome.
+- Qualification of this candidate is pending; prior results do not qualify it.
+
 ## [0.6.0] - 2026-12-05
 
 - Require `med_ex ~> 0.7.0` and compose updated Domain, Store, and Interop

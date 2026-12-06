@@ -15,9 +15,9 @@ defmodule MedFabric.BuildSources do
   def med_ex_dependency(app) when app in @med_ex_apps do
     requirement =
       case app do
-        :med_ex -> "~> 0.7.0"
-        :med_ex_opus -> "~> 0.4.0"
-        :med_ex_rtc -> "~> 0.3.2"
+        :med_ex -> "~> 0.7.1"
+        :med_ex_opus -> "~> 0.4.1"
+        :med_ex_rtc -> "~> 0.3.3"
       end
 
     options = [hex: Atom.to_string(app), repo: "hexpm"]

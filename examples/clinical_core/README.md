@@ -21,7 +21,7 @@ ops/qualify_core_host.sh
 ```
 
 The runner assembles an independent directory containing the three private core
-components and this consumer, resolves the bounded `med_ex ~> 0.7.0` dependency,
+components and this consumer, resolves the bounded `med_ex ~> 0.7.1` dependency,
 compiles without warnings and runs the tests. Its environment can select the
 signed candidate registry during qualification. Preserve the generated lock,
 dependency tree, stdout, versions and registry/archive checksums as evidence.

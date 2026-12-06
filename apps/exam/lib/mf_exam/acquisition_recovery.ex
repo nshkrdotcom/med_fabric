@@ -55,7 +55,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     |> Enum.reduce_while(:ok, fn keys, :ok ->
       case Recovery.artifact_keys_present(context.db, keys) do
         {:ok, true} -> {:cont, :ok}
-        _ -> {:halt, {:error, :unaccounted_acquisition_artifacts}}
+        {:ok, false} -> {:halt, {:error, :unaccounted_acquisition_artifacts}}
+        {:error, _} = error -> {:halt, error}
       end
     end)
   end
@@ -330,8 +331,27 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   @doc "Durably block admissions and stop the service with EX_CONFIG (78) on confirmed integrity contradiction."
   @spec inhibit_on_contradiction!(map(), term()) :: no_return()
   def inhibit_on_contradiction!(context, reason) do
-    _ = Recovery.block_integrity(Context.urgent(context))
-    LogPrivacy.failure("integrity_contradiction_inhibit", reason)
+    outcome =
+      try do
+        with {:ok, uuid} <- GenServer.call(context.root_owner, :deployment_identity, 1_000) do
+          db = Context.urgent(context)
+          case Recovery.block_integrity(db, uuid) do
+            {:ok, %{deployment_uuid: ^uuid}} -> Recovery.confirm_integrity_blocked(db, uuid)
+            {:error, :commit_unknown} -> Recovery.confirm_integrity_blocked(db, uuid)
+            error -> error
+          end
+        end
+      rescue
+        _ -> {:error, :inhibit_unconfirmed}
+      catch
+        :exit, _ -> {:error, :inhibit_unconfirmed}
+      end
+
+    case outcome do
+      {:ok, :ok} -> LogPrivacy.failure("integrity_contradiction_inhibit", reason)
+      _ -> LogPrivacy.failure("integrity_contradiction_inhibit_unconfirmed", reason)
+    end
+
     System.halt(78)
   end
 

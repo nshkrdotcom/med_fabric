@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1] - 2026-12-06
+
+- Align package identity and ecosystem requirements for the coordinated release.
+  No additional production behavior change is claimed for this package.
+- Qualification of this candidate is pending; prior results do not qualify it.
+
 ## [0.6.0] - 2026-12-05
 
 - Require `med_ex ~> 0.7.0`; retain `med_ex_opus ~> 0.4.0` and

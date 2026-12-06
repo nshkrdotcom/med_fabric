@@ -1,5 +1,10 @@
 # Engineering handoff — MedEx 0.7.0 / Med Fabric 0.6.0 reliability candidate
 
+> **2026-12-06 candidate update:** Current coordinated targets are MedEx 0.7.1,
+> Opus 0.4.1, RTC 0.3.3 and Fabric 0.6.1. Historical versions and results below
+> describe the earlier snapshot; they do not qualify this candidate. See 0021
+> and the current release matrix for implementation and qualification status.
+
 ## 1. Executive assessment and release disposition
 
 **Release refused. Partial source implementation; not compiled, runtime tested or qualified.** The current candidate changes bounded canonical decoding, immutable publication, a raw descriptor offset guard, receipt counter handling and operator-stop reserve charging. It retains substantial baseline Store, OTP, recovery, device, FHIR and Preview mechanisms that do not meet the target reliability specification. Do not operate clinically or treat these versions as publishable releases. Historical implementation ledgers and evidence apply to earlier source identities only. No new qualification receipt, dependency lock, database fingerprint, package archive, measured latency or physical approval is claimed.

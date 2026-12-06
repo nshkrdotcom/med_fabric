@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1] - 2026-12-06
+
+- Prepare the coordinated six-package release and align SDK requirements.
+- Improve settlement run-arm readback, sealed candidate identity checks and
+  finalizer polling state preservation; exact parked-run rearm at the Store layer.
+- Qualification of this candidate is pending; prior results do not qualify it.
+
 ## [0.6.0] - 2026-12-05
 
 - Require `med_ex ~> 0.7.0`; adopt bounded `CanonicalJSON.decode/2`, shared

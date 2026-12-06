@@ -1,8 +1,8 @@
 # Exam architecture
 
-Exam 0.6.0 coordinates acquisition v3, clinical authority, SQL and application
+Exam 0.6.1 coordinates acquisition v3, clinical authority, SQL and application
 phases. Its Weld package combines private Domain, Store and Interop. MedEx
-0.7.0 supplies the technical stream, receipt, writer, storage, clock and
+0.7.1 supplies the technical stream, receipt, writer, storage, clock and
 verified-read contracts; Handheld and Preview are independent packages.
 
 For the complete six-package dependency graph, runtime integration and
@@ -103,11 +103,15 @@ index. Exam builds and installs one canonical manifest of at most 64 MiB.
 A single SQL compare-and-set checks the root incarnation, freeze identity and
 digest, phase, exact terminal receipts and exact installed outputs, then writes
 the final manifest reference and `sealed` phase. There is no candidate/staging
-table and no durable transport observation table. Source polling never reruns verification. Automatic verification and known
-resource refusals share one persisted two-attempt budget. Exhaustion after freeze becomes `verification_blocked`, and an
-operator retry must name the same frozen digest. Exhaustion before freeze is
-unavailable settlement: `integrity_blocked` with `settlement_resource_capacity`.
-It cannot enter verification without a frozen input or use a nil-digest retry.
+table and no durable transport observation table. Source polling never reruns verification. Confirmed ordinary resource refusals consume no deterministic repair budget.
+Interrupted started runs back off for 15 then 60 seconds; the third parks
+without changing phase or releasing the active profile. The authorized Store
+rearm requires exact phase and absent frozen input or exact freeze identity and
+digest. The host operator path remains to be completed and qualified. Frozen
+deterministic repair failures have a separate two-attempt budget; exhaustion
+becomes `verification_blocked`, and retry must name the same frozen digest.
+The remaining origin classification is not yet qualified; unknown evidence is
+not a proved integrity contradiction.
 An absolute five-minute deadline quarantines a still running physical owner;
 a late result cannot promote the blocked phase.
 One finalizer coordinator scans durable due work at startup and once per second.

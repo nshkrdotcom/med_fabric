@@ -1,7 +1,7 @@
 # Getting Started
 
-Configure Exam 0.6.0 with Fabric acquisition v3, SQL/artifact revision 3 and
-MedEx 0.7.0. Use the qualified Elixir `~> 1.20`/OTP toolchain, PostgreSQL and
+Configure Exam 0.6.1 with Fabric acquisition v3, SQL/artifact revision 3 and
+MedEx 0.7.1. Use the qualified Elixir `~> 1.20`/OTP toolchain, PostgreSQL and
 a local filesystem with verified exclusive OS locking and durable sync. Create a new dedicated database,
 artifact directory and immutable deployment UUID. Preserve that UUID across
 restores of the same deployment; independent deployments need different UUIDs.
@@ -127,9 +127,12 @@ Resource admission is fail-closed. Unknown filesystem or SQL cleanup retains
 its reservation; a later source request cannot reclaim it merely because a
 socket or coordinator exited. Root trust loss stops the writable VM. Retained
 artifacts count toward quota, and recovery never deletes them automatically.
-For deliberate operator retry, verify cleanup and the unchanged frozen digest
-before calling the current Store retry operation. A retry cannot rewrite source
-facts or manufacture missing authority.
+For deliberate operator retry, verify root custody and physical cleanup before
+calling the Store retry operation. Frozen verification-blocked rows require the
+unchanged digest; parked pending/finalizing rows require the exact phase and
+absent frozen input or exact freeze identity/digest. The host action is still
+pending implementation and qualification. A retry cannot rewrite source facts
+or manufacture missing authority.
 
 The production application contains no environment-controlled fault barriers.
 The strict fault lane constructs a separately identified in-memory qualification

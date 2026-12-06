@@ -5,12 +5,12 @@ contents and API integration for the six coordinated release candidates:
 
 | Package | Version | Artifact owner |
 |---|---|---|
-| med_ex | 0.7.0 | Weld prepared SDK |
-| med_ex_opus | 0.4.0 | Direct Mix provider |
-| med_ex_rtc | 0.3.2 | Direct Mix provider |
-| mf_exam | 0.6.0 | Weld-composed clinical host |
-| mf_handheld | 0.6.0 | Direct Mix client |
-| mf_preview | 0.6.0 | Direct Mix sidecar |
+| med_ex | 0.7.1 | Weld prepared SDK |
+| med_ex_opus | 0.4.1 | Direct Mix provider |
+| med_ex_rtc | 0.3.3 | Direct Mix provider |
+| mf_exam | 0.6.1 | Weld-composed clinical host |
+| mf_handheld | 0.6.1 | Direct Mix client |
+| mf_preview | 0.6.1 | Direct Mix sidecar |
 
 Copy this directory to a directory outside both repositories. Resolve it against
 the authenticated signed candidate registry during qualification, then against

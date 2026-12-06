@@ -328,6 +328,42 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     assert [[frozen.digest]] == S.rows(c.db, "SELECT digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [bind.id])
   end
 
+  for frozen? <- [false, true] do
+    test "parked settlement requires exact authorized identity (frozen=#{frozen?})", %{tmp_dir: root} do
+      c = IntegrationFixtures.context(root)
+      {bind, _} = IntegrationFixtures.device(c, "plx_spot_check")
+      final = %{"count" => "0", "digest" => AcquisitionManifest.inventory_digest([])}
+      assert {:ok, _} = AcquisitionManifest.finish(c, bind, final)
+      {phase, identity} =
+        if unquote(frozen?) do
+          {:ok, frozen} = IntegrationFixtures.freeze_fixture(c, bind.id)
+          {"finalizing", {frozen.freeze_id, frozen.digest}}
+        else
+          {"settlement_pending", :no_frozen_input}
+        end
+
+      # No task is launched here. The test exercises SQL normalization after
+      # positively absent workers, not a physical crash/recovery qualification.
+      for n <- 1..3 do
+        _ = IntegrationFixtures.arm(c, bind.id)
+        assert :ok = S.recover_interrupted_runs(c.effect_db)
+        if n < 3, do: IntegrationFixtures.make_due(c, bind.id)
+      end
+
+      assert [[^phase, "operator_retry_required", 3, 0, nil, nil]] = S.rows(c.db,
+        "SELECT state,settlement_failure_class,settlement_failures,verification_attempts,settlement_run_id,settlement_next_due_at FROM acquisitions WHERE id=$1", [bind.id])
+      exact = {:parked, phase, identity}
+      assert {:error, :unauthorized} = S.retry_verification(c.db, "encounter", bind.id, "patient", exact)
+      assert {:error, :retry_denied} = S.retry_verification(c.db, "encounter", bind.id, "clinician", nil)
+      assert {:error, :retry_denied} = S.retry_verification(c.db, "encounter", bind.id, "clinician", {:parked, phase, :wrong})
+      assert {:ok, :ok} = S.retry_verification(c.db, "encounter", bind.id, "clinician", exact)
+      assert {:error, :retry_denied} = S.retry_verification(c.db, "encounter", bind.id, "clinician", exact)
+      assert [[^phase, nil, 0, 0, nil, true]] = S.rows(c.db,
+        "SELECT state,settlement_failure_class,settlement_failures,verification_attempts,settlement_run_id,settlement_next_due_at<=clock_timestamp() FROM acquisitions WHERE id=$1", [bind.id])
+      assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
+    end
+  end
+
   test "retired journals require a new generation and are never opened writable again", %{
     tmp_dir: root
   } do

@@ -1,6 +1,6 @@
 # Getting started
 
-Configure an installed `mf_handheld ~> 0.6.0` application against the matching
+Configure an installed `mf_handheld ~> 0.6.1` application against the matching
 revision-3 Exam host. A development checkout selects MedEx through the repository's single
 `.mix_sources.json` mechanism. Published package dependencies remain normal,
 bounded Hex requirements.

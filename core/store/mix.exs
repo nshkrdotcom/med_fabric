@@ -5,12 +5,12 @@ defmodule MedFabric.Store.MixProject do
   use Mix.Project
 
   @version Path.join(__DIR__, "VERSION") |> File.read!() |> String.trim()
-  @release_version "0.6.0"
+  @release_version "0.6.1"
   @source_url "https://github.com/nshkrdotcom/med_fabric"
 
   def project do
     defaults = [
-      {:med_ex, "~> 0.7.0"},
+      {:med_ex, "~> 0.7.1"},
       {:mf_domain, path: "../domain"},
       {:postgrex, "~> 0.23.0"},
       {:db_connection, "~> 2.10.3"},

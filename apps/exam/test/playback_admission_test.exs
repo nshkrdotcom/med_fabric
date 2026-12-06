@@ -80,6 +80,21 @@ defmodule MedFabric.Exam.PlaybackAdmissionTest do
     GenServer.stop(owner)
   end
 
+  test "verification slot cannot retire with an outstanding physical scope", %{root: root} do
+    {:ok, owner} = start_owner(root)
+    assert :ok = DeviceRootLock.verification_slot(owner, "job")
+    assert {:ok, proof} = RootAuthority.request(owner, root)
+    assert {:ok, scope} = RootAuthority.begin_consumer(owner, root, proof, :write)
+    assert {:error, :verification_cleanup_unknown} = DeviceRootLock.verification_done(owner, "job")
+    assert %{owner: pid} = :sys.get_state(owner).jobs["job"]
+    assert pid == self()
+    assert Map.has_key?(:sys.get_state(owner).scopes, scope)
+    assert :ok = RootAuthority.finish_consumer(owner, scope, :completed)
+    assert :ok = DeviceRootLock.verification_done(owner, "job")
+    assert :sys.get_state(owner).jobs == %{}
+    GenServer.stop(owner)
+  end
+
   test "shutdown consumes a release while the keep-alive reader stays alive", %{root: root} do
     {:ok, owner} = start_owner(root)
     {reader, token} = holder(owner)

@@ -1,8 +1,8 @@
 # Getting started
 
-Install `{:mf_preview, "~> 0.6.0"}` into a separate OS BEAM release. Use the
-coordinated revision-3 versions: MedEx 0.7.0, Opus 0.4.0, RTC 0.3.2, and
-Exam/Handheld/Preview 0.6.0. Record exact locks and archive checksums for
+Install `{:mf_preview, "~> 0.6.1"}` into a separate OS BEAM release. Use the
+coordinated revision-3 versions: MedEx 0.7.1, Opus 0.4.1, RTC 0.3.3, and
+Exam/Handheld/Preview 0.6.1. Record exact locks and archive checksums for
 qualification. Preview is built directly from
 `apps/preview` using Mix and compiles the pinned native codec through its direct
 provider dependency.

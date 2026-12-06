@@ -1,5 +1,10 @@
 # Reliability obligation ledger — partial candidate
 
+> **2026-12-06 candidate update:** Current coordinated targets are MedEx 0.7.1,
+> Opus 0.4.1, RTC 0.3.3 and Fabric 0.6.1. Historical versions and results below
+> describe the earlier snapshot; they do not qualify this candidate. See 0021
+> and the current release matrix for implementation and qualification status.
+
 Release blocked. This ledger inventories the complete obligation identifiers from the normative specification in `reliability_specification/`; it does not assert that the complete specification has been reviewed or implemented. Existing baseline mechanisms are not counted as new closure. Every runtime acceptance case is NOT RUN for this candidate.
 
 Status terms: **Incomplete** means required source or proof is not established; **Implemented; runtime verification pending** is used only for narrow changed behavior, not the whole obligation. Physical and empirical evidence is blocked by unavailable qualified equipment/runtime. No case is marked passed.

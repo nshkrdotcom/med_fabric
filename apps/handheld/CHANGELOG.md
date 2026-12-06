@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1] - 2026-12-06
+
+- Align package identity and ecosystem requirements for the coordinated release.
+  No additional production behavior change is claimed for this package.
+- Qualification of this candidate is pending; prior results do not qualify it.
+
 ## [0.6.0] - 2026-12-05
 
 - Require `med_ex ~> 0.7.0` and adopt shared `MedEx.Storage.RootLock` custody.
@@ -134,7 +140,7 @@ All notable changes to `mf_handheld` will be documented in this file.
 
 [0.4.0]: https://github.com/nshkrdotcom/med_fabric/compare/mf_handheld-v0.3.0...mf_handheld-v0.4.0
 
-## Unreleased 0.5.0 capture candidate
+## Historical 0.5.0 capture candidate notes (undated)
 
 - Keep the acquisition v3 wire, MBQ1 spool and nine-field receipt unchanged.
 - Bound connection, upgrade, open and reply acceptance by one Session-owned

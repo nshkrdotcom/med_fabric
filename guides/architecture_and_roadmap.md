@@ -1,5 +1,10 @@
 # Architecture and ownership
 
+> **2026-12-06 candidate update:** Current coordinated targets are MedEx 0.7.1,
+> Opus 0.4.1, RTC 0.3.3 and Fabric 0.6.1. Historical versions and results below
+> describe the earlier snapshot; they do not qualify this candidate. See 0021
+> and the current release matrix for implementation and qualification status.
+
 Exam coordinates acquisition and clinical workflows under authenticated
 authority. Domain determines native validity and constructs decision plans;
 Store owns SQL transactions and durable identities with explicit database or

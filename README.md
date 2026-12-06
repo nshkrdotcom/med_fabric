@@ -23,7 +23,7 @@ delivery. Browser microphone and paired audio/ECG share one recording path;
 PLX spot checks retain discrete measurement events, and manual pulse entry
 produces evidence for a separate clinician decision.
 
-> **Current contracts.** Med Fabric 0.6.0 pairs with MedEx 0.7.0. Capture
+> **Current contracts.** Med Fabric 0.6.1 pairs with MedEx 0.7.1. Capture
 > storage, stream indexes, root markers and acquisition manifests use revision 4;
 > acquisition wire, receipts, SQL and immutable source spool remain revision 3.
 > Fresh capture roots are required; no earlier storage reader or automatic
@@ -33,12 +33,12 @@ produces evidence for a separate clinician decision.
 
 | Public package | Version | Construction | Purpose | Registry / docs |
 |---|---|---|---|---|
-| mf_exam | 0.6.0 | Weld composition | Clinical host with private Domain, Store and Interop | [Hex](https://hex.pm/packages/mf_exam) / [HexDocs](https://hexdocs.pm/mf_exam/) |
-| mf_handheld | 0.6.0 | Direct Mix | Device source, bounded durable spool and uploader | [Hex](https://hex.pm/packages/mf_handheld) / [HexDocs](https://hexdocs.pm/mf_handheld/) |
-| mf_preview | 0.6.0 | Direct Mix | Optional isolated Opus/WebRTC monitoring | [Hex](https://hex.pm/packages/mf_preview) / [HexDocs](https://hexdocs.pm/mf_preview/) |
+| mf_exam | 0.6.1 | Weld composition | Clinical host with private Domain, Store and Interop | [Hex](https://hex.pm/packages/mf_exam) / [HexDocs](https://hexdocs.pm/mf_exam/) |
+| mf_handheld | 0.6.1 | Direct Mix | Device source, bounded durable spool and uploader | [Hex](https://hex.pm/packages/mf_handheld) / [HexDocs](https://hexdocs.pm/mf_handheld/) |
+| mf_preview | 0.6.1 | Direct Mix | Optional isolated Opus/WebRTC monitoring | [Hex](https://hex.pm/packages/mf_preview) / [HexDocs](https://hexdocs.pm/mf_preview/) |
 
-Exam and Handheld require `med_ex ~> 0.7.0` and no media providers. Preview requires
-the base and concrete `med_ex_opus ~> 0.4.0`/`med_ex_rtc ~> 0.3.2`. Domain, Store
+Exam and Handheld require `med_ex ~> 0.7.1` and no media providers. Preview requires
+the base and concrete `med_ex_opus ~> 0.4.1`/`med_ex_rtc ~> 0.3.3`. Domain, Store
 and Interop are private source components of the Exam artifact, never public
 packages. Exactly two Weld artifacts and four direct Mix packages span both repos.
 

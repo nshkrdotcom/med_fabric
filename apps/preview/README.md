@@ -11,16 +11,16 @@
   <a href="https://hexdocs.pm/mf_preview/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_preview HexDocs documentation" /></a>
 </p>
 
-> **Release note.** `mf_preview` 0.6.0 pairs the isolated monitoring,
-> capability-grant, and fail-stop media-cleanup contracts with MedEx 0.7.0,
-> `med_ex_opus` 0.4.0, and `med_ex_rtc` 0.3.2. These core interfaces are
+> **Release note.** `mf_preview` 0.6.1 pairs the isolated monitoring,
+> capability-grant, and fail-stop media-cleanup contracts with MedEx 0.7.1,
+> `med_ex_opus` 0.4.1, and `med_ex_rtc` 0.3.3. These core interfaces are
 > settling, though targeted refinements may still occur as operational
 > experience grows.
 
-`mf_preview` 0.6.0 provides optional, lossy live monitoring of an examination.
+`mf_preview` 0.6.1 provides optional, lossy live monitoring of an examination.
 Run it in a separate OS BEAM without access to clinical databases, evidence
-roots or source queues. It uses `med_ex_opus ~> 0.4.0` for encoding,
-`med_ex_rtc ~> 0.3.2` for WebRTC and `med_ex ~> 0.7.0` for technical contracts.
+roots or source queues. It uses `med_ex_opus ~> 0.4.1` for encoding,
+`med_ex_rtc ~> 0.3.3` for WebRTC and `med_ex ~> 0.7.1` for technical contracts.
 It has no recording authority.
 
 ## Runtime and authority

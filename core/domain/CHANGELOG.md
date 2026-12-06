@@ -1,5 +1,10 @@
 # Domain changelog
 
+## [0.6.1] - 2026-12-06
+
+- Align the private component with the coordinated 0.6.1 package identities.
+- Local source and installed qualification remain pending.
+
 ## [0.6.0] - 2026-12-05
 
 - Align private source component with `mf_exam` 0.6.0 and `med_ex ~> 0.7.0`.

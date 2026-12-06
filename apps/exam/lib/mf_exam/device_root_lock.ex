@@ -424,7 +424,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
       Map.has_key?(s.consumers, owner) or
         Enum.any?(s.scopes, fn {_, v} -> v.owner == owner end) or
         Enum.any?(s.gates, fn {_, v} -> v.owner == owner end) or
-        Enum.any?(s.resources, fn {_, v} -> v.owner == owner end)
+        Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
+        Enum.any?(s.openings, fn {_, v} -> v.owner == owner or v.caller == owner end)
 
     {:reply, is_nil(s.jobs[id]) and not tracked and not Process.alive?(owner), s}
   end
@@ -447,20 +448,35 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def handle_call({:verification_done, id}, {owner, _}, s) do
     case s.jobs[id] do
       %{owner: ^owner, ref: ref} ->
-        Process.demonitor(ref, [:flush])
-        if consumer_ref = s.consumers[owner], do: Process.demonitor(consumer_ref, [:flush])
+        obligations =
+          Enum.any?(s.scopes, fn {_, v} -> v.owner == owner end) or
+            Enum.any?(s.gates, fn {_, v} -> v.owner == owner end) or
+            Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
+            Enum.any?(s.openings, fn {_, v} -> v.owner == owner or v.caller == owner end)
 
-        {:reply, :ok,
-         %{
-           s
-           | jobs: Map.delete(s.jobs, id),
-             consumers: Map.delete(s.consumers, owner),
-             allocation_epoch: s.allocation_epoch + 1
-         }}
+        if obligations do
+          {:reply, {:error, :verification_cleanup_unknown}, s}
+        else
+          Process.demonitor(ref, [:flush])
+          if consumer_ref = s.consumers[owner], do: Process.demonitor(consumer_ref, [:flush])
+
+          {:reply, :ok,
+           %{
+             s
+             | jobs: Map.delete(s.jobs, id),
+               consumers: Map.delete(s.consumers, owner),
+               allocation_epoch: s.allocation_epoch + 1
+           }}
+        end
 
       _ ->
         {:reply, {:error, :verification_owner_required}, s}
     end
+  end
+
+  def handle_call(:deployment_identity, _, s) do
+    assert_root_trusted!(s)
+    {:reply, {:ok, s.uuid}, s}
   end
 
   def handle_call({:med_ex_root_ownership, path}, _, s) do

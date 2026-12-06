@@ -1,66 +1,66 @@
 {
   "schema": "medfabric.release.v2",
-  "date": "2026-12-05",
+  "date": "2026-12-06",
   "api_revision": 3,
   "docset_revision": 6,
   "status": "partial reliability implementation; release blocked; runtime and installed qualification pending",
   "packages": [
     {
       "name": "med_ex",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "repository": "med_ex",
       "path": ".",
       "build": "weld",
-      "requirement": "~> 0.7.0",
+      "requirement": "~> 0.7.1",
       "dependencies": []
     },
     {
       "name": "med_ex_opus",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "repository": "med_ex",
       "path": "extensions/med_ex_opus",
       "build": "mix",
-      "requirement": "~> 0.4.0",
+      "requirement": "~> 0.4.1",
       "dependencies": []
     },
     {
       "name": "med_ex_rtc",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "repository": "med_ex",
       "path": "extensions/med_ex_rtc",
       "build": "mix",
-      "requirement": "~> 0.3.2",
+      "requirement": "~> 0.3.3",
       "dependencies": []
     },
     {
       "name": "mf_exam",
-      "version": "0.6.0",
+      "version": "0.6.1",
       "repository": "med_fabric",
       "path": "apps/exam",
       "build": "weld",
-      "requirement": "~> 0.6.0",
+      "requirement": "~> 0.6.1",
       "dependencies": [
         "med_ex"
       ]
     },
     {
       "name": "mf_handheld",
-      "version": "0.6.0",
+      "version": "0.6.1",
       "repository": "med_fabric",
       "path": "apps/handheld",
       "build": "mix",
-      "requirement": "~> 0.6.0",
+      "requirement": "~> 0.6.1",
       "dependencies": [
         "med_ex"
       ]
     },
     {
       "name": "mf_preview",
-      "version": "0.6.0",
+      "version": "0.6.1",
       "repository": "med_fabric",
       "path": "apps/preview",
       "build": "mix",
-      "requirement": "~> 0.6.0",
+      "requirement": "~> 0.6.1",
       "dependencies": [
         "med_ex",
         "med_ex_opus",

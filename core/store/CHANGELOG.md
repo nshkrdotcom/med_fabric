@@ -1,5 +1,11 @@
 # Store changelog
 
+## [0.6.1] - 2026-12-06
+
+- Check sealed candidate identity and exact run-arm/promotion readback.
+- Guard parked rearm and retired settlement updates against stale run tokens.
+- Local source and installed qualification remain pending.
+
 ## [0.6.0] - 2026-12-05
 
 - Align private source component with `mf_exam` 0.6.0 and `med_ex ~> 0.7.0`.

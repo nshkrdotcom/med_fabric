@@ -11,14 +11,14 @@
   <a href="https://hexdocs.pm/mf_handheld/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_handheld HexDocs documentation" /></a>
 </p>
 
-> **Release note.** `mf_handheld` 0.6.0 pairs the revision-3 spool, custody,
-> receipt, and upload contracts with MedEx 0.7.0. These core interfaces are
+> **Release note.** `mf_handheld` 0.6.1 pairs the revision-3 spool, custody,
+> receipt, and upload contracts with MedEx 0.7.1. These core interfaces are
 > settling, though targeted refinements may still occur as operational
 > experience grows.
 
-`mf_handheld` 0.6.0 is a reference device application that records source data
+`mf_handheld` 0.6.1 is a reference device application that records source data
 in immutable local queues and uploads it to Exam over authenticated TLS. Build
-it directly with Mix; its runtime dependencies are `med_ex ~> 0.7.0` and Gun.
+it directly with Mix; its runtime dependencies are `med_ex ~> 0.7.1` and Gun.
 The paired acoustic/ECG and PLX spot-check fixtures exercise software behavior,
 not physical-device calibration or clinical readiness.
 
@@ -41,7 +41,7 @@ persistence. This package installs no Opus, RTC, database or clinical authority.
 ## Run
 
 ```elixir
-{:mf_handheld, "~> 0.6.0"}
+{:mf_handheld, "~> 0.6.1"}
 ```
 
 ```sh

@@ -28,13 +28,13 @@ def files(root):
         x in {'.git', '_build', 'deps', '__pycache__', 'node_modules'}
         for x in p.relative_to(root).parts))
 
-expected = {'med_ex': '0.7.0', 'med_ex_opus': '0.4.0', 'med_ex_rtc': '0.3.2',
-            'mf_exam': '0.6.0', 'mf_handheld': '0.6.0', 'mf_preview': '0.6.0'}
-versions = [(a.sdk/'VERSION', '0.7.0'),
-            (a.sdk/'extensions/med_ex_opus/VERSION', '0.4.0'),
-            (a.sdk/'extensions/med_ex_rtc/VERSION', '0.3.2'),
-            (a.fabric/'VERSION', '0.6.0')]
-versions += [(a.fabric/d/'VERSION', '0.6.0') for d in (
+expected = {'med_ex': '0.7.1', 'med_ex_opus': '0.4.1', 'med_ex_rtc': '0.3.3',
+            'mf_exam': '0.6.1', 'mf_handheld': '0.6.1', 'mf_preview': '0.6.1'}
+versions = [(a.sdk/'VERSION', '0.7.1'),
+            (a.sdk/'extensions/med_ex_opus/VERSION', '0.4.1'),
+            (a.sdk/'extensions/med_ex_rtc/VERSION', '0.3.3'),
+            (a.fabric/'VERSION', '0.6.1')]
+versions += [(a.fabric/d/'VERSION', '0.6.1') for d in (
     'apps/exam', 'apps/handheld', 'apps/preview', 'core/domain', 'core/store', 'core/interop')]
 for path, version in versions:
     report('PASS' if path.is_file() and path.read_text().strip() == version else 'FAIL',
@@ -51,7 +51,7 @@ for r, matrix in zip(roots, matrices):
 report('PASS' if matrices[0] == matrices[1] else 'FAIL', 'release matrix equality')
 for d in ('apps/exam', 'apps/handheld', 'apps/preview', 'core/domain', 'core/store'):
     path = a.fabric/d/'mix.exs'
-    report('PASS' if '~> 0.7.0' in path.read_text() else 'FAIL', d+' SDK requirement')
+    report('PASS' if '~> 0.7.1' in path.read_text() else 'FAIL', d+' SDK requirement')
 result = subprocess.run([sys.executable, str(a.fabric/'ops/verify_asset_hashes.py')],
                         capture_output=True, text=True)
 report('PASS' if result.returncode == 0 else 'FAIL', 'Exam asset revision and pins', result.stdout.strip() or result.stderr.strip())

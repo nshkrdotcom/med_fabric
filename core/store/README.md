@@ -1,6 +1,6 @@
 # Private native Store
 
-`mf_store` 0.6.0 is a private source component of public `mf_exam` 0.6.0. It
+`mf_store` 0.6.1 is a private source component of public `mf_exam` 0.6.1. It
 maintains clinical authority, immutable native evidence and external-effect
 accounting in PostgreSQL. Reusable operations receive an explicit database or
 transaction handle.

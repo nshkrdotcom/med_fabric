@@ -59,6 +59,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   @doc "Freeze the bounded finalization input inside the settlement transaction."
   defdelegate freeze(tx, s), to: Settlement
   defdelegate begin_settlement_work(db, id, run_id), to: Settlement
+  defdelegate confirm_settlement_work(db, id, run_id), to: Settlement
   defdelegate assert_run!(tx, id, run_id), to: Settlement
   defdelegate begin_verification(db, id, run_id, deadline), to: Settlement
   defdelegate finish_settlement_work(db, id, run_id, result), to: Settlement
