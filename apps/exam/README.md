@@ -11,9 +11,10 @@
   <a href="https://hexdocs.pm/mf_exam/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_exam HexDocs documentation" /></a>
 </p>
 
-> **Current contracts.** The `mf_exam` candidate is 0.6.0. Physical capture, stream indexes,
-> root markers and manifests use revision 4. Acquisition wire, receipt, SQL and
-> source spool contracts remain revision 3; no earlier storage reader is shipped.
+> **Current contracts.** `mf_exam` 0.6.0 pairs with MedEx 0.7.0. Physical
+> capture, stream indexes, root markers and manifests use revision 4.
+> Acquisition wire, receipt, SQL and source spool contracts remain revision 3;
+> no earlier storage reader is shipped.
 
 `mf_exam` 0.6.0 is the Phoenix/LiveView application for authenticated examination
 acquisition, evidence verification, clinical review and delivery of accepted

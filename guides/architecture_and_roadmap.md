@@ -1,7 +1,5 @@
 # Architecture and ownership
 
-> **Reliability candidate status:** partial source implementation only. Release is blocked; compilation and qualification are not established. See the Fabric `ENGINEERING_HANDOFF.md` and `guides/reliability_implementation_status.md`. Historical assessments below are not evidence for this candidate.
-
 Exam coordinates acquisition and clinical workflows under authenticated
 authority. Domain determines native validity and constructs decision plans;
 Store owns SQL transactions and durable identities with explicit database or

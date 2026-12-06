@@ -1,7 +1,5 @@
 <p align="center"><img src="assets/med_fabric.svg" width="200" alt="Med Fabric" /></p>
 
-> **Reliability candidate status:** partial source implementation only. Release is blocked; compilation and qualification are not established. See the Fabric `ENGINEERING_HANDOFF.md` and `guides/reliability_implementation_status.md`. Historical assessments below are not evidence for this candidate.
-
 # Med Fabric
 
 <p align="center">
@@ -23,15 +21,15 @@ delivery. Browser microphone and paired audio/ECG share one recording path;
 PLX spot checks retain discrete measurement events, and manual pulse entry
 produces evidence for a separate clinician decision.
 
-> **Current candidate contracts.** The three Fabric package targets are 0.6.0,
-> using MedEx 0.7.0. Capture storage, stream indexes, root markers and acquisition
-> manifests use revision 4; acquisition wire, receipts, SQL and immutable source
-> spool remain revision 3. Fresh capture roots are required; no earlier storage
-> reader or automatic migration is provided.
+> **Current contracts.** Med Fabric 0.6.0 pairs with MedEx 0.7.0. Capture
+> storage, stream indexes, root markers and acquisition manifests use revision 4;
+> acquisition wire, receipts, SQL and immutable source spool remain revision 3.
+> Fresh capture roots are required; no earlier storage reader or automatic
+> migration is provided.
 
 ## Packages
 
-| Public package | Target version | Construction | Purpose | Registry / docs |
+| Public package | Version | Construction | Purpose | Registry / docs |
 |---|---|---|---|---|
 | mf_exam | 0.6.0 | Weld composition | Clinical host with private Domain, Store and Interop | [Hex](https://hex.pm/packages/mf_exam) / [HexDocs](https://hexdocs.pm/mf_exam/) |
 | mf_handheld | 0.6.0 | Direct Mix | Device source, bounded durable spool and uploader | [Hex](https://hex.pm/packages/mf_handheld) / [HexDocs](https://hexdocs.pm/mf_handheld/) |
@@ -50,10 +48,11 @@ Exam authenticates devices and patients at the transport boundary and
 authorizes each immutable checkpoint group under `medfabric.acquisition.v3`.
 Staging requires no SQL or filesystem mutation. A short transaction authorizes
 one exact effect, storage commits after every SQL lock is released, and a second
-short transaction projects the durable receipt. Current authority and connection
-incarnation are checked again before acknowledgment. Separate control and effect
-pools, with root-owned permits before checkout, reserve control capacity. Unknown filesystem or database outcomes retire
-the writer; recovery requires proof that outstanding effects have stopped.
+short transaction projects the durable receipt. Current authority and connection incarnation are checked again before
+acknowledgment. Typed ordinary, urgent, and effect PostgreSQL lanes enforce
+session durability and encounter-first row locking without SQL shadow permits.
+Unknown filesystem or database outcomes retire the writer; recovery requires
+proof that outstanding effects have stopped.
 Browser buffers are confined to the current page, with no offline continuity
 claim after page loss.
 
