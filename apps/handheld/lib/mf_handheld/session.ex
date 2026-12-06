@@ -122,7 +122,7 @@ defmodule MedFabric.Handheld.Session do
 
   def run(config, profile) do
     unless profile in ["paired_exam", "plx_spot_check"],
-      do: raise(ArgumentError, "invalid Handheld profile")
+      do: raise(Diagnostics.PermanentError, "invalid Handheld profile")
 
     :ok = validate_config(config)
     root = Path.join(config["spool_root"], config["acquisition"])
@@ -142,7 +142,7 @@ defmodule MedFabric.Handheld.Session do
 
           {:error, {reason, _child}}
           when reason in [:corrupt_spool, :incompatible_spool, :unsafe_spool_root] ->
-            raise ArgumentError, "invalid spool namespace"
+            raise Diagnostics.PermanentError, "invalid spool namespace"
 
           {:error, reason} ->
             exit(reason)
@@ -185,7 +185,7 @@ defmodule MedFabric.Handheld.Session do
          {:ok, _} <- Transport.validate_config(config) do
       :ok
     else
-      _ -> raise ArgumentError, "invalid Handheld configuration"
+      _ -> raise Diagnostics.PermanentError, "invalid Handheld configuration"
     end
   end
 
@@ -204,19 +204,20 @@ defmodule MedFabric.Handheld.Session do
     existing = File.ls!(root) -- ["spool.lock", "namespace.json"]
 
     if saved == :missing and existing != [],
-      do: raise(ArgumentError, "source artifacts without prepared identity")
+      do: raise(Diagnostics.PermanentError, "source artifacts without prepared identity")
 
     boot = if saved == :missing, do: Transport.operation_id(), else: saved["boot"]
-    unless ContractRules.id?(boot), do: raise(ArgumentError, "invalid prepared boot")
+    unless ContractRules.id?(boot), do: raise(Diagnostics.PermanentError, "invalid prepared boot")
     invocation = config |> Map.merge(%{"boot" => boot, "profile" => profile, "spool" => root})
     sources = if profile == "paired_exam", do: Paired.sources(invocation), else: %{}
-    :ok = preflight(invocation, sources)
+    unless preflight(invocation, sources) == :ok,
+      do: raise(Diagnostics.PermanentError, "invalid source configuration")
 
     identity = source_identity(invocation, sources)
     digest = Serialization.digest(identity)
 
     if saved != :missing and saved !== identity,
-      do: raise(ArgumentError, "spool identity mismatch")
+      do: raise(Diagnostics.PermanentError, "spool identity mismatch")
 
     origin = source_origin(marker, boot, digest, existing)
 
@@ -268,7 +269,7 @@ defmodule MedFabric.Handheld.Session do
 
   defp source_origin(:missing, _boot, _digest, existing) do
     if existing -- ["identity.json", "result.json"] != [],
-      do: raise(ArgumentError, "source artifacts without start witness")
+      do: raise(Diagnostics.PermanentError, "source artifacts without start witness")
 
     nil
   end
@@ -282,11 +283,11 @@ defmodule MedFabric.Handheld.Session do
        when map_size(marker) == 3 do
     case Serialization.parse_uint64(origin) do
       {:ok, at} when at > 0 -> at
-      _ -> raise ArgumentError, "invalid source origin"
+      _ -> raise Diagnostics.PermanentError, "invalid source origin"
     end
   end
 
-  defp source_origin(_, _, _, _), do: raise(ArgumentError, "spool source marker mismatch")
+  defp source_origin(_, _, _, _), do: raise(Diagnostics.PermanentError, "spool source marker mismatch")
 
   defp read_prepared(path) do
     case File.lstat(path) do
@@ -299,11 +300,11 @@ defmodule MedFabric.Handheld.Session do
                MedEx.CanonicalJSON.decode(bytes, MedEx.CanonicalJSON.limits(16_384, 512)) do
           value
         else
-          _ -> raise ArgumentError, "invalid prepared spool metadata"
+          _ -> raise Diagnostics.PermanentError, "invalid prepared spool metadata"
         end
 
       _ ->
-        raise ArgumentError, "unsafe prepared spool metadata"
+        raise Diagnostics.PermanentError, "unsafe prepared spool metadata"
     end
   end
 
@@ -1495,33 +1496,39 @@ end
 
 defmodule MedFabric.Handheld.CLI do
   @moduledoc "Run a configured synthetic/reference paired or PLX acquisition."
-  alias MedFabric.Handheld.{Session, Tasks}
+  alias MedFabric.Handheld.{Diagnostics, Session, Tasks}
 
   def main(args) do
-    {options, _, []} =
-      OptionParser.parse(Enum.reject(args, &(&1 == "--")),
-        strict: [config: :string, scenario: :string]
-      )
+    case invocation(args) do
+      {:ok, config, profile} ->
+        task = Task.Supervisor.async_nolink(Tasks, fn -> Session.run(config, profile) end)
 
-    config = File.read!(Keyword.fetch!(options, :config)) |> JSON.decode!()
+        case Task.yield(task, :infinity) do
+          {:ok, %{"status" => "complete"}} -> IO.puts("Synthetic acquisition sealed")
+          {:ok, report} -> fail(Diagnostics.exit_status(report))
+          {:exit, reason} -> fail(Diagnostics.exit_status(reason))
+        end
 
-    task =
-      Task.Supervisor.async_nolink(Tasks, fn ->
-        Session.run(config, Keyword.fetch!(options, :scenario))
-      end)
-
-    case Task.await(task, :infinity) do
-      %{"status" => "complete"} ->
-        IO.puts("Synthetic acquisition sealed")
-
-      %{"status" => "interrupted", "failure" => failure} ->
-        IO.puts(
-          :stderr,
-          "Acquisition interrupted; retained source requires reconciliation: #{failure}"
-        )
-
-        Logger.flush()
-        System.halt(1)
+      {:error, :invalid_configuration} -> fail(78)
     end
+  end
+
+  defp invocation(args) do
+    with {options, [], []} <- OptionParser.parse(Enum.reject(args, &(&1 == "--")),
+           strict: [config: :string, scenario: :string]),
+         path when is_binary(path) <- options[:config],
+         profile when profile in ~w(paired_exam plx_spot_check) <- options[:scenario],
+         {:ok, bytes} <- File.read(path),
+         {:ok, config} when is_map(config) <- JSON.decode(bytes) do
+      {:ok, config, profile}
+    else
+      _ -> {:error, :invalid_configuration}
+    end
+  end
+
+  defp fail(status) do
+    IO.puts(:stderr, "Acquisition stopped; retained source requires reconciliation")
+    Logger.flush()
+    System.halt(status)
   end
 end

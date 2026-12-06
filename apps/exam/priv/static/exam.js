@@ -196,7 +196,7 @@ const DeviceMonitor={
 };
 // Persist only the opaque request key, never evidence or a submission queue.
 const ManualPulse={mounted(){
- const storageKey="mf-manual-pulse-request";
+ const storageKey="mf-manual-pulse-request:"+JSON.stringify([this.el.dataset.encounter,this.el.dataset.actor]);
  const button=this.el.querySelector("button"),output=this.el.querySelector("output");
  let key=null,busy=false;
  const status=(text,disabled)=>{output.textContent=text;button.disabled=disabled;busy=disabled;};
@@ -216,5 +216,24 @@ const ManualPulse={mounted(){
  };
 },reconnected(){this.lookup();},disconnected(){this.el.querySelector("button").disabled=true;}};
 const NativeReview={mounted(){this.requestId=crypto.randomUUID();this.el.querySelector("[data-accept]")?.addEventListener("click",()=>this.pushEvent("accept",{id:this.el.dataset.id,request_id:this.requestId}));}};
-const AcquisitionReview={mounted(){this.requestId=crypto.randomUUID();this.el.onsubmit=async event=>{event.preventDefault();const data=new FormData(this.el),output=this.el.querySelector("output");const range=String(data.get("range")||"").split(":");const choice={decision:data.get("decision"),note:String(data.get("note")||""),metrics:["pulse_rate","spo2"].filter(key=>data.has(key)),event_id:data.get("event_id")||null,ranges:range.length===3?[{stream:range[0],first:range[1],end:range[2]}]:[],acknowledged:data.has("acknowledged")?JSON.parse(this.el.dataset.defects):[]};try{const response=await fetch(this.el.dataset.endpoint,{method:"POST",headers:jsonHeaders(),body:JSON.stringify({action:"review",request_id:this.requestId,digest:this.el.dataset.digest,choice})});output.textContent=response.ok?"Clinical decision saved":"Review refused";}catch{output.textContent="Outcome unknown; retry the same decision";}};}};
+const AcquisitionReview={mounted(){
+ this.requestId=crypto.randomUUID();this.reviewBusy=false;this.reviewSaved=false;
+ let knownMissing=false,pendingChoice=null;
+ const output=this.el.querySelector("output"),button=this.el.querySelector("button[type=submit]");
+ const post=body=>fetch(this.el.dataset.endpoint,{method:"POST",cache:"no-store",headers:jsonHeaders(),body:JSON.stringify({...body,digest:this.el.dataset.digest})});
+ const saved=result=>{this.reviewSaved=true;if(button)button.disabled=true;output.textContent="Clinical decision saved"+(result?.actor?" by "+result.actor:"")+(result?.choice?.decision?": "+result.choice.decision:"");};
+ const lookup=async()=>{knownMissing=false;try{const response=await post({action:"review_status"});if(response.ok){const body=await response.json();if(body.result==="missing"){knownMissing=true;return "missing";}if(body.result){saved(body.result);return "saved";}}}catch{}output.textContent="Review status unavailable; retry status check";return "unknown";};
+ const idle=()=>{this.reviewBusy=false;if(button&&!this.reviewSaved)button.disabled=false;};
+ this.el.onsubmit=async event=>{event.preventDefault();if(this.reviewBusy||this.reviewSaved)return;this.reviewBusy=true;if(button)button.disabled=true;
+ try{
+  if(!knownMissing){if(await lookup()==="missing")output.textContent="No saved decision found; submit the intended decision";return;}
+  if(!pendingChoice){const data=new FormData(this.el),range=String(data.get("range")||"").split(":");
+   pendingChoice={decision:data.get("decision"),note:String(data.get("note")||""),metrics:["pulse_rate","spo2"].filter(key=>data.has(key)),event_id:data.get("event_id")||null,ranges:range.length===3?[{stream:range[0],first:range[1],end:range[2]}]:[],acknowledged:data.has("acknowledged")?JSON.parse(this.el.dataset.defects):[]};}
+  knownMissing=false;
+  try{const response=await post({action:"review",request_id:this.requestId,choice:pendingChoice});if(response.ok){saved((await response.json()).result);return;}}catch{}
+  if(await lookup()==="missing")output.textContent="Review not confirmed; retry the same decision";
+ }finally{idle();}
+ };
+ this.reviewBusy=true;if(button)button.disabled=true;lookup().finally(idle);
+}};
 const liveSocket=new LiveSocket("/live",Socket,{params:{_csrf_token:csrf()},hooks:{Capture,Talkback,DeviceMonitor,ManualPulse,NativeReview,AcquisitionReview}});liveSocket.connect();

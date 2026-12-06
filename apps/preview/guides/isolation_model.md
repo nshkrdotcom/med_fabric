@@ -68,7 +68,7 @@ grant expires; this does not shorten physical ownership. Exam reserves an
 eleven-second close watchdog for the proxy path. Temporary peers have a
 nine-second supervisor shutdown allowance. Explicit close selects its response
 after cleanup and carries the cleaned state into termination, so successful
-cleanup runs once. Unknown cleanup stays quarantined and cannot turn into a
+cleanup runs once. Unknown cleanup stops the Preview OS domain and cannot turn into a
 release during termination. Known cleanup releases the reservation. When native or RTC cleanup cannot be confirmed, its capacity remains
 unavailable. An owner
 exit alone is not substituted for proof that every native resource is quiescent.

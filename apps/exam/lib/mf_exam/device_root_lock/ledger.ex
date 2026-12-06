@@ -19,7 +19,7 @@ defmodule MedFabric.Exam.DeviceRootLock.Ledger do
     due = is_nil(s.last_maintenance) or now - s.last_maintenance >= 30_000
 
     due and s.reconciled and is_nil(s.maintenance) and not s.unsafe_consumer and
-      Enum.all?([s.sessions, s.consumers, s.gates, s.openings, s.resources, s.playbacks, s.jobs], &(map_size(&1) == 0))
+      Enum.all?([s.sessions, s.consumers, Map.get(s, :scopes, %{}), s.gates, s.openings, s.resources, s.playbacks, s.jobs], &(map_size(&1) == 0))
   end
 
   def source_eligible?(s, id, owner) do

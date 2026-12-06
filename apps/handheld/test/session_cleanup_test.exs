@@ -218,7 +218,7 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     before = links()
 
     assert catch_exit(Session.run(config, "plx_spot_check")) ==
-             {:shutdown, {:handheld_failure, ArgumentError}}
+             {:shutdown, {:handheld_failure, MedFabric.Handheld.Diagnostics.PermanentError}}
 
     assert links() == before
     refute File.exists?(Path.join(root, "acq"))
@@ -246,7 +246,7 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     }
 
     assert catch_exit(Session.run(config, "plx_spot_check")) ==
-             {:shutdown, {:handheld_failure, ArgumentError}}
+             {:shutdown, {:handheld_failure, MedFabric.Handheld.Diagnostics.PermanentError}}
 
     assert File.read!(Path.join(spool, "identity.json")) == bytes
   end
@@ -277,7 +277,7 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     }
 
     assert catch_exit(Session.run(config, "plx_spot_check")) ==
-             {:shutdown, {:handheld_failure, ArgumentError}}
+             {:shutdown, {:handheld_failure, MedFabric.Handheld.Diagnostics.PermanentError}}
 
     refute File.exists?(Path.join(spool, "identity.json"))
 
@@ -295,7 +295,7 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     File.write!(Path.join(spool, "identity.json"), wrong_identity)
 
     assert catch_exit(Session.run(config, "plx_spot_check")) ==
-             {:shutdown, {:handheld_failure, ArgumentError}}
+             {:shutdown, {:handheld_failure, MedFabric.Handheld.Diagnostics.PermanentError}}
 
     assert File.read!(Path.join(spool, "identity.json")) == wrong_identity
     assert File.read!(Path.join(spool, "source_started.json")) == marker
@@ -307,14 +307,14 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     File.write!(marker_path, "null")
 
     assert catch_exit(Session.run(config, "plx_spot_check")) ==
-             {:shutdown, {:handheld_failure, ArgumentError}}
+             {:shutdown, {:handheld_failure, MedFabric.Handheld.Diagnostics.PermanentError}}
 
     assert File.read!(marker_path) == "null"
     File.rm!(marker_path)
     File.ln_s!("absent-marker", marker_path)
 
     assert catch_exit(Session.run(config, "plx_spot_check")) ==
-             {:shutdown, {:handheld_failure, ArgumentError}}
+             {:shutdown, {:handheld_failure, MedFabric.Handheld.Diagnostics.PermanentError}}
 
     assert File.read_link!(marker_path) == "absent-marker"
     assert File.read!(identity_path) == JSON.encode!(identity)
@@ -330,7 +330,7 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
       File.write!(identity_path, bytes)
 
       assert catch_exit(Session.run(config, "plx_spot_check")) ==
-               {:shutdown, {:handheld_failure, ArgumentError}}
+               {:shutdown, {:handheld_failure, MedFabric.Handheld.Diagnostics.PermanentError}}
 
       assert File.read!(identity_path) == bytes
       assert Enum.sort(File.ls!(spool)) == ["identity.json", "namespace.json", "spool.lock"]
@@ -373,7 +373,7 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     assert File.read!(Path.join(spool, "identity.json")) == bytes
 
     assert catch_exit(Session.run(Map.put(config, "seed", 2), "plx_spot_check")) ==
-             {:shutdown, {:handheld_failure, ArgumentError}}
+             {:shutdown, {:handheld_failure, MedFabric.Handheld.Diagnostics.PermanentError}}
 
     assert File.read!(Path.join(spool, "identity.json")) == bytes
     refute File.exists?(Path.join(spool, "source_started.json"))

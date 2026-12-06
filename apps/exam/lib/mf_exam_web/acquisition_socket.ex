@@ -128,10 +128,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
              (s.principal.encounter == msg["encounter"] and
                 s.principal.acquisition == msg["acquisition"] and s.principal.page == msg["boot"]),
          :ok <- reserve_source(s, msg["acquisition"]),
-         {:ok, bind} <- S.admit(s.context.db, s.principal, msg) do
-      if bind.phase == "capturing",
-        do: DeviceRootLock.confirm_source(s.context.root_owner, bind.id),
-        else: DeviceRootLock.abandon_source(s.context.root_owner, bind.id)
+         {:ok, bind} <- S.admit(s.context.db, s.principal, msg),
+         :ok <- confirm_source(s, bind) do
 
       frames =
         min(
@@ -160,6 +158,12 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:error, {:not_submitted, _}} ->
         DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
         recover_connection(s, "hello", :database_unavailable)
+
+      {:error, :commit_unknown} ->
+        recover_connection(s, "hello", :database_unavailable)
+
+      {:error, :source_reservation_missing} ->
+        recover_connection(s, "hello", :source_reservation_missing)
 
       failure ->
         DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
@@ -470,6 +474,12 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   end
 
   defp dispatch(_, _, s, _), do: denied(s, "dispatch", :unexpected_operation)
+
+  defp confirm_source(s, %{phase: "capturing"} = bind),
+    do: DeviceRootLock.confirm_source(s.context.root_owner, bind)
+
+  defp confirm_source(s, bind),
+    do: DeviceRootLock.abandon_source(s.context.root_owner, bind.id)
 
   defp reserve_source(s, id) do
     case S.phase(s.context.db, id) do

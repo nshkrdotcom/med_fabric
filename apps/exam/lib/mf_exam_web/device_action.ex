@@ -3,7 +3,7 @@ defmodule MedFabric.ExamWeb.DeviceAction do
   import Plug.Conn
   alias MedFabric.Exam
   alias MedFabric.Exam.{AcquisitionReviews, AcquisitionWorkflow, Context}
-  alias MedFabric.Store.{DeviceCommands, Encounters}
+  alias MedFabric.Store.{DeviceCommands, Encounters, Records}
   def init(opts), do: opts
 
   def call(conn, operation) do
@@ -38,6 +38,9 @@ defmodule MedFabric.ExamWeb.DeviceAction do
         send_resp(conn, 409, "Action refused")
     end
   end
+
+  defp action(%{"action" => "review_status", "digest" => digest}, c, e, id, a),
+    do: Records.review_for_source(Context.reads(c), e, a, :acquisition, id, digest)
 
   defp action(%{"action" => "review"} = b, c, e, id, a),
     do:

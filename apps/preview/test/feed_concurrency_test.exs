@@ -1,10 +1,11 @@
+Code.require_file("support/fatal_preview.exs", __DIR__)
 Code.require_file("../../exam/test/support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Preview.FeedConcurrencyTest do
   # Recompiles Feed with SourceBarrier and restarts application-owned Feed.
   use ExUnit.Case, async: false
   alias MedEx.Wire.FrameV1
-  alias MedFabric.Preview.{Capability, Feed}
+  alias MedFabric.Preview.{Capability, FatalFixture, Feed}
   alias MedFabric.SourceBarrier, as: Barrier
   @table :mf_preview_feed
   @root Path.expand("../../..", __DIR__)
@@ -299,40 +300,42 @@ defmodule MedFabric.Preview.FeedConcurrencyTest do
   end
 
   for ordering <- [:sweep_first, :down_first] do
-    test "active media quarantine survives #{ordering} owner death ordering" do
+    @tag preview_fault: Atom.to_string(ordering)
+    test "active media stops Preview after #{ordering} owner death ordering" do
       ordering = unquote(ordering)
-      test = self()
+      label = Atom.to_string(ordering)
+      FatalFixture.run(__ENV__.file, label, fn ->
+        test = self()
 
-      {owner, monitor} =
-        spawn_monitor(fn ->
-          receive do
-            {:active, key, ticket} ->
-              :ok = Feed.media_active(key, ticket)
-              send(test, {:media_active, self()})
-          end
+        {owner, monitor} =
+          spawn_monitor(fn ->
+            receive do
+              {:active, key, ticket} ->
+                :ok = Feed.media_active(key, ticket)
+                send(test, {:media_active, self()})
+            end
 
-          receive do
-            :done -> :ok
-          end
-        end)
+            receive do
+              :done -> :ok
+            end
+          end)
 
-      {grant, key, ticket} = registration(owner)
-      token = make_ref()
-      assert Feed.enter(key, token)
-      assert :ok = Feed.bind_request(key, token, owner)
-      send(owner, {:active, key, ticket})
-      assert_receive {:media_active, ^owner}
-      :ok = :sys.suspend(Feed)
+        {_grant, key, ticket} = registration(owner)
+        token = make_ref()
+        assert Feed.enter(key, token)
+        assert :ok = Feed.bind_request(key, token, owner)
+        send(owner, {:active, key, ticket})
+        assert_receive {:media_active, ^owner}
+        :ok = :sys.suspend(Feed)
 
-      try do
-        order_death(ordering, owner, monitor)
-      after
-        :ok = :sys.resume(Feed)
-      end
+        FatalFixture.cut(label)
+        try do
+          order_death(ordering, owner, monitor)
+        after
+          :ok = :sys.resume(Feed)
+        end
 
-      :sys.get_state(Feed)
-      assert {:error, :retiring} = Feed.reserve(grant, true)
-      refute Feed.enter(key, make_ref())
+      end)
     end
   end
 

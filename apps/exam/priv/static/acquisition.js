@@ -170,14 +170,26 @@ export class BrowserAcquisition {
     } catch(error) { this.fail("Acquisition unavailable",error);throw error; }
   }
   async create() {
-    const controller=this.creationAbort=new AbortController();
-    try {
-      return await this.bounded((async()=>{
-        const response = await fetch(`/encounters/${encodeURIComponent(this.encounter)}/acquisitions/browser`,{method: "POST",cache: "no-store",signal:controller.signal,headers: {"content-type":"application/json","x-csrf-token":this.csrf},body: JSON.stringify({page:this.page,request_id:this.creationRequest})});
-        if (!response.ok) throw new Error("Acquisition creation refused");
-        return response.json();
-      })(),35000,"Creation deadline");
-    } finally {controller.abort();if(this.creationAbort===controller)this.creationAbort=null;}
+    const cutoff=performance.now()+35000;
+    // Retry only the exact current-page intent after an ambiguous reply. A
+    // fresh page cannot inherit a producer or invent the previous unsent tail.
+    const body=JSON.stringify({page:this.page,request_id:this.creationRequest});
+    for(let attempt=0;attempt<2;attempt++) {
+      if(this.closed||performance.now()>=cutoff)throw new Error("Creation deadline");
+      const controller=this.creationAbort=new AbortController();
+      try {
+        return await this.bounded((async()=>{
+          const response=await fetch(`/encounters/${encodeURIComponent(this.encounter)}/acquisitions/browser`,{method:"POST",cache:"no-store",signal:controller.signal,headers:{"content-type":"application/json","x-csrf-token":this.csrf},body});
+          if(!response.ok){
+            const error=new Error("Acquisition creation refused");
+            error.definitive=!(response.status>=500);throw error;
+          }
+          return response.json();
+        })(),cutoff-performance.now(),"Creation deadline");
+      } catch(error) {
+        if(error.definitive||this.closed||attempt===1||performance.now()>=cutoff)throw error;
+      } finally {controller.abort();if(this.creationAbort===controller)this.creationAbort=null;}
+    }
   }
   async makeDescriptor() {
     const settings = this.media.getAudioTracks()[0].getSettings();

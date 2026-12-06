@@ -175,7 +175,7 @@ function harness(options = {}) {
       const media = {getTracks: () => [track], getAudioTracks: () => [track]};
       return options.holdMedia ? new Promise(resolve => mediaReady.push(() => resolve(media))) : media;
     }}},
-    fetch: async (url, init) => { posts.push({url, ...init}); if (options.holdRenewal && posts.length > 1) return new Promise(() => {}); return {ok: !options.createDenied, json: async () => ({
+    fetch: async (url, init) => { posts.push({url, ...init}); if(options.lostCreateReply && posts.length===1) throw new Error("lost committed reply"); if (options.holdRenewal && posts.length > 1) return new Promise(() => {}); return {ok: !options.createDenied, json: async () => ({
       acquisition: options.wrongRenewal && posts.length > 1 ? "other" : "acquisition", creation: "creation_0123456789abcdef", source_ref: "source", stream_token: "token-" + posts.length})}; },
     AudioContext: class {
       sampleRate = 48000; state = "suspended"; destination = {}; audioWorklet = {addModule: async () => {}};
@@ -329,4 +329,13 @@ for(const blocked of ["verification_blocked","integrity_blocked"])test("blocked 
 test("visibility or audio suspension stops capture and seals only the covered prefix",async()=>{
   const h=harness();await h.start();h.emit();h.a.interrupt("page_hidden");await h.clock.result(h.a.finish());
   assert.ok(h.producer.trackStops>0);assert.equal(h.effects.terminals,1);assert.equal(h.a.terminal.terminal,"interrupted");
+});
+
+
+test("lost creation reply retries the same page and request before starting a producer", async () => {
+  const h=harness({lostCreateReply:true});await h.start();
+  assert.equal(h.posts.length,2);
+  assert.equal(h.posts[0].body,h.posts[1].body);
+  assert.equal(h.producer.starts,1);
+  assert.equal(h.sockets.length,1);
 });

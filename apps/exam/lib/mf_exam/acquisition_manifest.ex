@@ -704,14 +704,19 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   end
 
   def read_manifest(context, id, digest) do
-    with true <- is_binary(digest) and Regex.match?(~r/\A[0-9a-f]{64}\z/, digest),
-         :ok <- DeviceRootLock.trusted_path(root(context, id)),
+    if is_binary(digest) and Regex.match?(~r/\A[0-9a-f]{64}\z/, digest) do
+      manifest_scope(context, id, :read, fn -> read_manifest_checked(context, id, digest) end)
+    else
+      {:error, :unsafe_manifest}
+    end
+  end
+
+  defp read_manifest_checked(context, id, digest) do
+    with :ok <- DeviceRootLock.trusted_path(root(context, id)),
          path = manifest_path(context, id, digest),
-         {:ok, bytes, _stamp} <-
-           MedEx.Storage.File.read_bounded_regular_file(path, @manifest_bytes),
+         {:ok, bytes, _stamp} <- Storage.read_bounded_regular_file(path, @manifest_bytes),
          true <- Serialization.sha256(bytes) == digest,
-         {:ok, value} <-
-           CanonicalJSON.decode(bytes, CanonicalJSON.limits(@manifest_bytes, 32_000_000)),
+         {:ok, value} <- CanonicalJSON.decode(bytes, CanonicalJSON.limits(@manifest_bytes, 32_000_000)),
          true <- CanonicalJSON.encode(value) == bytes do
       {:ok, bytes}
     else
@@ -719,17 +724,33 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     end
   end
 
-  defp install(context, id, bytes, digest, deadline) do
+  defp manifest_scope(context, id, mode, fun) do
     dir = root(context, id)
-
-    with :ok <- before_deadline(deadline),
-         :ok <- File.mkdir_p(dir),
-         :ok <- DeviceRootLock.trusted_path(dir),
-         {:ok, _} <- root_proof(context, dir),
-         :ok <- Storage.sync_directory(Path.dirname(dir)),
-         :ok <- before_deadline(deadline) do
-      install_checked(context, id, bytes, digest, dir)
+    with {:ok, proof} <- RootAuthority.request(context.root_owner, dir),
+         {:ok, scope} <- RootAuthority.begin_consumer(context.root_owner, dir, proof, mode) do
+      result = fun.()
+      outcome = if mode == :read or result == :ok, do: :completed, else: :retired_unknown
+      :ok = RootAuthority.finish_consumer(context.root_owner, scope, outcome)
+      result
     end
+  rescue
+    _ -> System.halt(1)
+  catch
+    _, _ -> System.halt(1)
+  end
+
+  defp install(context, id, bytes, digest, deadline) do
+    manifest_scope(context, id, :write, fn ->
+      dir = root(context, id)
+      with :ok <- before_deadline(deadline),
+           :ok <- File.mkdir_p(dir),
+           :ok <- DeviceRootLock.trusted_path(dir),
+           {:ok, _} <- root_proof(context, dir),
+           :ok <- Storage.sync_directory(Path.dirname(dir)),
+           :ok <- before_deadline(deadline) do
+        install_checked(context, id, bytes, digest, dir)
+      end
+    end)
   end
 
   defp install_checked(context, id, bytes, digest, dir) do

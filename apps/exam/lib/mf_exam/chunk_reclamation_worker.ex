@@ -18,6 +18,9 @@ defmodule MedFabric.Exam.ChunkReclamationWorker do
       {:error, :maintenance_busy} ->
         :ok
 
+      {:error, {:maintenance_refused, reason}} ->
+        LogPrivacy.failure("chunk_reclamation_refused", reason)
+
       {:error, :unaccounted_artifacts} ->
         System.halt(1)
 

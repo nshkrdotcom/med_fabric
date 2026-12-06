@@ -156,7 +156,7 @@ defmodule MedFabric.Preview.PeerFaultsTest do
       )
 
     :ok = Feed.attach(key, ticket, peer)
-    on_exit(fn -> if Process.alive?(peer), do: Process.exit(peer, :kill) end)
+    on_exit(fn -> if Process.alive?(peer), do: GenServer.stop(peer, :normal, 10_000) end)
     {peer, key, ticket}
   end
 

@@ -266,7 +266,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
             <select name="decision"><option value="complete">Complete waveform review</option><option value="partial">Partial waveform review</option><option value="accept_metrics">Accept selected metrics</option><option value="reject">Reject</option><option value="repeat">Repeat</option></select>
             <input name="range" placeholder="audio:first:end" /><input name="event_id" placeholder="Event ID" />
             <label><input type="checkbox" name="spo2" />SpO₂</label><label><input type="checkbox" name="pulse_rate" />Pulse</label>
-            <label><input type="checkbox" name="acknowledged" />Acknowledge defects</label><textarea name="note"></textarea><button>Save clinical decision</button><output></output>
+            <label><input type="checkbox" name="acknowledged" />Acknowledge defects</label><textarea name="note"></textarea><button type="submit">Save clinical decision</button><output></output>
           </form>
           <p :if={row.choice}>Clinical decision: {row.choice["decision"]}</p>
           <div :for={[id,kind,status] <- row.metrics} data-observation={id} data-delivery={status}>

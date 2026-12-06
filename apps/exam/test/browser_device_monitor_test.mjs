@@ -614,3 +614,43 @@ test("Capture fails closed on missing, malformed and delayed status", async () =
   h.destroy();
   assert.equal(h.intervals.size, 0);
 });
+
+
+function reviewHarness(replies) {
+  const requests = [], output = {textContent:""}, button = {disabled:false};
+  let hooks, data = {decision:"reject", note:"original"};
+  const el = {dataset:{endpoint:"/review",digest:"digest",defects:"[]"},
+    querySelector: selector => selector === "output" ? output : button};
+  const context = vm.createContext({Socket:class {}, BrowserAcquisition:class {},
+    LiveSocket:class {constructor(_p,_s,opts){hooks=opts.hooks;} connect(){}},
+    document:{querySelector:()=>({content:"csrf"})}, crypto:{randomUUID:()=>"request"},
+    FormData:class {get(key){return data[key]??null;}has(key){return key in data;}},
+    fetch:async (_url,init)=>{requests.push(JSON.parse(init.body));const reply=replies.shift();
+      if(reply instanceof Error)throw reply;
+      return {ok:reply!==null,json:async()=>({result:reply})};}});
+  vm.runInContext(source.replace(/^import .*;\n/gm,""), context);
+  hooks.AcquisitionReview.mounted.call({el});
+  return {requests, output, button, edit:next=>data=next,
+    submit:()=>el.onsubmit({preventDefault(){}}),
+    flush:async()=>{for(let i=0;i<20;i++)await Promise.resolve();}};
+}
+
+test("review lookup failure cannot mint a new clinical action", async()=>{
+  const h=reviewHarness([new Error("offline"),"missing",{actor:"clinician",choice:{decision:"reject"}}]);
+  await h.flush();await h.submit();
+  assert.deepEqual(h.requests.map(r=>r.action),["review_status","review_status"]);
+  await h.submit();assert.equal(h.requests[2].action,"review");
+  assert.equal(h.button.disabled,true);
+});
+
+test("unknown clinical response retries the exact frozen choice and request",async()=>{
+  const h=reviewHarness(["missing",new Error("lost response"),"missing",{actor:"clinician",choice:{decision:"reject"}}]);
+  await h.flush();await h.submit();h.edit({decision:"repeat",note:"changed"});await h.submit();
+  assert.deepEqual(h.requests[1],h.requests[3]);assert.equal(h.button.disabled,true);
+});
+
+test("reloaded review displays the stored decision without resubmitting",async()=>{
+  const h=reviewHarness([{actor:"clinician",choice:{decision:"repeat"}}]);
+  await h.flush();await h.submit();assert.equal(h.requests.length,1);
+  assert.match(h.output.textContent,/clinician: repeat/);assert.equal(h.button.disabled,true);
+});

@@ -15,8 +15,8 @@ defmodule MedFabric.Exam.Application do
   alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres}
   @asset_revision "0.6.0"
   @asset_hashes %{
-    "exam.js" => "158994729948345b2d993f5dc4df4323a5faccf236cd67cd7ba0d1546a70c8dd",
-    "acquisition.js" => "cf51b5f0e81758eed8e62d7b89df6a7f8d28a7c53df4a7629545a76e01299fd6",
+    "exam.js" => "8b7e524c9977f53641aa345e421382761d4fb8e498af2b539f3260091560cfbc",
+    "acquisition.js" => "df809ffbf349fcda14e87eb13f2effe33ce2867d7381abaae0e3937988290d7c",
     "acquisition_worklet.js" => "60490d56a062445d66606f9f6a4839c4b853833ed021e62d482bf86378c46f4b"
   }
 
@@ -43,6 +43,7 @@ defmodule MedFabric.Exam.Application do
              name: MedFabric.Exam.RootOwner,
              root: lab.artifact_dir,
              deployment_uuid: lab.deployment_uuid,
+             runtime_required: true,
              verification_workers: Map.get(lab, :verification_workers, 1),
              memory_bytes: Map.get(lab, :capture_memory_bytes, 2_147_483_648),
              disk_bytes: Map.get(lab, :capture_disk_bytes, 17_179_869_184),
@@ -95,10 +96,17 @@ defmodule MedFabric.Exam.Application do
   end
 
   def recover do
-    :ok = AcquisitionRecovery.startup(Exam.context())
-    :ok = AcquisitionSessions.recover_interrupted_runs(Exam.context().effect_db)
-    :ok = open_encounters(Exam.lab().encounters)
-    :ignore
+    context = Exam.context()
+    with {:ok, epoch} <- Exam.DeviceRootLock.reset_for_recovery(context.root_owner),
+         :ok <- AcquisitionRecovery.startup(context, false),
+         :ok <- AcquisitionSessions.recover_interrupted_runs(context.effect_db),
+         :ok <- restore_source_reservation(context),
+         :ok <- open_encounters(Exam.lab().encounters),
+         :ok <- Exam.DeviceRootLock.reconciled(context.root_owner, epoch) do
+      :ignore
+    else
+      _ -> {:error, :startup_recovery_failed}
+    end
   rescue
     _ -> {:error, :startup_recovery_failed}
   catch
@@ -107,21 +115,48 @@ defmodule MedFabric.Exam.Application do
 
   def runtime do
     context = Exam.context()
-    sidecar = Application.get_env(:mf_exam, :sidecar)
+    with {:ok, epoch} <- Exam.DeviceRootLock.runtime_epoch(context.root_owner) do
+      Supervisor.start_link(__MODULE__.RuntimeSupervisor,
+        {context, Application.get_env(:mf_exam, :sidecar), epoch})
+    end
+  end
 
-    preview =
-      if is_nil(sidecar),
-        do: [],
-        else: [
-          %{id: :preview, type: :supervisor, start: {__MODULE__, :preview, [context, sidecar]}}
-        ]
+  defmodule RuntimeSupervisor do
+    use Supervisor
 
-    Supervisor.start_link(
-      [
-        %{id: :background, type: :supervisor, start: {__MODULE__, :background, [context]}}
-      ] ++ preview ++ [MedFabric.ExamWeb.Endpoint],
-      strategy: :one_for_one
-    )
+    def init({context, sidecar, epoch}) do
+      :ok = MedFabric.Exam.DeviceRootLock.bind_runtime(context.root_owner, epoch, self())
+      application = MedFabric.Exam.Application
+      preview = if is_nil(sidecar), do: [], else: [
+        %{id: :preview, type: :supervisor, start: {application, :preview, [context, sidecar]}}
+      ]
+
+      Supervisor.init(
+        [%{id: :background, type: :supervisor, start: {application, :background, [context]}}] ++
+          preview ++ [MedFabric.ExamWeb.Endpoint],
+        strategy: :one_for_one, max_restarts: 3, max_seconds: 10)
+    end
+  end
+
+  # Capture admission is a deployment-wide reservation. No browser creation
+  # alone claims it: a confirmed SQL session must exist. A second capturing
+  # session is a contradiction, not an arbitrary choice on reboot.
+  defp restore_source_reservation(context) do
+    case Postgres.read(context.effect_db, fn tx ->
+      AcquisitionSessions.rows(tx, """
+        SELECT a.id,s.encounter_id,s.source_kind,s.principal,s.browser_session,s.profile,s.boot,s.generation
+        FROM acquisitions a JOIN acquisition_sessions s USING(id)
+        WHERE a.state='capturing' ORDER BY a.id LIMIT 2
+        """, [])
+    end) do
+      {:ok, []} -> :ok
+      {:ok, [[id, encounter, kind, principal, browser_session, profile, boot, generation]]} ->
+        bind = %{id: id, encounter: encounter, source_kind: kind, principal: principal,
+          browser_session: browser_session, profile: profile, boot: boot, generation: generation}
+        with :ok <- Exam.DeviceRootLock.admit_source(context.root_owner, id, self()),
+             :ok <- Exam.DeviceRootLock.confirm_source(context.root_owner, bind), do: :ok
+      _ -> {:error, :source_reservation_conflict}
+    end
   end
 
   def background(context \\ Exam.context(), sidecar \\ nil) do

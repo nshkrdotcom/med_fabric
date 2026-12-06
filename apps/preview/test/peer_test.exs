@@ -1,10 +1,12 @@
+Code.require_file("support/fatal_preview.exs", __DIR__)
+
 defmodule MedFabric.Preview.PeerTest do
   # Uses application Feed/Peers and VM-wide native-peer/port leak baselines.
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
   alias ExWebRTC.{PeerConnection, SessionDescription}
   alias MedEx.Wire.FrameV1
-  alias MedFabric.Preview.{Capability, Feed, Peer}
+  alias MedFabric.Preview.{Capability, FatalFixture, Feed, Peer}
   @secret "synthetic-preview-test-credential-32"
 
   test "failed negotiation keeps the host log private and releases native resources" do
@@ -63,22 +65,22 @@ defmodule MedFabric.Preview.PeerTest do
     refute log =~ "crasher"
   end
 
-  test "real PCM encoder and independent receiver preserve emitted sequence and dropped sample time" do
-    {receiver, peer, grant, config} = connect()
-    first = 9_600
-    feed(grant, first)
-    assert_receive {:ex_webrtc, ^receiver, {:rtp, _, _, packet}}, 2_000
-    assert packet.sequence_number == 0 and packet.timestamp == 0
-    assert byte_size(packet.payload) in 1..1275
-    feed(grant, first + 2_880)
-    assert_receive {:ex_webrtc, ^receiver, {:rtp, _, _, packet}}, 2_000
-    assert packet.sequence_number == 1 and packet.timestamp == 2_880
-    %{encoder: encoder} = :sys.get_state(peer)
-    ref = Process.monitor(peer)
-    Process.exit(encoder, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^peer, _}, 2_000
-    eventually(fn -> Registry.lookup(MedFabric.Preview.Registry, Capability.key(grant)) == [] end)
-    assert Peer.action(grant, "status", %{}, config) == {:error, :disconnected}
+  @tag preview_fault: "encoder_down"
+  test "real PCM encoder and receiver preserve sequence; unproved encoder death stops Preview" do
+    FatalFixture.run(__ENV__.file, "encoder_down", fn ->
+      {receiver, peer, grant, _config} = connect()
+      first = 9_600
+      feed(grant, first)
+      assert_receive {:ex_webrtc, ^receiver, {:rtp, _, _, packet}}, 2_000
+      assert packet.sequence_number == 0 and packet.timestamp == 0
+      assert byte_size(packet.payload) in 1..1275
+      feed(grant, first + 2_880)
+      assert_receive {:ex_webrtc, ^receiver, {:rtp, _, _, packet}}, 2_000
+      assert packet.sequence_number == 1 and packet.timestamp == 2_880
+      %{encoder: encoder} = :sys.get_state(peer)
+      FatalFixture.cut("encoder_down")
+      Process.exit(encoder, :kill)
+    end)
   end
 
   test "suspended established peer cannot resume encoding or sending beyond authority" do
@@ -150,26 +152,18 @@ defmodule MedFabric.Preview.PeerTest do
     eventually(fn -> Feed.reserve(current, false) == :absent end)
   end
 
-  test "unknown native renewal retires the viewer and quarantines capacity" do
-    {_, peer, grant, config} = connect()
-    %{peer: rtc} = :sys.get_state(peer)
-    %{pc: pc} = :sys.get_state(rtc.pid)
-    native = Process.monitor(pc)
-    wrapper = Process.monitor(rtc.pid)
-    viewer = Process.monitor(peer)
-
-    on_exit(fn ->
-      :ok = Supervisor.terminate_child(MedFabric.Preview.Supervisor, Feed)
-      assert {:ok, _} = Supervisor.restart_child(MedFabric.Preview.Supervisor, Feed)
+  @tag preview_fault: "renew_unknown"
+  test "unknown native renewal stops the disposable Preview domain" do
+    FatalFixture.run(__ENV__.file, "renew_unknown", fn ->
+      {_, peer, grant, config} = connect()
+      %{peer: rtc} = :sys.get_state(peer)
+      %{pc: pc} = :sys.get_state(rtc.pid)
+      assert Process.alive?(pc)
+      :ok = :sys.suspend(rtc.pid)
+      fresh = renew_grant(grant, 25_000)
+      FatalFixture.cut("renew_unknown")
+      Peer.action(fresh, "renew", %{}, config)
     end)
-
-    :ok = :sys.suspend(rtc.pid)
-    fresh = renew_grant(grant, 25_000)
-    assert {:error, :media_outcome_unknown} = Peer.action(fresh, "renew", %{}, config)
-    assert_receive {:DOWN, ^wrapper, :process, _, :killed}, 2_000
-    assert_receive {:DOWN, ^native, :process, ^pc, _}, 2_000
-    assert_receive {:DOWN, ^viewer, :process, ^peer, :normal}, 2_000
-    eventually(fn -> Feed.reserve(fresh, true) == {:error, :retiring} end)
   end
 
   test "explicit close waits for forced RTC cleanup and releases capacity once" do
@@ -196,19 +190,17 @@ defmodule MedFabric.Preview.PeerTest do
     assert :ets.lookup(:mf_preview_sources, Capability.source(grant)) == []
   end
 
-  test "RTC owner death before close proof keeps Preview native capacity quarantined" do
-    {_, peer, grant, config} = connect()
-    %{peer: rtc} = :sys.get_state(peer)
-    rtc_monitor = Process.monitor(rtc.pid)
-    Process.exit(rtc.pid, :kill)
-    assert_receive {:DOWN, ^rtc_monitor, :process, _, :killed}, 1_000
-    # Closing cannot manufacture the missing PC completion flag from owner death.
-    ref = Process.monitor(peer)
-    assert {:error, :media_outcome_unknown} = Peer.action(grant, "close", %{}, config)
-    assert_receive {:DOWN, ^ref, :process, ^peer, _}, 4_000
-    assert {:error, :retiring} = Feed.reserve(grant, true)
-    refute match?({:ok, %{"state" => "closed"}}, Peer.action(grant, "close", %{}, config))
-    reset_feed_on_exit()
+  @tag preview_fault: "rtc_down"
+  test "RTC owner death before close proof stops the disposable Preview domain" do
+    FatalFixture.run(__ENV__.file, "rtc_down", fn ->
+      {_, peer, grant, config} = connect()
+      %{peer: rtc} = :sys.get_state(peer)
+      monitor = Process.monitor(rtc.pid)
+      FatalFixture.cut("rtc_down")
+      Process.exit(rtc.pid, :kill)
+      assert_receive {:DOWN, ^monitor, :process, _, :killed}, 1_000
+      Peer.action(grant, "close", %{}, config)
+    end)
   end
 
   test "an admitted close outlives the caller grant without freeing an active owner" do
@@ -253,13 +245,6 @@ defmodule MedFabric.Preview.PeerTest do
     assert_receive {:pc_blocked, ^pc}, 2_000
   end
 
-  defp reset_feed_on_exit do
-    on_exit(fn ->
-      :ok = Supervisor.terminate_child(MedFabric.Preview.Supervisor, Feed)
-      assert {:ok, _} = Supervisor.restart_child(MedFabric.Preview.Supervisor, Feed)
-    end)
-  end
-
   defp connect(lifetime_ms \\ 25_000) do
     {:ok, config} =
       MedFabric.Preview.Application.validate_config(Application.fetch_env!(:mf_preview, :listen))
@@ -288,7 +273,7 @@ defmodule MedFabric.Preview.PeerTest do
 
     assert_receive {:ex_webrtc, ^receiver, {:connection_state_change, :connected}}, 5_000
     [{peer, _}] = Registry.lookup(MedFabric.Preview.Registry, Capability.key(grant))
-    on_exit(fn -> if Process.alive?(peer), do: Process.exit(peer, :kill) end)
+    on_exit(fn -> if Process.alive?(peer), do: GenServer.stop(peer, :normal, 10_000) end)
 
     eventually(fn ->
       match?({:ok, %{"state" => "connected"}}, Peer.action(grant, "status", %{}, config))

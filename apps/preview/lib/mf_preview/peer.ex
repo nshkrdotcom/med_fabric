@@ -274,9 +274,10 @@ defmodule MedFabric.Preview.Peer do
         {:DOWN, ref, :process, encoder, _},
         %{encoder_ref: ref, encoder: encoder} = state
       ),
-      do: {:stop, :normal, %{state | encoder: nil, encoder_ref: nil}}
+      do: {:stop, :normal, %{state | media_unknown: true}}
 
-  def handle_info({:EXIT, encoder, _}, %{encoder: encoder} = state), do: {:stop, :normal, state}
+  def handle_info({:EXIT, encoder, _}, %{encoder: encoder} = state),
+    do: {:stop, :normal, %{state | media_unknown: true}}
 
   def handle_info({:med_ex_encode_failed, id, reason}, %{pending: %{id: id}} = state) do
     LogPrivacy.failure("peer_encode", reason)
@@ -663,7 +664,7 @@ defmodule MedFabric.Preview.Peer do
 
     case retire_media(state, now() + @close_ms) do
       {:ok, _} -> Feed.release(state.key, state.ticket)
-      _ -> :ok
+      _ -> System.halt(1)
     end
 
     Feed.clear(state.key, state.ticket)

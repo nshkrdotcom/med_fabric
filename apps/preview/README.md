@@ -59,7 +59,7 @@ The RTP sequence/media timeline advances only after known successful submission.
 
 A signaling timeout retires admission while the actual owner settles and cleans
 up. It does not kill the owner and return a fresh slot. If resource quiescence
-cannot be proved, that peer/request capacity remains quarantined. Native/provider
+cannot be proved, the disposable Preview OS domain stops. Native/provider
 failures are disposable media failures and never block acquisition or change
 source evidence. Peers do not automatically restart with an old capability.
 

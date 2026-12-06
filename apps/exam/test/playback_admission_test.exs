@@ -24,7 +24,7 @@ defmodule MedFabric.Exam.PlaybackAdmissionTest do
     {:ok, owner} = start_owner(root)
     token = make_ref()
     assert :ok = DeviceRootLock.acquire_playback(owner, token, now() + 1_000)
-    assert {:ok, _} = RootAuthority.request_read(owner, root)
+    assert {:ok, _} = RootAuthority.request(owner, root)
     refute Map.has_key?(:sys.get_state(owner).consumers, self())
 
     assert {:error, :playback_busy} =
@@ -36,9 +36,13 @@ defmodule MedFabric.Exam.PlaybackAdmissionTest do
     assert map_size(:sys.get_state(owner).playbacks) == 1
     send(owner, {:release_playback, self(), token})
     assert :sys.get_state(owner).playbacks == %{}
-    # A tracked effect on the same PID remains tracked after a read release.
-    assert {:ok, _} = RootAuthority.request(owner, root)
-    assert Map.has_key?(:sys.get_state(owner).consumers, self())
+    # Proof-only calls never enroll, and a tracked scope is released explicitly.
+    assert {:ok, proof} = RootAuthority.request(owner, root)
+    assert {:ok, scope} = RootAuthority.begin_consumer(owner, root, proof, :write)
+    assert Map.has_key?(:sys.get_state(owner).scopes, scope)
+    assert :ok = RootAuthority.check(owner, root, proof)
+    assert :ok = RootAuthority.finish_consumer(owner, scope, :completed)
+    assert :sys.get_state(owner).scopes == %{}
     GenServer.stop(owner)
   end
 

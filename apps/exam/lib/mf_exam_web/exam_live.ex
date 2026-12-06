@@ -154,7 +154,7 @@ defmodule MedFabric.ExamWeb.ExamLive do
         <p>Current-page recording only. Loss of the page interrupts acquisition; verified committed evidence is preserved.</p>
       </section>
       <section :if={@role == :clinician}>
-        <h2>Manual pulse</h2><form id="manual-pulse" phx-hook="ManualPulse"><label>Pulse /min <input name="value" type="number" min="0" required /></label><button type="submit" disabled>Record manual evidence</button><output aria-live="polite" phx-update="ignore" id="pulse-status"></output></form>
+        <h2>Manual pulse</h2><form id="manual-pulse" phx-hook="ManualPulse" data-encounter={@encounter} data-actor={@actor}><label>Pulse /min <input name="value" type="number" min="0" required /></label><button type="submit" disabled>Record manual evidence</button><output aria-live="polite" phx-update="ignore" id="pulse-status"></output></form>
         <article :for={record <- @records} id={"native-manual-#{record.id}"} phx-hook="NativeReview" data-id={record.id} data-observation={record.observation} data-delivery={record.status} data-remote-ref={record.remote}>
           <h3>Manual pulse {record.evidence["value"]["mantissa"]} /min</h3>
           <p>{record.evidence["effective_at"]}</p>

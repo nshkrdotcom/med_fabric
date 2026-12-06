@@ -378,9 +378,6 @@ defmodule MedFabric.Preview.Feed do
           true ->
             %{acc | actions: Map.delete(acc.actions, key)}
         end
-
-      {_key, :quarantined}, acc ->
-        acc
     end)
   end
 
@@ -505,13 +502,13 @@ defmodule MedFabric.Preview.Feed do
   defp remove(state, key, ticket, from_down?) do
     case state.entries[key] do
       %{ticket: ^ticket, media: :active} = entry ->
-        # An owner exit is not evidence that its native Port/RTC resources stopped.
-        # Keep both peer and signaling capacity unavailable until acknowledged cleanup.
+        # An owner exit is not proof that native Port/RTC resources stopped.
+        # This is the disposable Preview OS domain, not the clinical VM.
         :ets.delete_object(@sources, {entry.source, key, ticket})
         :ets.delete(@table, {:peer, key})
 
         if from_down? or is_nil(entry.pid) or not Process.alive?(entry.pid) do
-          quarantine_active_entry(state, key, entry)
+          System.halt(1)
         else
           # The peer process is still alive and owns cleanup; keep entry.pid so it can
           # report media_quiescent/3 and cleanly release capacity after native teardown.
@@ -535,19 +532,6 @@ defmodule MedFabric.Preview.Feed do
       _ ->
         state
     end
-  end
-
-  defp quarantine_active_entry(state, key, entry) do
-    actions =
-      if Map.has_key?(state.actions, key),
-        do: Map.put(state.actions, key, :quarantined),
-        else: state.actions
-
-    %{
-      state
-      | actions: actions,
-        entries: Map.put(state.entries, key, %{entry | pid: nil, retiring: true})
-    }
   end
 
   defp release_ref({ref, pair}, pair) do

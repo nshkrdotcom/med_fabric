@@ -93,6 +93,57 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     end
   end
 
+  # This adapter represents an independently authenticated audit fixture. It
+  # does not accept a caller's claimed verification bit; only the exact
+  # expected audit reference established by the fixture is admitted.
+  defmodule AuditFixture do
+    def qualified?("http://example.invalid/fhir"), do: true
+    def qualified?(_), do: false
+    def verify(_intent, _attempt, evidence) do
+      case Application.get_env(:mf_store, :audit_fixture) do
+        {^evidence, proof} -> {:ok, proof}
+        _ -> {:error, :unverified}
+      end
+    end
+  end
+
+  test "only exact qualified audit can settle unknown and rearm an exhausted delivery", %{tmp_dir: root} do
+    c = F.context(root)
+    id = intent(c, false)
+    assert {:ok, claim} = Deliveries.claim_delivery(c.db, id)
+    assert {:ok, _} = Deliveries.before_dispatch(c.db, claim)
+    assert {:ok, "unresolved"} = Deliveries.record_attempt_outcome(c.db, claim, {:unknown, :timeout})
+    assert {:error, :settlement_proof_unavailable} = Deliveries.settle_attempt(c.db, id, claim.attempt_id, "clinician", %{verified: true})
+    Postgrex.query!(Postgres.pool(c.db),
+      "UPDATE outbox_deliveries SET executions=5,next_due_at=NULL WHERE id=$1", [id])
+    assert {:ok, %{executions: 5}} = Deliveries.get(c.db, id)
+    assert {:ok, snapshot} = Deliveries.reconciliation_snapshot(c.db, id)
+    proof = %{
+      "delivery_id" => id, "destination" => claim.destination, "observation" => claim.observation,
+      "identifier_system" => claim.identifier_system, "identifier_value" => claim.identifier_value,
+      "fingerprint" => claim.fingerprint, "attempt_id" => claim.attempt_id, "token" => claim.token,
+      "result_ordinal" => snapshot.ordinal, "history_ordinal" => snapshot.ordinal,
+      "outcome" => "noncommitted", "remote_ref" => nil, "audit_ref" => "audit-fixture-ref",
+      "evidence_digest" => MedEx.Serialization.sha256("fixture authenticated noncommit")
+    }
+    keys = [:delivery_settlement_verifier, :delivery_settlement_operators, :audit_fixture]
+    original = Map.new(keys, &{&1, Application.fetch_env(:mf_store, &1)})
+    on_exit(fn -> Enum.each(original, fn
+      {key, {:ok, value}} -> Application.put_env(:mf_store, key, value)
+      {key, :error} -> Application.delete_env(:mf_store, key)
+    end) end)
+    Application.put_env(:mf_store, :delivery_settlement_verifier, AuditFixture)
+    Application.put_env(:mf_store, :delivery_settlement_operators, ["clinician"])
+    Application.put_env(:mf_store, :audit_fixture, {"audit-fixture", Map.put(proof, "destination", "other")})
+    assert {:error, :settlement_proof_mismatch} = Deliveries.settle_attempt(c.db, id, claim.attempt_id, "clinician", "audit-fixture")
+    Application.put_env(:mf_store, :audit_fixture, {"audit-fixture", proof})
+    assert {:ok, "retryable"} = Deliveries.settle_attempt(c.db, id, claim.attempt_id, "clinician", "audit-fixture")
+    assert {:ok, "retryable"} = Deliveries.settle_attempt(c.db, id, claim.attempt_id, "clinician", "audit-fixture")
+    assert {:ok, %{executions: 0}} = Deliveries.get(c.db, id)
+    assert {:ok, next} = Deliveries.claim_delivery(c.db, id)
+    refute next.attempt_id == claim.attempt_id
+  end
+
   test "a GET result observed before a subsequent claim cannot project", %{tmp_dir: root} do
     c = F.context(root)
     id = intent(c, true)

@@ -7,15 +7,73 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   alias MedFabric.Store.{AcquisitionSessions, Recovery}
 
   @doc "Startup reconciles physical effects under gates before admission; catalog inspection itself never projects progress."
-  def startup(context) do
-    with {:ok, catalog} <- Recovery.artifact_catalog(context.db, :startup),
-         :ok <- namespace(context, catalog),
-         :ok <- reconcile_startup_attempts(context, catalog),
-         {:ok, current} <- Recovery.artifact_catalog(context.db, :startup),
-         :ok <- namespace(context, current),
-         {:ok, _} <- manifests(context, current.manifests) do
-      DeviceRootLock.reconciled(context.root_owner)
+  def startup(context, mark_ready \\ true) do
+    with {:ok, names} <- startup_namespace(context),
+         :ok <- startup_pages(context, "", names, :namespace),
+         :ok <- startup_pages(context, "", names, :reconcile),
+         :ok <- startup_pages(context, "", names, :verify),
+         {:ok, ^names} <- startup_namespace(context) do
+      if mark_ready, do: DeviceRootLock.reconciled(context.root_owner), else: :ok
+    else
+      {:ok, _} -> {:error, :artifact_catalog_changed}
+      error -> error
     end
+  end
+
+  defp startup_namespace(context) do
+    base = Path.join(context.artifact_dir, "acquisitions-v4")
+
+    with {:ok, root_entries} <- File.ls(context.artifact_dir),
+         true <- Enum.all?(root_entries,
+           &(&1 in ["deployment-v4.json", "capture-service.lock", "acquisitions-v4"])),
+         {:ok, names} <- children(base),
+         true <- Enum.all?(names, &Regex.match?(~r/\A[0-9a-f]{64}\z/, &1)),
+         :ok <- reverse_namespace(context, names) do
+      {:ok, MapSet.new(names)}
+    else
+      false -> {:error, :unaccounted_root_artifacts}
+      error -> error
+    end
+  end
+
+  defp reverse_namespace(context, names) do
+    names |> Enum.chunk_every(128) |> Enum.reduce_while(:ok, fn keys, :ok ->
+      case Recovery.artifact_keys_present(context.db, keys) do
+        {:ok, true} -> {:cont, :ok}
+        _ -> {:halt, {:error, :unaccounted_acquisition_artifacts}}
+      end
+    end)
+  end
+
+  defp startup_pages(context, cursor, names, phase) do
+    case Recovery.artifact_catalog_page(context.db, :startup, cursor) do
+      {:ok, :end} -> :ok
+      {:ok, {key, catalog}} when key > cursor ->
+        with :ok <- startup_page(context, key, catalog, names, phase),
+          do: startup_pages(context, key, names, phase)
+      {:ok, _} -> {:error, :invalid_artifact_page}
+      error -> error
+    end
+  end
+
+  defp startup_page(context, key, catalog, names, :namespace) do
+    if MapSet.member?(names, key) do
+      base = Path.join(context.artifact_dir, "acquisitions-v4")
+      case namespace_acquisition(context, base, key, hd(catalog.acquisitions), catalog) do
+        {:cont, :ok} -> :ok
+        {:halt, error} -> error
+      end
+    else
+      :ok
+    end
+  end
+
+  defp startup_page(context, _, catalog, _, :reconcile),
+    do: reconcile_startup_attempts(context, catalog)
+
+  defp startup_page(context, key, catalog, names, :verify) do
+    with :ok <- startup_page(context, key, catalog, names, :namespace),
+         {:ok, _} <- manifests(context, catalog.manifests), do: :ok
   end
 
   defp reconcile_startup_attempts(context, catalog) do
