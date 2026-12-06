@@ -1,6 +1,6 @@
 defmodule MedFabric.Exam.RootPolicyTest do
   use ExUnit.Case, async: true
-  alias MedFabric.Exam.DeviceRootLock.{Control, Gate, Ledger}
+  alias MedFabric.Exam.DeviceRootLock.{Gate, Ledger}
 
   test "retirement is serialized before an old owner can submit another effect" do
     owner = self()
@@ -91,20 +91,6 @@ defmodule MedFabric.Exam.RootPolicyTest do
     end
   end
 
-  test "ordinary overlap is refused while independent urgent authority keeps headroom" do
-    permits = %{
-      make_ref() => %{class: :ordinary, ids: MapSet.new(["a"])},
-      make_ref() => %{class: :ordinary, ids: MapSet.new(["b"])}
-    }
-
-    refute Control.capacity?(%{permits: permits}, :ordinary, ["c"])
-    assert Control.capacity?(%{permits: permits}, :urgent, ["a"])
-    full = Map.put(permits, make_ref(), %{class: :urgent, ids: MapSet.new(["a"])})
-    refute Control.capacity?(%{permits: full}, :urgent, ["b"])
-    assert Control.valid_request?(["a", "b"], :urgent)
-    refute Control.valid_request?(["../outside"], :ordinary)
-  end
-
   test "reservation and verification decisions share actual retained resource accounting" do
     {:ok, quotas} = Ledger.quotas([])
     token = make_ref()
@@ -153,27 +139,6 @@ defmodule MedFabric.Exam.RootPolicyTest do
 
     assert {:error, :verification_cleanup_unknown} =
              Ledger.verification(occupied, "a", token, 0, 0, 0, false)
-  end
-
-  test "control owner death poisons the permit instead of making a replacement slot" do
-    token = make_ref()
-    ref = make_ref()
-
-    permits = %{
-      token => %{
-        owner: self(),
-        ref: ref,
-        poisoned: false,
-        ids: MapSet.new(["a"]),
-        class: :ordinary
-      }
-    }
-
-    assert {:ok, ^ref, %{}} = Control.release(permits, token, self())
-    poisoned = Control.owner_down(permits, ref)
-    assert {:error, :checkout_cleanup_unknown} = Control.release(poisoned, token, self())
-    refute Control.capacity?(%{permits: poisoned}, :ordinary, ["a"])
-    assert Control.capacity?(%{permits: poisoned}, :urgent, ["a"])
   end
 
   defp auth(owner, sequence) do

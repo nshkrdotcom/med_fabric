@@ -25,7 +25,11 @@ defmodule MedFabric.Store.Postgres do
 
   @doc "Explicit bootstrap/test handle; never used as an implicit runtime fallback."
   def bootstrap(pool, schema \\ "public") do
-    %__MODULE__{pool: pool, lane: :bootstrap, durability_policy: %{commit: :local_durable, schema: schema}}
+    %__MODULE__{
+      pool: pool,
+      lane: :bootstrap,
+      durability_policy: %{commit: :local_durable, schema: schema}
+    }
   end
 
   def write(db, fun, opts \\ []), do: transact(db, :write, fun, opts)
@@ -34,40 +38,12 @@ defmodule MedFabric.Store.Postgres do
   defp transact(%__MODULE__{lane: lane} = db, mode, fun, opts) when lane in @lanes do
     ref = make_ref()
     Process.put(ref, :before_callback)
-    timeout = if lane in [:effects, :offline, :bootstrap], do: 40_000, else: 2_000
-    # Queueing is not an application authority. Bootstrap can wait only within its explicit budget.
-    options = [timeout: Keyword.get(opts, :timeout, timeout), queue: lane == :bootstrap and opts[:queue] == true]
+    options = transaction_options(lane, opts)
 
     try do
-      result =
-        Postgrex.transaction(db.pool, fn tx ->
-          if mode == :write do
-            case Postgrex.query!(tx, @write_setup, []).rows do
-              [["750ms" | settings]] ->
-                unless safe_settings?(settings, db.durability_policy),
-                  do: Postgrex.rollback(tx, :durability_policy_violation)
-              _ -> Postgrex.rollback(tx, :durability_policy_violation)
-            end
-          else
-            Postgrex.query!(tx, "SET TRANSACTION READ ONLY", [])
-          end
-
-          Process.put(ref, :entered)
-          try do
-            fun.(tx)
-          rescue
-            error in Postgrex.Error ->
-              state = error.postgres && error.postgres[:pg_code]
-              # Connection loss cannot establish a rolled-back transaction.
-              if is_binary(state) and not String.starts_with?(state, "08") do
-                Postgrex.rollback(tx, {:sql_rollback, rollback_kind(state), state})
-              else
-                reraise error, __STACKTRACE__
-              end
-          end
-        end, options)
-
-      normalize(result, Process.get(ref))
+      db.pool
+      |> Postgrex.transaction(&run_transaction(&1, db, mode, ref, fun), options)
+      |> normalize(Process.get(ref))
     rescue
       _ in [DBConnection.ConnectionError, Postgrex.Error] -> failure_at(Process.get(ref))
     catch
@@ -84,19 +60,73 @@ defmodule MedFabric.Store.Postgres do
     tx |> Postgrex.transaction(fun) |> normalize(:entered)
   end
 
+  defp transaction_options(lane, opts) do
+    timeout = if lane in [:effects, :offline, :bootstrap], do: 40_000, else: 2_000
+
+    # Queueing is not an application authority. Bootstrap can wait only within its explicit budget.
+    [
+      timeout: Keyword.get(opts, :timeout, timeout),
+      queue: lane == :bootstrap and opts[:queue] == true
+    ]
+  end
+
+  defp run_transaction(tx, db, mode, ref, fun) do
+    setup_transaction!(tx, mode, db.durability_policy)
+    Process.put(ref, :entered)
+    invoke_transaction_callback(tx, fun)
+  end
+
+  defp setup_transaction!(tx, :write, policy) do
+    case Postgrex.query!(tx, @write_setup, []).rows do
+      [["750ms" | settings]] ->
+        unless safe_settings?(settings, policy),
+          do: Postgrex.rollback(tx, :durability_policy_violation)
+
+      _ ->
+        Postgrex.rollback(tx, :durability_policy_violation)
+    end
+  end
+
+  defp setup_transaction!(tx, :read, _policy),
+    do: Postgrex.query!(tx, "SET TRANSACTION READ ONLY", [])
+
+  defp invoke_transaction_callback(tx, fun) do
+    fun.(tx)
+  rescue
+    error in Postgrex.Error ->
+      state = error.postgres && error.postgres[:pg_code]
+      # Connection loss cannot establish a rolled-back transaction.
+      if is_binary(state) and not String.starts_with?(state, "08") do
+        Postgrex.rollback(tx, {:sql_rollback, rollback_kind(state), state})
+      else
+        reraise error, __STACKTRACE__
+      end
+  end
+
   defp normalize({:ok, value}, _), do: {:ok, value}
-  defp normalize({:error, :durability_policy_violation}, _), do: {:error, :durability_policy_violation}
-  defp normalize({:error, {:sql_rollback, kind, state}}, _), do: {:error, {:rollback, kind, state}}
+
+  defp normalize({:error, :durability_policy_violation}, _),
+    do: {:error, :durability_policy_violation}
+
+  defp normalize({:error, {:sql_rollback, kind, state}}, _),
+    do: {:error, {:rollback, kind, state}}
+
   defp normalize({:error, %DBConnection.ConnectionError{}}, phase), do: failure_at(phase)
   defp normalize({:error, %Postgrex.Error{}}, phase), do: failure_at(phase)
-  defp normalize({:error, {:domain_rejected, reason}}, :entered), do: {:error, {:rejected, reason}}
+
+  defp normalize({:error, {:domain_rejected, reason}}, :entered),
+    do: {:error, {:rejected, reason}}
+
   defp normalize({:error, _}, phase), do: failure_at(phase)
   defp failure_at(:before_callback), do: {:error, {:not_submitted, :unavailable}}
   defp failure_at(_), do: {:error, :commit_unknown}
 
   @doc false
   def rollback_kind(code) when code in ["55P03", "40001", "40P01"], do: :contention
-  def rollback_kind(code) when code in ["23505", "23514", "23503", "23502", "23P01"], do: :constraint
+
+  def rollback_kind(code) when code in ["23505", "23514", "23503", "23502", "23P01"],
+    do: :constraint
+
   def rollback_kind("57014"), do: :cancelled
   def rollback_kind(_), do: :database_error
 
@@ -106,14 +136,18 @@ defmodule MedFabric.Store.Postgres do
       is_binary(schema) and schema == policy[:schema] and
       (is_nil(policy[:database]) or database == policy[:database])
   end
+
   def safe_settings?(_, _), do: false
 
   defp verify_connection!(conn, policy) do
     case Postgrex.query!(conn, @settings, []).rows do
       [settings] ->
         unless safe_settings?(settings, policy), do: raise("durability_policy_violation")
-      _ -> raise("durability_policy_violation")
+
+      _ ->
+        raise("durability_policy_violation")
     end
+
     :ok
   end
 
@@ -146,18 +180,10 @@ defmodule MedFabric.Store.Postgres do
   def start_link(opts) do
     {url, opts} = Keyword.pop!(opts, :url)
     {ready_timeout, opts} = Keyword.pop(opts, :ready_timeout, 5_000)
-    uri = URI.new!(url)
-
-    unless uri.scheme in ["postgres", "postgresql"] and is_binary(uri.path) and
-             byte_size(uri.path) > 1,
-           do: raise(ArgumentError, "Expected a PostgreSQL database URL")
-
+    uri = parse_postgres_url!(url)
     database = URI.decode(String.trim_leading(uri.path, "/"))
-    schema = Keyword.get(opts[:parameters] || [], :search_path, "public")
-    policy = %{commit: :local_durable, schema: schema, database: database}
-    if Keyword.has_key?(opts, :after_connect), do: raise(ArgumentError, "custom after_connect is not supported")
-    opts = Keyword.put(opts, :after_connect, fn conn -> verify_connection!(conn, policy) end)
-    auth = credentials(uri.userinfo)
+    policy = connection_policy(database, opts)
+    opts = attach_after_connect!(opts, policy)
     connection = Enum.map(URI.decode_query(uri.query || ""), &connection_option/1)
     location = if connection[:socket_dir], do: [], else: [hostname: uri.host || "localhost"]
 
@@ -168,10 +194,32 @@ defmodule MedFabric.Store.Postgres do
                port: uri.port || 5432,
                types: MedFabric.Store.Postgres.Types
              ] ++
-               location ++ auth ++ connection ++ opts
+               location ++ credentials(uri.userinfo) ++ connection ++ opts
            ) do
       await_ready(pid, ready_timeout)
     end
+  end
+
+  defp parse_postgres_url!(url) do
+    uri = URI.new!(url)
+
+    unless uri.scheme in ["postgres", "postgresql"] and is_binary(uri.path) and
+             byte_size(uri.path) > 1,
+           do: raise(ArgumentError, "Expected a PostgreSQL database URL")
+
+    uri
+  end
+
+  defp connection_policy(database, opts) do
+    schema = Keyword.get(opts[:parameters] || [], :search_path, "public")
+    %{commit: :local_durable, schema: schema, database: database}
+  end
+
+  defp attach_after_connect!(opts, policy) do
+    if Keyword.has_key?(opts, :after_connect),
+      do: raise(ArgumentError, "custom after_connect is not supported")
+
+    Keyword.put(opts, :after_connect, fn conn -> verify_connection!(conn, policy) end)
   end
 
   defp await_ready(pid, timeout) do
@@ -312,13 +360,18 @@ defmodule MedFabric.Store.Postgres do
   end
 
   def identity(db) do
-    case read(db, fn tx -> query(
-           tx,
-           "SELECT deployment_uuid::text,revision,recovery_state FROM deployment_identity WHERE singleton",
-           []
-         ) end) do
-      {:ok, [[uuid, 3, state]]} -> {:ok, %{deployment_uuid: uuid, revision: 3, recovery_state: state}}
-      _ -> {:error, :incompatible_deployment}
+    case read(db, fn tx ->
+           query(
+             tx,
+             "SELECT deployment_uuid::text,revision,recovery_state FROM deployment_identity WHERE singleton",
+             []
+           )
+         end) do
+      {:ok, [[uuid, 3, state]]} ->
+        {:ok, %{deployment_uuid: uuid, revision: 3, recovery_state: state}}
+
+      _ ->
+        {:error, :incompatible_deployment}
     end
   end
 
@@ -326,7 +379,11 @@ defmodule MedFabric.Store.Postgres do
 
   defp schema_fingerprint(tx) do
     relations =
-      query(tx, "SELECT c.relname,c.relkind::text,c.relpersistence::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','f') ORDER BY c.relname", [])
+      query(
+        tx,
+        "SELECT c.relname,c.relkind::text,c.relpersistence::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','f') ORDER BY c.relname",
+        []
+      )
 
     unless relations == Enum.map(Enum.sort(@tables), &[&1, "r", "p"]),
       do: Postgrex.rollback(tx, {:domain_rejected, :nonpermanent_authority_relation})

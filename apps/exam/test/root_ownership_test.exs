@@ -36,29 +36,7 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     assert :ok = DeviceRootLock.reserve_attempt(owner, "paired", "new", 1, 1)
   end
 
-  test "try-only permits reserve ordinary and urgent control independently", %{root: root} do
-    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
-
-    assert {:ok, ordinary} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
-    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
-    assert {:ok, other} = GenServer.call(owner, {:control_permit, ["b"], :ordinary})
-    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["c"], :ordinary})
-    assert {:ok, urgent} = GenServer.call(owner, {:control_permit, ["a"], :urgent})
-    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["b"], :urgent})
-
-    for token <- [ordinary, other, urgent],
-        do: assert(:ok == GenServer.call(owner, {:control_returned, token}))
-
-    assert {:ok, token} = GenServer.call(owner, {:control_permit, ["a", "b"], :ordinary})
-    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["b"], :ordinary})
-    assert :ok = GenServer.call(owner, {:control_returned, token})
-  end
-
-  test "busy control permits close clock and status requests for reconciliation", %{root: root} do
-    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
-
-    {:ok, permit} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
-
+  test "unavailable SQL pool closes clock and status requests for reconciliation" do
     binding = %{
       "acquisition" => "a",
       "profile" => "paired_exam",
@@ -106,34 +84,27 @@ defmodule MedFabric.Exam.RootOwnershipTest do
       assert {:stop, :normal, {1011, "reconcile_required"}, _} =
                AcquisitionSocket.handle_in({raw, [opcode: :text]}, state)
     end
-
-    :ok = GenServer.call(owner, {:control_returned, permit})
   end
 
-  test "death cannot return a checkout permit or an effect gate", %{root: root} do
+  test "death cannot return an effect gate", %{root: root} do
     owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
 
     parent = self()
 
     worker =
       spawn(fn ->
-        {:ok, token} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
         :ok = DeviceRootLock.gate(owner, {"a", "audio"})
-        send(parent, {:reserved, self(), token})
+        send(parent, {:reserved, self()})
 
         receive do
           :die -> :ok
         end
       end)
 
-    assert_receive {:reserved, ^worker, token}
+    assert_receive {:reserved, ^worker}
     ref = Process.monitor(worker)
     send(worker, :die)
     assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
-    # Neither another caller nor a successor can return the dead owner's permit,
-    # whether or not the root has consumed its monitor notification yet.
-    assert {:error, :checkout_cleanup_unknown} = GenServer.call(owner, {:control_returned, token})
-    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
     assert {:error, reason} = DeviceRootLock.gate(owner, {"a", "audio"})
     assert reason in [:prior_effect_quiescence_required, :effect_in_flight]
   end

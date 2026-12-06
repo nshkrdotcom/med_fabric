@@ -81,7 +81,13 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
           :run -> :ok
         end
 
-        result = MedFabric.Exam.IntegrationFixtures.run_finalization(c, bind.id, System.monotonic_time(:millisecond) + 30_000)
+        result =
+          MedFabric.Exam.IntegrationFixtures.run_finalization(
+            c,
+            bind.id,
+            System.monotonic_time(:millisecond) + 30_000
+          )
+
         send(parent, {:installed, self(), result})
 
         receive do

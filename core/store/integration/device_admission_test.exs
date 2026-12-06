@@ -589,7 +589,16 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
   test "timed-out command requires exact historical application and preserves an unknown sample boundary",
        c do
     {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello())
-    assert {:ok, %{id: _}} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "half")
+
+    assert {:ok, %{id: _}} =
+             DeviceCommands.request(
+               c.db,
+               "encounter",
+               bind.id,
+               "clinician",
+               AcquisitionSessions.nonce(),
+               "half"
+             )
 
     assert {:ok,
             %{
@@ -603,7 +612,14 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     assert command["boot"] == bind.boot and command["generation"] == to_string(bind.generation)
 
     assert {:error, :reconciliation_required} =
-             DeviceCommands.request(c.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "unity")
+             DeviceCommands.request(
+               c.db,
+               "encounter",
+               bind.id,
+               "clinician",
+               AcquisitionSessions.nonce(),
+               "unity"
+             )
 
     AcquisitionSessions.rows(
       c.db,
@@ -660,7 +676,15 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
                [bind.id]
              )
 
-    assert {:ok, %{id: _}} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "unity")
+    assert {:ok, %{id: _}} =
+             DeviceCommands.request(
+               c.db,
+               "encounter",
+               bind.id,
+               "clinician",
+               AcquisitionSessions.nonce(),
+               "unity"
+             )
 
     assert {:ok, %{"command" => %{"expected_epoch" => "1"}}} =
              DeviceCommands.poll(c.db, bind, "next_poll")
@@ -668,7 +692,16 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
 
   test "expired requested command is known rejected and readback attempts remain bounded", c do
     {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello())
-    assert {:ok, %{id: _}} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "half")
+
+    assert {:ok, %{id: _}} =
+             DeviceCommands.request(
+               c.db,
+               "encounter",
+               bind.id,
+               "clinician",
+               AcquisitionSessions.nonce(),
+               "half"
+             )
 
     AcquisitionSessions.rows(
       c.db,
@@ -682,7 +715,16 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     assert [["rejected", %{"reason" => "expired_before_dispatch"}]] =
              AcquisitionSessions.rows(c.db, "SELECT state,result FROM device_commands", [])
 
-    assert {:ok, %{id: _}} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "unity")
+    assert {:ok, %{id: _}} =
+             DeviceCommands.request(
+               c.db,
+               "encounter",
+               bind.id,
+               "clinician",
+               AcquisitionSessions.nonce(),
+               "unity"
+             )
+
     {:ok, %{"command" => command}} = DeviceCommands.poll(c.db, bind, "dispatch")
 
     AcquisitionSessions.rows(
@@ -735,7 +777,14 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
       {:ok, bind} = AcquisitionSessions.admit(local.db, c.principal, F.hello())
 
       assert {:ok, %{id: _}} =
-               DeviceCommands.request(local.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "half")
+               DeviceCommands.request(
+                 local.db,
+                 "encounter",
+                 bind.id,
+                 "clinician",
+                 AcquisitionSessions.nonce(),
+                 "half"
+               )
 
       command =
         if dispatched? do
@@ -772,7 +821,14 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
           )
 
       assert {:error, :inactive} =
-               DeviceCommands.request(local.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "unity")
+               DeviceCommands.request(
+                 local.db,
+                 "encounter",
+                 bind.id,
+                 "clinician",
+                 AcquisitionSessions.nonce(),
+                 "unity"
+               )
     end
   end
 end

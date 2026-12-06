@@ -1,7 +1,7 @@
 defmodule MedFabric.Exam.DeviceRootLock do
   @moduledoc "Exclusive service-owned root, immutable deployment identity and local effect gates. Lock loss is fail-stop."
   use GenServer, shutdown: 35_000
-  alias MedEx.Storage.EffectiveUID
+  alias MedEx.Storage.{EffectiveUID, RootLock}
   alias MedFabric.Exam.{ChunkReclamation, LogPrivacy}
   alias MedFabric.Exam.DeviceRootLock.{Filesystem, Gate, Ledger}
 
@@ -108,48 +108,48 @@ defmodule MedFabric.Exam.DeviceRootLock do
          {:ok, lock_identity} <- Filesystem.ensure_lock_file(root, uid),
          path = Path.join(root, "capture-service.lock"),
          {:ok, guardian, guardian_ref, port, guardian_token} <-
-           MedEx.Storage.RootLock.prepare(path) do
-    if EffectiveUID.resolve() == {:ok, uid} and
-         Filesystem.root_identity(root) == {:ok, root_identity} and
-         Filesystem.trusted_path(root, uid) == :ok and
-         Filesystem.secure_file_identity(path, uid) == {:ok, lock_identity} and
-         Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) ==
-           {:ok, marker_identity} do
-      :ok = MedEx.Storage.RootLock.activate(guardian, guardian_ref, guardian_token)
+           RootLock.prepare(path) do
+      if EffectiveUID.resolve() == {:ok, uid} and
+           Filesystem.root_identity(root) == {:ok, root_identity} and
+           Filesystem.trusted_path(root, uid) == :ok and
+           Filesystem.secure_file_identity(path, uid) == {:ok, lock_identity} and
+           Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) ==
+             {:ok, marker_identity} do
+        :ok = RootLock.activate(guardian, guardian_ref, guardian_token)
 
-      {:ok,
-       %{
-         guardian: guardian,
-         guardian_ref: guardian_ref,
-         guardian_token: guardian_token,
-         consumers: %{},
-         unsafe_consumer: false,
-         root: root,
-         uuid: uuid,
-         uid: uid,
-         root_identity: root_identity,
-         lock_identity: lock_identity,
-         marker_identity: marker_identity,
-         port: port,
-         token: make_ref(),
-         gates: %{},
-         openings: %{},
-         handoffs: %{},
-         maintenance: nil,
-         reconciled: false,
-         last_maintenance: nil,
-         connections: %{},
-         sessions: %{},
-         latest: %{},
-         allocation_epoch: 0,
-         resources: %{},
-         jobs: %{},
-         playbacks: %{},
-         preview: nil,
-         quotas: budgets
-       }}
+        {:ok,
+         %{
+           guardian: guardian,
+           guardian_ref: guardian_ref,
+           guardian_token: guardian_token,
+           consumers: %{},
+           unsafe_consumer: false,
+           root: root,
+           uuid: uuid,
+           uid: uid,
+           root_identity: root_identity,
+           lock_identity: lock_identity,
+           marker_identity: marker_identity,
+           port: port,
+           token: make_ref(),
+           gates: %{},
+           openings: %{},
+           handoffs: %{},
+           maintenance: nil,
+           reconciled: false,
+           last_maintenance: nil,
+           connections: %{},
+           sessions: %{},
+           latest: %{},
+           allocation_epoch: 0,
+           resources: %{},
+           jobs: %{},
+           playbacks: %{},
+           preview: nil,
+           quotas: budgets
+         }}
       else
-        MedEx.Storage.RootLock.cancel(guardian, guardian_token)
+        RootLock.cancel(guardian, guardian_token)
         {:stop, :untrusted_artifact_root}
       end
     else
@@ -881,7 +881,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
     # workers and raw manifest installers. A poisoned coordinator map alone
     # neither proves nor disproves that those physical owners have finished.
     if graceful and await_physical_shutdown(s, System.monotonic_time(:millisecond) + 30_000) do
-      MedEx.Storage.RootLock.release(s.guardian, s.guardian_ref, s.guardian_token)
+      RootLock.release(s.guardian, s.guardian_ref, s.guardian_token)
     else
       # Do not close the flock while an admitted/unknown effect can still run.
       # The independent holder retains it until the entire VM has stopped.

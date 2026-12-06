@@ -104,7 +104,9 @@ defmodule MedFabric.Handheld.PLXAdapterTest do
                "event" => wire
              })
 
-    assert {:ok, %{"event" => ^wire}} = MedEx.CanonicalJSON.decode(bytes, MedEx.CanonicalJSON.limits(16_384, 8192))
+    assert {:ok, %{"event" => ^wire}} =
+             MedEx.CanonicalJSON.decode(bytes, MedEx.CanonicalJSON.limits(16_384, 8192))
+
     assert {:error, _} = Control.decode(bytes)
     unknown = PLXPeripheral.event(raw, "unknown-time", 2, nil, config)
     assert {:ok, %{device_time: :unknown}} = MedEx.Serialization.measurement(unknown)

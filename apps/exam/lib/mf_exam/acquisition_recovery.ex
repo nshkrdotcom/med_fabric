@@ -13,9 +13,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
          :ok <- reconcile_startup_attempts(context, catalog),
          {:ok, current} <- Recovery.artifact_catalog(context.db, :startup),
          :ok <- namespace(context, current),
-         {:ok, _} <- manifests(context, current.manifests),
-         :ok <- DeviceRootLock.reconciled(context.root_owner) do
-      :ok
+         {:ok, _} <- manifests(context, current.manifests) do
+      DeviceRootLock.reconciled(context.root_owner)
     end
   end
 
@@ -227,7 +226,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
            Path.join(path, file) ==
              AcquisitionManifest.manifest_path(context, acquisition.id, digest),
          {:ok, bytes} <- AcquisitionManifest.read_manifest(context, acquisition.id, digest),
-         {:ok, manifest} <- CanonicalJSON.decode(bytes, CanonicalJSON.limits(67_108_864, 32_000_000)),
+         {:ok, manifest} <-
+           CanonicalJSON.decode(bytes, CanonicalJSON.limits(67_108_864, 32_000_000)),
          true <- CanonicalJSON.encode(manifest) == bytes,
          true <-
            manifest["schema"] == "medfabric.acquisition-manifest.v4" and

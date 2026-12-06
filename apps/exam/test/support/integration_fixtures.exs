@@ -3,7 +3,6 @@ defmodule MedFabric.Exam.IntegrationFixtures do
   alias MedEx.Wire.FrameV1
   alias MedFabric.Exam.AcquisitionManifest
   alias MedFabric.Exam.ClockObservations
-  alias MedFabric.Exam.DeviceRootLock
   alias MedFabric.Store.AcquisitionSessions
   alias MedFabric.Store.DeviceSessions
   alias MedFabric.Store.Encounters
@@ -60,10 +59,16 @@ defmodule MedFabric.Exam.IntegrationFixtures do
         )
       )
 
-    urgent_db = start_supervised!(Supervisor.child_spec(
-      {Postgres, url: url, parameters: [search_path: schema], pool_size: 2},
-      id: :fixture_urgent_database))
+    urgent_db =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Postgres, url: url, parameters: [search_path: schema], pool_size: 2},
+          id: :fixture_urgent_database
+        )
+      )
+
     policy = %{commit: :local_durable, schema: schema}
+
     context = %MedFabric.Exam.Context{
       db: %Postgres{pool: db, lane: :ordinary, durability_policy: policy},
       urgent_db: %Postgres{pool: urgent_db, lane: :urgent, durability_policy: policy},
@@ -201,14 +206,19 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     run_finalization(context, bind.id)
   end
 
-  def run_finalization(context, acquisition), do: run_finalization(context, acquisition, System.monotonic_time(:millisecond)+300_000)
+  def run_finalization(context, acquisition),
+    do: run_finalization(context, acquisition, System.monotonic_time(:millisecond) + 300_000)
 
   def run_finalization(context, acquisition, deadline) do
     alias MedFabric.Store.AcquisitionSessions, as: S
     token = S.nonce()
-    with {:ok,^token} <- S.begin_settlement_work(context.effect_db,acquisition,token) do
-      result = run_owned(fn -> AcquisitionManifest.run(context,acquisition,token,deadline) end)
-      if AcquisitionManifest.known_quiescent?(result), do: S.finish_settlement_work(context.effect_db,acquisition,token,result)
+
+    with {:ok, ^token} <- S.begin_settlement_work(context.effect_db, acquisition, token) do
+      result = run_owned(fn -> AcquisitionManifest.run(context, acquisition, token, deadline) end)
+
+      if AcquisitionManifest.known_quiescent?(result),
+        do: S.finish_settlement_work(context.effect_db, acquisition, token, result)
+
       result
     end
   end

@@ -117,7 +117,10 @@ defmodule MedFabric.Exam.ManifestBodyMeasurement do
 
   defp input(["--manifest", path]) do
     bytes = File.read!(path)
-    {:ok, %{"schema" => "medfabric.acquisition-manifest.v4"}} = CanonicalJSON.decode(bytes, CanonicalJSON.limits(67_108_864, 32_000_000))
+
+    {:ok, %{"schema" => "medfabric.acquisition-manifest.v4"}} =
+      CanonicalJSON.decode(bytes, CanonicalJSON.limits(67_108_864, 32_000_000))
+
     {"supplied_v3_manifest; physical authority must be verified by the release harness", bytes}
   end
 

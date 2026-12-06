@@ -793,7 +793,11 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
 
     {pid, ref} =
       spawn_monitor(fn ->
-        {elapsed, result} = :timer.tc(fn -> MedFabric.Exam.IntegrationFixtures.run_finalization(c, acquisition, deadline) end)
+        {elapsed, result} =
+          :timer.tc(fn ->
+            MedFabric.Exam.IntegrationFixtures.run_finalization(c, acquisition, deadline)
+          end)
+
         send(parent, {:fixture_verification_result, self(), result, elapsed})
       end)
 

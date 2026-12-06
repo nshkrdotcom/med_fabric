@@ -181,8 +181,14 @@ defmodule MedFabric.ExamWeb.DeviceLive do
 
     {:noreply,
      s
-     |> assign(:message, if(match?({:ok, _}, result), do: "Monitor command requested", else: "Command refused"))
-     |> assign(:gain_request, if(match?({:ok, _}, result), do: AcquisitionSessions.nonce(), else: s.assigns.gain_request))}
+     |> assign(
+       :message,
+       if(match?({:ok, _}, result), do: "Monitor command requested", else: "Command refused")
+     )
+     |> assign(
+       :gain_request,
+       if(match?({:ok, _}, result), do: AcquisitionSessions.nonce(), else: s.assigns.gain_request)
+     )}
   end
 
   defp event(_, _, s), do: {:noreply, s}

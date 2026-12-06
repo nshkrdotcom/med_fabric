@@ -51,8 +51,14 @@ defmodule MedFabric.ExamWeb.DeviceAction do
         b["choice"]
       )
 
-  defp action(%{"action" => "monitor_gain", "gain" => gain, "request_id" => request_id}, c, e, id, a),
-    do: DeviceCommands.request(c.db, e, id, a, request_id, gain)
+  defp action(
+         %{"action" => "monitor_gain", "gain" => gain, "request_id" => request_id},
+         c,
+         e,
+         id,
+         a
+       ),
+       do: DeviceCommands.request(c.db, e, id, a, request_id, gain)
 
   defp action(%{"action" => "stop"}, c, e, id, a),
     do: AcquisitionWorkflow.stop(c, e, id, a)

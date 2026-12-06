@@ -143,8 +143,15 @@ defmodule MedFabric.Store.Deliveries do
       prior = Enum.reject(attempts(tx, d.id), &(&1.id == claim.attempt_id))
       unless dispatch_allowed?(prior, d.conditional_qualified), do: S.abort(tx, :unsafe_dispatch)
 
-      [[remaining_ms]] = S.rows(tx,"SELECT GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (lease_until-clock_timestamp()))*1000))::integer FROM outbox_deliveries WHERE id=$1",[d.id])
-      if remaining_ms < 3500, do: S.abort(tx,:lease_too_short)
+      [[remaining_ms]] =
+        S.rows(
+          tx,
+          "SELECT GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (lease_until-clock_timestamp()))*1000))::integer FROM outbox_deliveries WHERE id=$1",
+          [d.id]
+        )
+
+      if remaining_ms < 3500, do: S.abort(tx, :lease_too_short)
+
       append(
         tx,
         d.id,
@@ -156,7 +163,10 @@ defmodule MedFabric.Store.Deliveries do
         nil
       )
 
-      %{remaining_ms: remaining_ms, claim: %{d | token: claim.token, attempt_id: claim.attempt_id}}
+      %{
+        remaining_ms: remaining_ms,
+        claim: %{d | token: claim.token, attempt_id: claim.attempt_id}
+      }
     end)
   end
 

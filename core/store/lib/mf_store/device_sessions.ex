@@ -5,9 +5,12 @@ defmodule MedFabric.Store.DeviceSessions do
   def enroll(db, id, token) when is_binary(token) and byte_size(token) in 32..4096 do
     S.write(db, fn tx ->
       S.writable!(tx)
-      S.rows(tx,
+
+      S.rows(
+        tx,
         "INSERT INTO device_credentials(device_id,token_hash) VALUES($1,$2) ON CONFLICT(device_id) DO UPDATE SET token_hash=EXCLUDED.token_hash WHERE device_credentials.token_hash=EXCLUDED.token_hash RETURNING device_id",
-        [id, MedEx.Serialization.sha256(token)]) == [[id]]
+        [id, MedEx.Serialization.sha256(token)]
+      ) == [[id]]
     end) == {:ok, true}
   end
 

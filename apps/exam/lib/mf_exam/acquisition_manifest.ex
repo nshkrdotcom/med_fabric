@@ -57,7 +57,10 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   @doc "Executed only by an admitted root worker with its original absolute deadline."
   def run(context, id, run_id, deadline) do
     with :ok <- before_deadline(deadline),
-         {:ok, :ok} <- S.settlement(Context.effects(context), id, fn tx, _ -> S.assert_run!(tx, id, run_id) end),
+         {:ok, :ok} <-
+           S.settlement(Context.effects(context), id, fn tx, _ ->
+             S.assert_run!(tx, id, run_id)
+           end),
          :ok <- DeviceRootLock.verification_slot(context.root_owner, id) do
       result = evaluate_verification(fn -> run_admitted(context, id, run_id, deadline) end)
       finish_verification_slot(context, id, result)
@@ -140,7 +143,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     end
   end
 
-  defp prepare_freeze(_context, _id, _run_id, "finalizing", deadline), do: before_deadline(deadline)
+  defp prepare_freeze(_context, _id, _run_id, "finalizing", deadline),
+    do: before_deadline(deadline)
 
   defp prepare_freeze(context, id, run_id, "settlement_pending", deadline) do
     with :ok <- before_deadline(deadline),
@@ -535,7 +539,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   def verify_candidate(context, frozen, bytes) do
     deadline = System.monotonic_time(:millisecond) + @verification_ms
 
-    with {:ok, value} <- CanonicalJSON.decode(frozen.bytes, CanonicalJSON.limits(16_777_216, 8_388_608)),
+    with {:ok, value} <-
+           CanonicalJSON.decode(frozen.bytes, CanonicalJSON.limits(16_777_216, 8_388_608)),
          true <-
            CanonicalJSON.encode(value) == frozen.bytes and
              Serialization.sha256(frozen.bytes) == frozen.digest,
@@ -690,7 +695,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          {:ok, bytes, _stamp} <-
            MedEx.Storage.File.read_bounded_regular_file(path, @manifest_bytes),
          true <- Serialization.sha256(bytes) == digest,
-         {:ok, value} <- CanonicalJSON.decode(bytes, CanonicalJSON.limits(@manifest_bytes, 32_000_000)),
+         {:ok, value} <-
+           CanonicalJSON.decode(bytes, CanonicalJSON.limits(@manifest_bytes, 32_000_000)),
          true <- CanonicalJSON.encode(value) == bytes do
       {:ok, bytes}
     else
@@ -724,8 +730,11 @@ defmodule MedFabric.Exam.AcquisitionManifest do
           _ -> {:error, :manifest_install_unknown}
         end
 
-      {:error, :immutable_conflict} -> {:error, :manifest_conflict}
-      {:error, _} -> {:error, :manifest_install_unknown}
+      {:error, :immutable_conflict} ->
+        {:error, :manifest_conflict}
+
+      {:error, _} ->
+        {:error, :manifest_install_unknown}
     end
   end
 

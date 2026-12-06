@@ -3,7 +3,7 @@ defmodule MedFabric.Handheld.Spool do
   use GenServer, restart: :temporary, shutdown: 35_000
   import Bitwise, only: [band: 2]
   alias MedEx.{Receipt, Serialization, StreamCursor, StreamSpec}
-  alias MedEx.Storage.EffectiveUID
+  alias MedEx.Storage.{EffectiveUID, RootLock}
   alias MedFabric.Handheld.Diagnostics
   alias MedFabric.Handheld.Spool.{Batch, Metadata, Plan}
   @namespace %{"schema" => "mf_handheld.spool", "revision" => 3}
@@ -129,7 +129,7 @@ defmodule MedFabric.Handheld.Spool do
          :ok <- prepare_root(root, uid),
          {:ok, %{major_device: device, inode: inode}} <- File.lstat(root),
          {:ok, guardian, guardian_ref, owner, guardian_token} <-
-           MedEx.Storage.RootLock.prepare(Path.join(root, "spool.lock")) do
+           RootLock.prepare(Path.join(root, "spool.lock")) do
       ownership = %{
         root: Path.expand(root),
         root_identity: {device, inode},
@@ -145,13 +145,14 @@ defmodule MedFabric.Handheld.Spool do
       }
 
       if owned_root?(ownership) do
-        :ok = MedEx.Storage.RootLock.activate(guardian, guardian_ref, guardian_token)
+        :ok = RootLock.activate(guardian, guardian_ref, guardian_token)
         initialize_owned_root(ownership, limit)
       else
-        MedEx.Storage.RootLock.cancel(guardian, guardian_token)
+        RootLock.cancel(guardian, guardian_token)
         {:stop, :unsafe_spool_root}
       end
     else
+      {:error, :root_in_use} -> {:stop, :spool_already_owned}
       {:error, reason} -> {:stop, reason}
       _ -> {:stop, :invalid_spool_options}
     end
@@ -1372,21 +1373,31 @@ defmodule MedFabric.Handheld.Spool do
            namespace: :spool,
            max_bytes: 262_440
          ) do
-      :ok -> :ok
-      {:error, :immutable_conflict} -> raise ArgumentError, "immutable spool conflict"
+      :ok ->
+        :ok
+
+      {:error, :immutable_conflict} ->
+        raise File.Error, reason: :eexist, action: "install spool record", path: path
+
       {:error, {:not_committed, reason}} when is_atom(reason) ->
         raise File.Error, reason: reason, action: "install spool record", path: path
-      {:error, _} -> raise ArgumentError, "spool install outcome unknown"
+
+      {:error, _} ->
+        raise ArgumentError, "spool install outcome unknown"
     end
   end
 
   defp stage!(path, bytes) do
     File.mkdir_p!(Path.dirname(path))
     tmp = path <> ".tmp." <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+
     fd =
       case :file.open(tmp, [:write, :raw, :binary, :exclusive]) do
-        {:ok, fd} -> fd
-        {:error, reason} -> raise File.Error, reason: reason, action: "open spool stage", path: tmp
+        {:ok, fd} ->
+          fd
+
+        {:error, reason} ->
+          raise File.Error, reason: reason, action: "open spool stage", path: tmp
       end
 
     result =
@@ -1401,10 +1412,13 @@ defmodule MedFabric.Handheld.Spool do
       end
 
     case {result, :file.close(fd)} do
-      {:ok, :ok} -> tmp
+      {:ok, :ok} ->
+        tmp
+
       {{:error, reason}, :ok} ->
         File.rm(tmp)
         raise File.Error, reason: reason, action: "stage spool record", path: tmp
+
       {_, {:error, reason}} ->
         raise File.Error, reason: reason, action: "close spool stage", path: tmp
     end
@@ -1415,7 +1429,7 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp release_lock(state),
-    do: MedEx.Storage.RootLock.release(state.guardian, state.guardian_ref, state.guardian_token)
+    do: RootLock.release(state.guardian, state.guardian_ref, state.guardian_token)
 
   def terminate(_, %{owns_lock: true} = state) do
     deadline = System.monotonic_time(:millisecond) + 30_000
@@ -1524,6 +1538,7 @@ defmodule MedFabric.Handheld.Spool do
     with :ok <- File.mkdir_p(dir),
          {:ok, stat} <- File.lstat(dir),
          true <- stat.type == :directory,
+         :ok <- File.chmod(dir, 0o700),
          :ok <- MedEx.Storage.File.sync_directory(root) do
       files = File.ls!(dir)
 

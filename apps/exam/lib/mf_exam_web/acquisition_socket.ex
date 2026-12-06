@@ -274,8 +274,11 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
           preview_token: token
       })
     else
-      {:error, {:not_submitted, _}} -> recover_connection(s, "open_monitor", :database_unavailable)
-      failure -> denied(s, "open_monitor", failure)
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "open_monitor", :database_unavailable)
+
+      failure ->
+        denied(s, "open_monitor", failure)
     end
   end
 
@@ -393,11 +396,20 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         s
       )
     else
-      false -> recover_connection(s, "heartbeat", :authority_ended)
-      {:error, {:control_deadline, _}} -> recover_connection(s, "heartbeat", :authority_ended)
-      {:error, {:not_submitted, _}} -> recover_connection(s, "heartbeat", :database_unavailable)
-      {:error, {:rollback, :contention, _}} = failure -> recover_connection(s, "heartbeat", failure)
-      failure -> denied(s, "heartbeat", failure)
+      false ->
+        recover_connection(s, "heartbeat", :authority_ended)
+
+      {:error, {:control_deadline, _}} ->
+        recover_connection(s, "heartbeat", :authority_ended)
+
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "heartbeat", :database_unavailable)
+
+      {:error, {:rollback, :contention, _}} = failure ->
+        recover_connection(s, "heartbeat", failure)
+
+      failure ->
+        denied(s, "heartbeat", failure)
     end
   end
 
@@ -492,9 +504,14 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp save_fact(s, type, body) do
     case S.record_fact(s.context.db, s.bind, type, body) do
-      {:ok, :ok} -> reply("recorded", %{}, %{s | probe: nil})
-      {:error, {:not_submitted, _}} -> recover_connection(s, "save_fact_#{type}", :database_unavailable)
-      failure -> denied(s, "save_fact_#{type}", failure)
+      {:ok, :ok} ->
+        reply("recorded", %{}, %{s | probe: nil})
+
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "save_fact_#{type}", :database_unavailable)
+
+      failure ->
+        denied(s, "save_fact_#{type}", failure)
     end
   end
 

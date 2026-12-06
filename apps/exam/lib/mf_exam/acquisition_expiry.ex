@@ -30,7 +30,9 @@ defmodule MedFabric.Exam.AcquisitionExpiry do
 
   def sweep_one(context, id) do
     case S.expire(Context.urgent(context), id, ClockObservations.wall_mapping()) do
-      {:ok, _} -> :ok
+      {:ok, _} ->
+        :ok
+
       failure ->
         LogPrivacy.failure("expiry_sql", failure)
         failure

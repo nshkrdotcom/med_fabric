@@ -12,7 +12,7 @@ defmodule MedFabric.Exam.Application do
     PreviewGateway
   }
 
-  alias MedFabric.Store.{Encounters, Postgres}
+  alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres}
   @asset_revision "0.6.0"
   @asset_hashes %{
     "exam.js" => "0b81feb069509b6f5dd850f209a975f9a8f156d2640403c1fa8a84843a3d264f",
@@ -96,7 +96,7 @@ defmodule MedFabric.Exam.Application do
 
   def recover do
     :ok = AcquisitionRecovery.startup(Exam.context())
-    :ok = MedFabric.Store.AcquisitionSessions.recover_interrupted_runs(Exam.context().effect_db)
+    :ok = AcquisitionSessions.recover_interrupted_runs(Exam.context().effect_db)
     :ok = open_encounters(Exam.lab().encounters)
     :ignore
   rescue
@@ -108,32 +108,49 @@ defmodule MedFabric.Exam.Application do
   def runtime do
     context = Exam.context()
     sidecar = Application.get_env(:mf_exam, :sidecar)
-    preview = if is_nil(sidecar), do: [], else: [
-      %{id: :preview, type: :supervisor, start: {__MODULE__, :preview, [context, sidecar]}}
-    ]
 
-    Supervisor.start_link([
-      %{id: :background, type: :supervisor, start: {__MODULE__, :background, [context]}}
-    ] ++ preview ++ [MedFabric.ExamWeb.Endpoint], strategy: :one_for_one)
+    preview =
+      if is_nil(sidecar),
+        do: [],
+        else: [
+          %{id: :preview, type: :supervisor, start: {__MODULE__, :preview, [context, sidecar]}}
+        ]
+
+    Supervisor.start_link(
+      [
+        %{id: :background, type: :supervisor, start: {__MODULE__, :background, [context]}}
+      ] ++ preview ++ [MedFabric.ExamWeb.Endpoint],
+      strategy: :one_for_one
+    )
   end
 
   def background(context \\ Exam.context(), sidecar \\ nil) do
-    preview = if is_nil(sidecar), do: [], else: [
-      %{id: :preview, type: :supervisor, start: {__MODULE__, :preview, [context, sidecar]}}
-    ]
-    Supervisor.start_link([
-      {AcquisitionExpiry, context},
-      {DeliveryWorker, context},
-      {MedFabric.Exam.ChunkReclamationWorker, context},
-      %{id: :settlement, type: :supervisor, start: {__MODULE__, :settlement, [context]}}
-    ] ++ preview, strategy: :one_for_one)
+    preview =
+      if is_nil(sidecar),
+        do: [],
+        else: [
+          %{id: :preview, type: :supervisor, start: {__MODULE__, :preview, [context, sidecar]}}
+        ]
+
+    Supervisor.start_link(
+      [
+        {AcquisitionExpiry, context},
+        {DeliveryWorker, context},
+        {MedFabric.Exam.ChunkReclamationWorker, context},
+        %{id: :settlement, type: :supervisor, start: {__MODULE__, :settlement, [context]}}
+      ] ++ preview,
+      strategy: :one_for_one
+    )
   end
 
   def settlement(context) do
-    Supervisor.start_link([
-      {Task.Supervisor, name: context.settlement_tasks},
-      {MedFabric.Exam.AcquisitionFinalizer, context}
-    ], strategy: :one_for_all)
+    Supervisor.start_link(
+      [
+        {Task.Supervisor, name: context.settlement_tasks},
+        {MedFabric.Exam.AcquisitionFinalizer, context}
+      ],
+      strategy: :one_for_all
+    )
   end
 
   def preview(context, sidecar) do

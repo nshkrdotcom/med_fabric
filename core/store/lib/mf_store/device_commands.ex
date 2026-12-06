@@ -13,10 +13,20 @@ defmodule MedFabric.Store.DeviceCommands do
 
         unless S.identifier?(request_id) and s.encounter == enc and s.clinician == actor,
           do: S.abort(tx, :unauthorized)
-        case S.rows(tx,"SELECT id,request,state FROM device_commands WHERE acquisition_id=$1 AND request_id=$2",[id,request_id]) do
-          [[command_id,%{"actor" => ^actor,"gain" => ^gain},state]] -> %{id: command_id,state: state}
-          [] -> request_new!(tx,s,enc,id,actor,request_id,gain)
-          _ -> S.abort(tx,:request_conflict)
+
+        case S.rows(
+               tx,
+               "SELECT id,request,state FROM device_commands WHERE acquisition_id=$1 AND request_id=$2",
+               [id, request_id]
+             ) do
+          [[command_id, %{"actor" => ^actor, "gain" => ^gain}, state]] ->
+            %{id: command_id, state: state}
+
+          [] ->
+            request_new!(tx, s, enc, id, actor, request_id, gain)
+
+          _ ->
+            S.abort(tx, :request_conflict)
         end
       end
     )
@@ -24,64 +34,66 @@ defmodule MedFabric.Store.DeviceCommands do
 
   def request(_, _, _, _, _, _), do: {:error, :invalid_command}
 
-  defp request_new!(tx,s,enc,id,actor,request_id,gain) do
-        authorize_request!(tx,s,enc,id,actor)
-        [[epoch_text]] =
-          S.rows(
-            tx,
-            "SELECT COALESCE(MAX((result->>'epoch')::numeric),0)::text FROM device_commands WHERE acquisition_id=$1 AND state='applied'",
-            [id]
-          )
+  defp request_new!(tx, s, enc, id, actor, request_id, gain) do
+    authorize_request!(tx, s, enc, id, actor)
 
-        epoch = case MedEx.Serialization.parse_uint64(epoch_text) do
-          {:ok, n} -> n
-          _ -> S.abort(tx, :invalid_epoch)
+    [[epoch_text]] =
+      S.rows(
+        tx,
+        "SELECT COALESCE(MAX((result->>'epoch')::numeric),0)::text FROM device_commands WHERE acquisition_id=$1 AND state='applied'",
+        [id]
+      )
+
+    epoch =
+      case MedEx.Serialization.parse_uint64(epoch_text) do
+        {:ok, n} -> n
+        _ -> S.abort(tx, :invalid_epoch)
+      end
+
+    watermarks =
+      Map.new(
+        S.rows(
+          tx,
+          "SELECT DISTINCT ON(stream) stream,COALESCE(receipt->>'durable_sample','0') FROM stream_attempts WHERE acquisition_id=$1 ORDER BY stream,generation DESC",
+          [id]
+        ),
+        fn [name, text] ->
+          case MedEx.Serialization.parse_uint64(text) do
+            {:ok, n} -> {name, n}
+            _ -> S.abort(tx, :invalid_receipt)
+          end
         end
+      )
 
-        watermarks =
-          Map.new(
-            S.rows(
-              tx,
-              "SELECT DISTINCT ON(stream) stream,COALESCE(receipt->>'durable_sample','0') FROM stream_attempts WHERE acquisition_id=$1 ORDER BY stream,generation DESC",
-              [id]
-            ),
-            fn [name, text] ->
-              case MedEx.Serialization.parse_uint64(text) do
-                {:ok, n} -> {name, n}
-                _ -> S.abort(tx, :invalid_receipt)
-              end
-            end
-          )
+    request = %{
+      "id" => S.nonce(),
+      "actor" => actor,
+      "boot" => s.boot,
+      "generation" => to_string(s.generation),
+      "op" => "set_monitor_gain",
+      "target" => "handheld_monitor",
+      "expected_epoch" => to_string(epoch),
+      "gain" => gain,
+      "watermarks" => Map.new(watermarks, fn {k, v} -> {k, to_string(v)} end)
+    }
 
-        request = %{
-          "id" => S.nonce(),
-          "actor" => actor,
-          "boot" => s.boot,
-          "generation" => to_string(s.generation),
-          "op" => "set_monitor_gain",
-          "target" => "handheld_monitor",
-          "expected_epoch" => to_string(epoch),
-          "gain" => gain,
-          "watermarks" => Map.new(watermarks, fn {k, v} -> {k, to_string(v)} end)
-        }
+    fingerprint = MedEx.Serialization.sha256(MedEx.CanonicalJSON.encode(request))
 
-        fingerprint = MedEx.Serialization.sha256(MedEx.CanonicalJSON.encode(request))
+    state = %ControlInterlock{
+      target: "handheld_monitor",
+      boot_id: s.boot,
+      current_epoch: epoch,
+      generation: s.generation
+    }
 
-        state = %ControlInterlock{
-          target: "handheld_monitor",
-          boot_id: s.boot,
-          current_epoch: epoch,
-          generation: s.generation
-        }
+    case ControlInterlock.request(state, command(request, fingerprint), watermarks) do
+      {:ok, _, _} ->
+        insert_command!(tx, id, request_id, request, fingerprint)
+        %{id: request["id"], state: "requested"}
 
-        case ControlInterlock.request(state, command(request, fingerprint), watermarks) do
-          {:ok, _, _} ->
-            insert_command!(tx, id, request_id, request, fingerprint)
-            %{id: request["id"], state: "requested"}
-
-          _ ->
-            S.abort(tx, :invalid_command)
-        end
+      _ ->
+        S.abort(tx, :invalid_command)
+    end
   end
 
   defp insert_command!(tx, id, request_id, request, fingerprint) do

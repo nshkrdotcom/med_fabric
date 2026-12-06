@@ -8,6 +8,7 @@ defmodule MedFabric.Store.Encounters do
       ) do
     S.write(db, fn tx ->
       S.writable!(tx)
+
       case S.rows(
              tx,
              "INSERT INTO encounters(id,patient_actor,clinician_actor) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET id=EXCLUDED.id WHERE encounters.patient_actor=$2 AND encounters.clinician_actor=$3 AND encounters.closed_at IS NULL RETURNING id",

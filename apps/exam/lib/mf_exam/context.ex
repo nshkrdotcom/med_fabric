@@ -3,9 +3,14 @@ defmodule MedFabric.Exam.Context do
   alias MedFabric.Store.Postgres
 
   @enforce_keys [:db, :artifact_dir, :root_owner, :registry, :writers, :pubsub]
-  defstruct @enforce_keys ++ [urgent_db: nil, effect_db: nil,
-    finalizer: MedFabric.Exam.AcquisitionFinalizer,
-    settlement_tasks: MedFabric.Exam.SettlementTasks, verification_workers: 2]
+  defstruct @enforce_keys ++
+              [
+                urgent_db: nil,
+                effect_db: nil,
+                finalizer: MedFabric.Exam.AcquisitionFinalizer,
+                settlement_tasks: MedFabric.Exam.SettlementTasks,
+                verification_workers: 2
+              ]
 
   def effects(%{effect_db: %Postgres{lane: :effects} = db}), do: db
   def effects(%{db: %Postgres{lane: :bootstrap} = db}), do: db

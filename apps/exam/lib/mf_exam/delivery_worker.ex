@@ -118,8 +118,10 @@ defmodule MedFabric.Exam.DeliveryWorker do
   defp dispatch(context, intent) do
     with {:ok, claim} <- Deliveries.claim_delivery(context.db, intent.id),
          started = System.monotonic_time(:millisecond),
-         {:ok, %{remaining_ms: remaining, claim: claim}} <- Deliveries.before_dispatch(context.db, claim) do
+         {:ok, %{remaining_ms: remaining, claim: claim}} <-
+           Deliveries.before_dispatch(context.db, claim) do
       cutoff = started + remaining - 2_500
+
       result =
         FhirClient.deliver(claim.resource,
           base_url: claim.destination,

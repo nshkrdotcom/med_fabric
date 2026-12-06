@@ -211,52 +211,78 @@ defmodule MedFabric.Interop.FhirClient do
 
   defp request(opts, request_opts) do
     with {:ok, uri} <- destination(opts) do
-      cutoff = Keyword.get(opts,:cutoff_ms,System.monotonic_time(:millisecond)+5_000)
-      remaining = cutoff-System.monotonic_time(:millisecond)
+      cutoff = Keyword.get(opts, :cutoff_ms, System.monotonic_time(:millisecond) + 5_000)
+      remaining = cutoff - System.monotonic_time(:millisecond)
+
       if remaining < 1_000 do
-        {:error,:before_http}
+        {:error, :before_http}
       else
-        parent = self()
-        tag = make_ref()
-        {pid,monitor} = spawn_monitor(fn ->
-          result = try do
-            budget = cutoff-System.monotonic_time(:millisecond)
-            if budget < 1_000 do
-              {:error,:before_http}
-            else
-              Req.new(base_url: URI.to_string(uri), retry: false, redirect: false,
-                pool_timeout: min(500,budget), receive_timeout: min(5_000,budget),
-                connect_options: [timeout: min(1_000,budget)], decode_body: false,
-                into: fn event,pair ->
-                  if System.monotonic_time(:millisecond)<cutoff,
-                    do: bounded_body(event,pair), else: {:halt,pair}
-                end)
-              |> Req.merge(Keyword.take(opts,[:adapter]))
-              |> Req.request(request_opts)
-              |> decode_response()
-            end
-          rescue
-            _ -> {:error,:transport_unknown}
-          catch
-            _,_ -> {:error,:transport_unknown}
-          end
-          send(parent,{tag,result})
-        end)
-        receive do
-          {^tag,result} ->
-            Process.demonitor(monitor,[:flush])
-            if System.monotonic_time(:millisecond)<cutoff, do: result, else: {:error,:transport_unknown}
-          {:DOWN,^monitor,:process,^pid,_} -> {:error,:transport_unknown}
-        after max(0,cutoff-System.monotonic_time(:millisecond)) ->
-          Process.exit(pid,:kill)
-          receive do
-            {:DOWN,^monitor,:process,^pid,_} -> :ok
-          after 1_000 -> Process.demonitor(monitor,[:flush])
-          end
-          {:error,:transport_unknown}
-        end
+        monitored_request(uri, opts, request_opts, cutoff)
       end
     end
+  end
+
+  defp monitored_request(uri, opts, request_opts, cutoff) do
+    parent = self()
+    tag = make_ref()
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        send(parent, {tag, request_with_budget(uri, opts, request_opts, cutoff)})
+      end)
+
+    receive do
+      {^tag, result} ->
+        Process.demonitor(monitor, [:flush])
+
+        if System.monotonic_time(:millisecond) < cutoff,
+          do: result,
+          else: {:error, :transport_unknown}
+
+      {:DOWN, ^monitor, :process, ^pid, _} ->
+        {:error, :transport_unknown}
+    after
+      max(0, cutoff - System.monotonic_time(:millisecond)) ->
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^monitor, :process, ^pid, _} -> :ok
+        after
+          1_000 -> Process.demonitor(monitor, [:flush])
+        end
+
+        {:error, :transport_unknown}
+    end
+  end
+
+  defp request_with_budget(uri, opts, request_opts, cutoff) do
+    budget = cutoff - System.monotonic_time(:millisecond)
+
+    if budget < 1_000 do
+      {:error, :before_http}
+    else
+      Req.new(
+        base_url: URI.to_string(uri),
+        retry: false,
+        redirect: false,
+        finch: [pool_timeout: min(500, budget)],
+        receive_timeout: min(5_000, budget),
+        connect_options: [timeout: min(1_000, budget)],
+        decode_body: false,
+        into: fn event, pair ->
+          if System.monotonic_time(:millisecond) < cutoff,
+            do: bounded_body(event, pair),
+            else: {:halt, pair}
+        end
+      )
+      |> Req.merge(Keyword.take(opts, [:adapter]))
+      |> Req.request(request_opts)
+      |> decode_response()
+    end
+  rescue
+    _ -> {:error, :transport_unknown}
+  catch
+    _, _ -> {:error, :transport_unknown}
   end
 
   defp destination(opts) do

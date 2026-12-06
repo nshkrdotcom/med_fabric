@@ -632,10 +632,14 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
   @doc "Encounter-first transaction; PostgreSQL is the sole lock authority."
   def encounter_scope(db, enc, fun, opts \\ []) do
-    write(db, fn tx ->
-      rows(tx, "SELECT id FROM encounters WHERE id=$1 FOR UPDATE", [enc])
-      fun.(tx)
-    end, opts)
+    write(
+      db,
+      fn tx ->
+        rows(tx, "SELECT id FROM encounters WHERE id=$1 FOR UPDATE", [enc])
+        fun.(tx)
+      end,
+      opts
+    )
   end
 
   def writable!(tx) do

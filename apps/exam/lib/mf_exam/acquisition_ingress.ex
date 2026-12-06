@@ -379,11 +379,18 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   defp conflict(s) do
     case protected(s, :fail_conflict) do
       {:ok, _, next} ->
-        conflict = %{fence: s.attempt.fence, receipt: Serialization.to_map(next.receipt), reason: :duplicate_conflict}
+        conflict = %{
+          fence: s.attempt.fence,
+          receipt: Serialization.to_map(next.receipt),
+          reason: :duplicate_conflict
+        }
+
         case S.block_acquisition(Context.urgent(s.context), s.bind.id, conflict) do
           {:ok, result} when result in [:blocked, :settlement_owned] ->
             {:error, {:conflict, next.receipt}}
-          _ -> {:error, :outcome_unknown}
+
+          _ ->
+            {:error, :outcome_unknown}
         end
 
       error ->
