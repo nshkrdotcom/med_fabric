@@ -38,7 +38,7 @@ defmodule MedFabric.Exam.IntegrationFixtures do
         )
       )
 
-    {:ok, :ok} = Postgres.migrate(db, @uuid)
+    {:ok, :ok} = Postgres.migrate(Postgres.bootstrap(db, schema), @uuid)
     :ok = File.chmod(root, 0o700)
 
     owner =
@@ -60,15 +60,14 @@ defmodule MedFabric.Exam.IntegrationFixtures do
         )
       )
 
+    urgent_db = start_supervised!(Supervisor.child_spec(
+      {Postgres, url: url, parameters: [search_path: schema], pool_size: 2},
+      id: :fixture_urgent_database))
+    policy = %{commit: :local_durable, schema: schema}
     context = %MedFabric.Exam.Context{
-      db: %Postgres{
-        pool: db,
-        lane: :control,
-        admission:
-          {&DeviceRootLock.acquire_control(owner, &1, &2),
-           &DeviceRootLock.return_control(owner, &1)}
-      },
-      effect_db: %Postgres{pool: effect_db, lane: :effect},
+      db: %Postgres{pool: db, lane: :ordinary, durability_policy: policy},
+      urgent_db: %Postgres{pool: urgent_db, lane: :urgent, durability_policy: policy},
+      effect_db: %Postgres{pool: effect_db, lane: :effects, durability_policy: policy},
       artifact_dir: root,
       root_owner: owner,
       registry: __MODULE__.Registry,
@@ -77,7 +76,7 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     }
 
     {:ok, :ok} =
-      Encounters.open(db, %{
+      Encounters.open(context.db, %{
         "exam" => "encounter",
         "patient_actor" => "patient",
         "clinician_actor" => "clinician"
@@ -202,15 +201,17 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     run_finalization(context, bind.id)
   end
 
-  def run_finalization(context, acquisition),
-    do:
-      run_owned(fn ->
-        AcquisitionManifest.run(
-          context,
-          acquisition,
-          System.monotonic_time(:millisecond) + 300_000
-        )
-      end)
+  def run_finalization(context, acquisition), do: run_finalization(context, acquisition, System.monotonic_time(:millisecond)+300_000)
+
+  def run_finalization(context, acquisition, deadline) do
+    alias MedFabric.Store.AcquisitionSessions, as: S
+    token = S.nonce()
+    with {:ok,^token} <- S.begin_settlement_work(context.effect_db,acquisition,token) do
+      result = run_owned(fn -> AcquisitionManifest.run(context,acquisition,token,deadline) end)
+      if AcquisitionManifest.known_quiescent?(result), do: S.finish_settlement_work(context.effect_db,acquisition,token,result)
+      result
+    end
+  end
 
   # The root lock tracks filesystem consumers, which must exit normally.
   # ExUnit shuts down its test process with :shutdown.

@@ -42,6 +42,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
          rows: acquisition_rows(enc, actor, []),
          bands: %{},
          opened_evidence: %{},
+         gain_request: AcquisitionSessions.nonce(),
          message: nil
        )}
     else
@@ -72,8 +73,8 @@ defmodule MedFabric.ExamWeb.DeviceLive do
   defp acquisition_rows(enc, actor, previous) do
     case AcquisitionWorkflow.list(Exam.context(), enc, actor) do
       {:ok, rows} -> rows
-      {:error, :control_busy} -> previous
-      {:error, {:database_busy, _}} -> previous
+      {:error, {:not_submitted, _}} -> previous
+      {:error, {:rollback, :contention, _}} -> previous
       _ -> []
     end
   end
@@ -167,22 +168,21 @@ defmodule MedFabric.ExamWeb.DeviceLive do
      assign(s, :message, if(match?({:ok, _}, result), do: "Stop requested", else: "Stop refused"))}
   end
 
-  defp event("gain", %{"acquisition_id" => id, "gain" => gain}, s) do
+  defp event("gain", %{"acquisition_id" => id, "gain" => gain, "request_id" => request_id}, s) do
     result =
       DeviceCommands.request(
         Exam.context().db,
         s.assigns.enc,
         id,
         s.assigns.actor,
+        request_id,
         gain
       )
 
     {:noreply,
-     assign(
-       s,
-       :message,
-       if(match?({:ok, _}, result), do: "Monitor command requested", else: "Command refused")
-     )}
+     s
+     |> assign(:message, if(match?({:ok, _}, result), do: "Monitor command requested", else: "Command refused"))
+     |> assign(:gain_request, if(match?({:ok, _}, result), do: AcquisitionSessions.nonce(), else: s.assigns.gain_request))}
   end
 
   defp event(_, _, s), do: {:noreply, s}
@@ -223,7 +223,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
           <svg viewBox="0 0 800 125" role="img" aria-label="Live ECG"><polyline points={row.live.points} fill="none" stroke="currentColor" /></svg>
         </div>
         <form :if={row.profile == "paired_exam" && row.phase == "capturing"} phx-submit="gain">
-          <input type="hidden" name="acquisition_id" value={row.id} /><label>Monitor gain <select name="gain"><option value="unity">Unity</option><option value="half">Half</option></select></label><button>Request monitor gain</button>
+          <input type="hidden" name="acquisition_id" value={row.id} /><input type="hidden" name="request_id" value={@gain_request} /><label>Monitor gain <select name="gain"><option value="unity">Unity</option><option value="half">Half</option></select></label><button>Request monitor gain</button>
         </form>
         <section :if={row.phase == "capturing"} id={"monitor-#{row.id}"} phx-hook="DeviceMonitor" phx-update="ignore" data-endpoint={"/encounters/#{@enc}/acquisitions/#{row.id}/preview"} data-encounter={@enc}>
           <button type="button">Monitor audio</button><audio autoplay controls></audio><output></output>

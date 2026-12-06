@@ -157,9 +157,9 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         next
       )
     else
-      {:error, :control_busy} ->
+      {:error, {:not_submitted, _}} ->
         DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
-        recover_connection(s, "hello", :control_busy)
+        recover_connection(s, "hello", :database_unavailable)
 
       failure ->
         DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
@@ -242,7 +242,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     else
       {:error, reason}
       when reason in [
-             :control_busy,
+             :database_unavailable,
              :prior_effect_not_quiescent,
              :resource_measurement_changed,
              :ingress_outcome_unknown,
@@ -251,7 +251,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
            ] ->
         recover_connection(s, "open_stream", reason)
 
-      {:error, {:database_busy, _}} = failure ->
+      {:error, {:rollback, :contention, _}} = failure ->
         recover_connection(s, "open_stream", failure)
 
       failure ->
@@ -274,7 +274,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
           preview_token: token
       })
     else
-      {:error, :control_busy} -> recover_connection(s, "open_monitor", :control_busy)
+      {:error, {:not_submitted, _}} -> recover_connection(s, "open_monitor", :database_unavailable)
       failure -> denied(s, "open_monitor", failure)
     end
   end
@@ -361,8 +361,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:error, :inventory_pending} ->
         reply("inventory_pending", %{}, s)
 
-      {:error, :control_busy} ->
-        recover_connection(s, "finish_acquisition", :control_busy)
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "finish_acquisition", :database_unavailable)
 
       failure ->
         denied(s, "finish_acquisition", failure)
@@ -395,8 +395,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     else
       false -> recover_connection(s, "heartbeat", :authority_ended)
       {:error, {:control_deadline, _}} -> recover_connection(s, "heartbeat", :authority_ended)
-      {:error, :control_busy} -> recover_connection(s, "heartbeat", :control_busy)
-      {:error, {:database_busy, _}} = failure -> recover_connection(s, "heartbeat", failure)
+      {:error, {:not_submitted, _}} -> recover_connection(s, "heartbeat", :database_unavailable)
+      {:error, {:rollback, :contention, _}} = failure -> recover_connection(s, "heartbeat", failure)
       failure -> denied(s, "heartbeat", failure)
     end
   end
@@ -406,8 +406,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:ok, result} ->
         reply("durable", %{"event_id" => result.event_id, "fingerprint" => result.fingerprint}, s)
 
-      {:error, :control_busy} ->
-        recover_connection(s, "measurement", :control_busy)
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "measurement", :database_unavailable)
 
       failure ->
         denied(s, "measurement", failure)
@@ -419,7 +419,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
     case DeviceCommands.result(s.context.db, s.bind, result) do
       {:ok, :ok} -> reply("result_saved", %{}, s)
-      {:error, :control_busy} -> recover_connection(s, "result", :control_busy)
+      {:error, {:not_submitted, _}} -> recover_connection(s, "result", :database_unavailable)
       failure -> denied(s, "result", failure)
     end
   end
@@ -493,7 +493,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   defp save_fact(s, type, body) do
     case S.record_fact(s.context.db, s.bind, type, body) do
       {:ok, :ok} -> reply("recorded", %{}, %{s | probe: nil})
-      {:error, :control_busy} -> recover_connection(s, "save_fact_#{type}", :control_busy)
+      {:error, {:not_submitted, _}} -> recover_connection(s, "save_fact_#{type}", :database_unavailable)
       failure -> denied(s, "save_fact_#{type}", failure)
     end
   end
@@ -679,10 +679,10 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
          true <- active_stream?(scope, s) do
       encode_reply(type, fields, s)
     else
-      {:error, :control_busy} ->
-        recover_connection(s, "reply_authority_#{type}", :control_busy)
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "reply_authority_#{type}", :database_unavailable)
 
-      {:error, {:database_busy, _}} = failure ->
+      {:error, {:rollback, :contention, _}} = failure ->
         recover_connection(s, "reply_authority_#{type}", failure)
 
       failure ->

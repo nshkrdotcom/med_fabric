@@ -66,7 +66,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     id = intent(c, false)
     {:ok, pinned} = Deliveries.get(c.db, id)
     assert {:ok, claim} = Deliveries.claim_delivery(c.db, id)
-    assert {:ok, :ok} = Deliveries.before_dispatch(c.db, claim)
+    assert {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(c.db, claim)
 
     assert {:ok, "unresolved"} =
              Deliveries.record_attempt_outcome(c.db, claim, {:unknown, :timeout})
@@ -92,7 +92,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     c = F.context(root)
     id = intent(c, false)
     {:ok, claim} = Deliveries.claim_delivery(c.db, id)
-    {:ok, :ok} = Deliveries.before_dispatch(c.db, claim)
+    {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(c.db, claim)
 
     AcquisitionSessions.rows(
       c.db,
@@ -143,7 +143,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
              Deliveries.record_attempt_outcome(c.db, claim, {:matched, "Observation/late"})
 
     assert {:ok, retry} = Deliveries.claim_delivery(c.db, id)
-    assert {:ok, :ok} = Deliveries.before_dispatch(c.db, retry)
+    assert {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(c.db, retry)
     assert {:error, :invalid_claim_history} = Deliveries.before_dispatch(c.db, retry)
 
     assert {:ok, "confirmed"} =
@@ -159,7 +159,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     c = F.context(root)
     id = intent(c, true)
     {:ok, claim} = Deliveries.claim_delivery(c.db, id)
-    {:ok, :ok} = Deliveries.before_dispatch(c.db, claim)
+    {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(c.db, claim)
     expire(c, id)
     assert {:ok, :unresolved} = Deliveries.expire_claim(c.db, id)
     assert [_, _, [_, "result", "unknown", true, "claim_expired"]] = history(c, id)
@@ -213,7 +213,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     c = F.context(root)
     id = intent(c, false)
     {:ok, old} = Deliveries.claim_delivery(c.db, id)
-    {:ok, :ok} = Deliveries.before_dispatch(c.db, old)
+    {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(c.db, old)
     {:ok, "unresolved"} = Deliveries.record_attempt_outcome(c.db, old, {:unknown, :timeout})
 
     # This state cannot be admitted by claim_delivery/2: model an externally
@@ -304,7 +304,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     sender =
       Task.async(fn ->
         Postgrex.transaction(Postgres.pool(c.db), fn tx ->
-          assert {:ok, :ok} = Deliveries.before_dispatch(tx, claim)
+          assert {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(tx, claim)
           expire(%{c | db: tx}, id)
           send(parent, :send_recorded)
 
@@ -344,7 +344,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     c = F.context(root)
     id = intent(c, true)
     {:ok, claim} = Deliveries.claim_delivery(c.db, id)
-    {:ok, :ok} = Deliveries.before_dispatch(c.db, claim)
+    {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(c.db, claim)
 
     assert {:ok, "retryable"} =
              Deliveries.record_attempt_outcome(c.db, claim, {:unknown, :timeout})
@@ -370,7 +370,7 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     c = F.context(root)
     id = intent(c, true)
     {:ok, claim} = Deliveries.claim_delivery(c.db, id)
-    {:ok, :ok} = Deliveries.before_dispatch(c.db, claim)
+    {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(c.db, claim)
 
     assert {:ok, "conflict"} =
              Deliveries.record_attempt_outcome(

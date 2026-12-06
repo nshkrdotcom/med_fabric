@@ -94,7 +94,7 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
     ArgumentError -> nil
   end
 
-  def stop(context, enc, id, actor), do: S.stop(context.db, enc, id, actor)
+  def stop(context, enc, id, actor), do: S.stop(Context.urgent(context), enc, id, actor)
 
   @doc "Hold a root playback reservation through verified reads and synchronous local response handoff."
   # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity

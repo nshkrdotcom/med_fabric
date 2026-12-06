@@ -17,7 +17,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
   } do
     {c, id, _frozen} = frozen(root)
     expired = now() - 1
-    assert {:error, :verification_deadline} = AcquisitionManifest.run(c, id, expired)
+    assert {:error, :verification_deadline} = MedFabric.Exam.IntegrationFixtures.run_finalization(c, id, expired)
     assert {:error, :verification_deadline} = S.begin_verification(c.db, id, expired)
 
     assert [["finalizing", 0]] =
@@ -183,7 +183,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
 
     locker =
       Task.async(fn ->
-        Postgres.transaction(Context.effects(c), fn tx ->
+        Postgres.write(Context.effects(c), fn tx ->
           S.rows(tx, "SELECT pg_advisory_xact_lock(63060501)", [])
           send(parent, :locked)
 

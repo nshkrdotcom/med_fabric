@@ -3,7 +3,6 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
   alias MedEx.Serialization
   alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedFabric.Store.AcquisitionSessions.Policy
-  alias MedFabric.Store.Postgres
 
   def authorize_encounter!(tx, id, actor, role, access, mode \\ :update) do
     case S.rows(
@@ -50,15 +49,14 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
   end
 
   def scoped(db, bind, fun, mode \\ :share) do
-    Postgres.transaction(
+    S.write(
       db,
       fn tx ->
         S.writable!(tx)
         snapshot = snapshot!(tx, bind.id, mode)
         remaining = authorize_binding!(tx, bind, snapshot, mode)
         fun.(tx, Map.put(snapshot, :authority_ms, remaining))
-      end,
-      acquisition_ids: [bind.id]
+      end
     )
   end
 
@@ -70,7 +68,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
   def status_scoped(db, bind, fun), do: status_scoped(db, bind, fun, :share)
 
   def status_scoped(db, bind, fun, mode) do
-    Postgres.transaction(
+    S.write(
       db,
       fn tx ->
         S.writable!(tx)
@@ -90,8 +88,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
         end
 
         fun.(tx, s)
-      end,
-      acquisition_ids: [bind.id]
+      end
     )
   end
 

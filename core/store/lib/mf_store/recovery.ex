@@ -6,13 +6,12 @@ defmodule MedFabric.Store.Recovery do
   alias MedEx.{CanonicalJSON, Receipt, Serialization}
   alias MedEx.Storage.RootAuthority
   alias MedFabric.Store.AcquisitionSessions, as: S
-  alias MedFabric.Store.Postgres
   @maximum_inventory 268_435_456
   @catalog_tables ~w(encounters acquisitions acquisition_sessions stream_attempts acquisition_facts acquisition_frozen_inputs device_commands measurement_events acquisition_manifests manual_evidence reviews observations outbox_deliveries delivery_attempts)
 
   def block(db, cut_point) when is_binary(cut_point) do
     if lsn?(cut_point) do
-      Postgres.transaction(db, fn tx ->
+      S.write(db, fn tx ->
         S.rows(tx, "SELECT singleton FROM deployment_identity WHERE singleton FOR UPDATE", [])
 
         S.rows(
@@ -35,7 +34,7 @@ defmodule MedFabric.Store.Recovery do
   never a claim that an older backup is current.
   """
   def inventory(db) do
-    Postgres.transaction(db, fn tx ->
+    S.write(db, fn tx ->
       [[uuid, revision, migration, state]] =
         S.rows(
           tx,
@@ -90,7 +89,7 @@ defmodule MedFabric.Store.Recovery do
   while admissions remain blocked.
   """
   def artifact_catalog(db, mode \\ :blocked) do
-    Postgres.transaction(db, fn tx ->
+    S.write(db, fn tx ->
       require_catalog_mode!(tx, mode)
 
       bounded_catalog!(tx)
@@ -174,7 +173,7 @@ defmodule MedFabric.Store.Recovery do
   """
   def reconcile(db, bytes, digest, proof) do
     with {:ok, inventory} <- inspect_inventory(bytes, digest), :ok <- root_proof(proof) do
-      Postgres.transaction(db, fn tx ->
+      S.write(db, fn tx ->
         reconcile_inventory(tx, inventory, digest, proof)
       end)
     end

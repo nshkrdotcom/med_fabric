@@ -81,7 +81,7 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
           :run -> :ok
         end
 
-        result = AcquisitionManifest.run(c, bind.id, System.monotonic_time(:millisecond) + 30_000)
+        result = MedFabric.Exam.IntegrationFixtures.run_finalization(c, bind.id, System.monotonic_time(:millisecond) + 30_000)
         send(parent, {:installed, self(), result})
 
         receive do
@@ -135,13 +135,7 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
 
     c = %{
       c
-      | root_owner: owner,
-        db: %{
-          c.db
-          | admission:
-              {&DeviceRootLock.acquire_control(owner, &1, &2),
-               &DeviceRootLock.return_control(owner, &1)}
-        }
+      | root_owner: owner
     }
 
     assert :ok = IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)

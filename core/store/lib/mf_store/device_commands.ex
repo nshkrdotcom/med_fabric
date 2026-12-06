@@ -3,23 +3,40 @@ defmodule MedFabric.Store.DeviceCommands do
   alias MedEx.ControlInterlock
   alias MedFabric.Domain.Review
   alias MedFabric.Store.AcquisitionSessions, as: S
-  alias MedFabric.Store.Postgres
 
-  def request(db, enc, id, actor, gain) when gain in ["unity", "half"] do
-    Postgres.transaction(
+  def request(db, enc, id, actor, request_id, gain) when gain in ["unity", "half"] do
+    S.write(
       db,
       fn tx ->
         S.writable!(tx)
         s = S.snapshot!(tx, id, :update)
 
-        authorize_request!(tx, s, enc, id, actor)
+        unless S.identifier?(request_id) and s.encounter == enc and s.clinician == actor,
+          do: S.abort(tx, :unauthorized)
+        case S.rows(tx,"SELECT id,request,state FROM device_commands WHERE acquisition_id=$1 AND request_id=$2",[id,request_id]) do
+          [[command_id,%{"actor" => ^actor,"gain" => ^gain},state]] -> %{id: command_id,state: state}
+          [] -> request_new!(tx,s,enc,id,actor,request_id,gain)
+          _ -> S.abort(tx,:request_conflict)
+        end
+      end
+    )
+  end
 
-        [[epoch]] =
+  def request(_, _, _, _, _, _), do: {:error, :invalid_command}
+
+  defp request_new!(tx,s,enc,id,actor,request_id,gain) do
+        authorize_request!(tx,s,enc,id,actor)
+        [[epoch_text]] =
           S.rows(
             tx,
-            "SELECT COALESCE(MAX((result->>'epoch')::bigint),0) FROM device_commands WHERE acquisition_id=$1 AND state='applied'",
+            "SELECT COALESCE(MAX((result->>'epoch')::numeric),0)::text FROM device_commands WHERE acquisition_id=$1 AND state='applied'",
             [id]
           )
+
+        epoch = case MedEx.Serialization.parse_uint64(epoch_text) do
+          {:ok, n} -> n
+          _ -> S.abort(tx, :invalid_epoch)
+        end
 
         watermarks =
           Map.new(
@@ -59,19 +76,15 @@ defmodule MedFabric.Store.DeviceCommands do
 
         case ControlInterlock.request(state, command(request, fingerprint), watermarks) do
           {:ok, _, _} ->
-            insert_command!(tx, id, request, fingerprint)
+            insert_command!(tx, id, request_id, request, fingerprint)
+            %{id: request["id"], state: "requested"}
 
           _ ->
             S.abort(tx, :invalid_command)
         end
-      end,
-      acquisition_ids: [id]
-    )
   end
 
-  def request(_, _, _, _, _), do: {:error, :invalid_command}
-
-  defp insert_command!(tx, id, request, fingerprint) do
+  defp insert_command!(tx, id, request_id, request, fingerprint) do
     unless S.rows(tx, "SELECT count(*) FROM device_commands WHERE acquisition_id=$1", [id]) <
              [[4096]],
            do: S.abort(tx, :command_capacity)
@@ -85,8 +98,8 @@ defmodule MedFabric.Store.DeviceCommands do
 
     S.rows(
       tx,
-      "INSERT INTO device_commands(id,acquisition_id,fingerprint,request,state,expires_at) VALUES($1,$2,$3,$4,'requested',clock_timestamp()+interval '30 seconds')",
-      [request["id"], id, fingerprint, request]
+      "INSERT INTO device_commands(id,acquisition_id,fingerprint,request,state,expires_at,request_id) VALUES($1,$2,$3,$4,'requested',clock_timestamp()+interval '30 seconds',$5)",
+      [request["id"], id, fingerprint, request, request_id]
     )
 
     S.fact(tx, id, "command_requested", Map.put(request, "fingerprint", fingerprint))

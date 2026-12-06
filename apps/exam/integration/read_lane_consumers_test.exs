@@ -180,7 +180,7 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
 
     assert Enum.any?(
              calls(events, Postgres, :transaction),
-             fn [db, _, _] -> match?(%Postgres{lane: :control, pool: Exam.Database}, db) end
+             fn [db, _, _] -> match?(%Postgres{lane: :ordinary, pool: Exam.Database}, db) end
            )
 
     assert_called(events, DeviceRootLock, :acquire_control)
@@ -421,7 +421,7 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
     managed = calls(events, Postgres, :transaction)
 
     for [db, _, _] <- managed,
-        do: assert(match?(%Postgres{pool: Exam.EffectDatabase, lane: :read, admission: nil}, db))
+        do: assert(match?(%Postgres{pool: Exam.EffectDatabase, lane: :ordinary}, db))
 
     checkouts = calls(events, Postgrex, :transaction)
 

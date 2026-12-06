@@ -20,7 +20,7 @@ defmodule MedFabric.Exam.ControlCapabilityTest do
     db = %{c.db | admission: {acquire, release}}
 
     assert {:ok, [[1]]} =
-             Postgres.transaction(db, fn tx -> Postgrex.query!(tx, "SELECT 1", []).rows end)
+             Postgres.write(db, fn tx -> Postgrex.query!(tx, "SELECT 1", []).rows end)
 
     assert_received :nil_token_returned
     refute_received :nil_token_returned
@@ -49,7 +49,7 @@ defmodule MedFabric.Exam.ControlCapabilityTest do
     db = %{c.db | admission: {acquire, release}}
 
     assert {:ok, [[42]]} =
-             Postgres.transaction(
+             Postgres.write(
                db,
                fn tx -> Postgrex.query!(tx, "SELECT 42", []).rows end,
                acquisition_ids: ["z", "a", "z"],
@@ -80,7 +80,7 @@ defmodule MedFabric.Exam.ControlCapabilityTest do
         db = %{c.db | admission: {acquire, release}}
 
         try do
-          Postgres.transaction(
+          Postgres.write(
             db,
             fn tx ->
               [[1]] = Postgrex.query!(tx, "SELECT 1", []).rows

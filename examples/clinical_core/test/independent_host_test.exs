@@ -115,7 +115,7 @@ defmodule MedFabric.ClinicalCoreFixtureTest do
       })
 
     {:ok, claim} = Deliveries.claim_delivery(db_a, observation_a)
-    {:ok, :ok} = Deliveries.before_dispatch(db_a, claim)
+    {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(db_a, claim)
     {:matched, remote} = FhirClient.deliver(resource, base_url: c.destination)
     {:ok, "confirmed"} = Deliveries.record_attempt_outcome(db_a, claim, {:matched, remote})
     assert {:matched, ^remote} = FhirClient.reconcile(resource, base_url: c.destination)

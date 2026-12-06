@@ -171,7 +171,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
              Postgrex.transaction(c.db, fn tx ->
                AcquisitionSessions.rows(
                  tx,
-                 "INSERT INTO acquisitions(id,encounter_id,source_kind,principal,profile,state) VALUES($1,$2,'device',$3,$4,'capturing')",
+                 "INSERT INTO acquisitions(id,encounter_id,source_kind,principal,profile,state,artifact_key) VALUES($1,$2,'device',$3,$4,'capturing',encode(sha256(convert_to($1,'UTF8')),'hex'))",
                  [hello["acquisition"], hello["encounter"], c.principal.id, hello["profile"]]
                )
 
@@ -516,7 +516,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
              DeviceSessions.revoke(c.db, "encounter", "gateway", "plx_spot_check", "clinician")
 
     assert {:ok, %{phase: "settlement_pending"}} =
-             AcquisitionSessions.finish_expiry(c.db, bind.id, clock)
+             AcquisitionSessions.expire(c.db, bind.id, clock)
 
     expected = %{"count" => "1", "digest" => Serialization.digest(prefix)}
 
@@ -589,7 +589,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
   test "timed-out command requires exact historical application and preserves an unknown sample boundary",
        c do
     {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello())
-    assert {:ok, :ok} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", "half")
+    assert {:ok, %{id: _}} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "half")
 
     assert {:ok,
             %{
@@ -603,7 +603,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     assert command["boot"] == bind.boot and command["generation"] == to_string(bind.generation)
 
     assert {:error, :reconciliation_required} =
-             DeviceCommands.request(c.db, "encounter", bind.id, "clinician", "unity")
+             DeviceCommands.request(c.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "unity")
 
     AcquisitionSessions.rows(
       c.db,
@@ -660,7 +660,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
                [bind.id]
              )
 
-    assert {:ok, :ok} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", "unity")
+    assert {:ok, %{id: _}} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "unity")
 
     assert {:ok, %{"command" => %{"expected_epoch" => "1"}}} =
              DeviceCommands.poll(c.db, bind, "next_poll")
@@ -668,7 +668,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
 
   test "expired requested command is known rejected and readback attempts remain bounded", c do
     {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello())
-    assert {:ok, :ok} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", "half")
+    assert {:ok, %{id: _}} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "half")
 
     AcquisitionSessions.rows(
       c.db,
@@ -682,7 +682,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
     assert [["rejected", %{"reason" => "expired_before_dispatch"}]] =
              AcquisitionSessions.rows(c.db, "SELECT state,result FROM device_commands", [])
 
-    assert {:ok, :ok} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", "unity")
+    assert {:ok, %{id: _}} = DeviceCommands.request(c.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "unity")
     {:ok, %{"command" => command}} = DeviceCommands.poll(c.db, bind, "dispatch")
 
     AcquisitionSessions.rows(
@@ -734,8 +734,8 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
 
       {:ok, bind} = AcquisitionSessions.admit(local.db, c.principal, F.hello())
 
-      assert {:ok, :ok} =
-               DeviceCommands.request(local.db, "encounter", bind.id, "clinician", "half")
+      assert {:ok, %{id: _}} =
+               DeviceCommands.request(local.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "half")
 
       command =
         if dispatched? do
@@ -772,7 +772,7 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
           )
 
       assert {:error, :inactive} =
-               DeviceCommands.request(local.db, "encounter", bind.id, "clinician", "unity")
+               DeviceCommands.request(local.db, "encounter", bind.id, "clinician", AcquisitionSessions.nonce(), "unity")
     end
   end
 end

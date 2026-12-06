@@ -379,8 +379,12 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   defp conflict(s) do
     case protected(s, :fail_conflict) do
       {:ok, _, next} ->
-        S.block_acquisition(s.context.db, s.bind.id, :duplicate_conflict)
-        {:error, {:conflict, next.receipt}}
+        conflict = %{fence: s.attempt.fence, receipt: Serialization.to_map(next.receipt), reason: :duplicate_conflict}
+        case S.block_acquisition(Context.urgent(s.context), s.bind.id, conflict) do
+          {:ok, result} when result in [:blocked, :settlement_owned] ->
+            {:error, {:conflict, next.receipt}}
+          _ -> {:error, :outcome_unknown}
+        end
 
       error ->
         error
@@ -580,7 +584,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   defp effect_outcome(_, _), do: :unknown
 
   defp effect_cause({:error, {:not_committed, reason}}), do: effect_cause({:error, reason})
-  defp effect_cause({:error, {:database_busy, _}}), do: :database_busy
+  defp effect_cause({:error, {:rollback, :contention, _}}), do: :sql_contention
   defp effect_cause({:error, reason}) when is_atom(reason), do: reason
   defp effect_cause({:error, _}), do: :unknown
   defp effect_cause(_), do: :none

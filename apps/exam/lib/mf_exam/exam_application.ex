@@ -51,7 +51,13 @@ defmodule MedFabric.Exam.Application do
           {Postgres,
            url: lab.database_url,
            name: MedFabric.Exam.Database,
-           pool_size: 4,
+           pool_size: 2,
+           queue_target: 50,
+           queue_interval: 100},
+          {Postgres,
+           url: lab.database_url,
+           name: MedFabric.Exam.UrgentDatabase,
+           pool_size: 2,
            queue_target: 50,
            queue_interval: 100},
           {Postgres,
@@ -64,8 +70,7 @@ defmodule MedFabric.Exam.Application do
           {Registry, keys: :unique, name: MedFabric.Exam.AcquisitionRegistry},
           {DynamicSupervisor, strategy: :one_for_one, name: MedFabric.Exam.Writers},
           %{id: :recovery, start: {__MODULE__, :recover, []}},
-          MedFabric.ExamWeb.Endpoint,
-          %{id: :background, type: :supervisor, start: {__MODULE__, :background, []}}
+          %{id: :runtime, type: :supervisor, start: {__MODULE__, :runtime, []}}
         ]
 
         Supervisor.start_link(children,
@@ -78,10 +83,11 @@ defmodule MedFabric.Exam.Application do
   def schema do
     lab = Exam.lab()
 
+    db = Postgres.bootstrap(MedFabric.Exam.Database)
+
     with :ok <- resources(),
-         {:ok, :ok} <- Postgres.migrate(MedFabric.Exam.Database, lab.deployment_uuid),
-         {:ok, %{recovery_state: "current"}} <- Postgres.identity(MedFabric.Exam.Database),
-         :ok <- open_encounters(lab.encounters) do
+         {:ok, :ok} <- Postgres.migrate(db, lab.deployment_uuid),
+         {:ok, %{recovery_state: "current"}} <- Postgres.identity(db) do
       :ignore
     else
       _ -> {:error, :startup_validation_failed}
@@ -90,6 +96,8 @@ defmodule MedFabric.Exam.Application do
 
   def recover do
     :ok = AcquisitionRecovery.startup(Exam.context())
+    :ok = MedFabric.Store.AcquisitionSessions.recover_interrupted_runs(Exam.context().effect_db)
+    :ok = open_encounters(Exam.lab().encounters)
     :ignore
   rescue
     _ -> {:error, :startup_recovery_failed}
@@ -97,18 +105,39 @@ defmodule MedFabric.Exam.Application do
     :exit, _ -> {:error, :startup_recovery_failed}
   end
 
-  def background(context \\ Exam.context(), sidecar \\ Application.get_env(:mf_exam, :sidecar)) do
-    preview =
-      if is_nil(sidecar), do: [], else: PreviewGateway.children(context, sidecar)
+  def runtime do
+    context = Exam.context()
+    sidecar = Application.get_env(:mf_exam, :sidecar)
+    preview = if is_nil(sidecar), do: [], else: [
+      %{id: :preview, type: :supervisor, start: {__MODULE__, :preview, [context, sidecar]}}
+    ]
 
-    Supervisor.start_link(
-      [
-        {MedFabric.Exam.AcquisitionFinalizer, context},
-        {AcquisitionExpiry, context},
-        {DeliveryWorker, context}
-      ] ++ preview,
-      strategy: :one_for_one
-    )
+    Supervisor.start_link([
+      %{id: :background, type: :supervisor, start: {__MODULE__, :background, [context]}}
+    ] ++ preview ++ [MedFabric.ExamWeb.Endpoint], strategy: :one_for_one)
+  end
+
+  def background(context \\ Exam.context(), sidecar \\ nil) do
+    preview = if is_nil(sidecar), do: [], else: [
+      %{id: :preview, type: :supervisor, start: {__MODULE__, :preview, [context, sidecar]}}
+    ]
+    Supervisor.start_link([
+      {AcquisitionExpiry, context},
+      {DeliveryWorker, context},
+      {MedFabric.Exam.ChunkReclamationWorker, context},
+      %{id: :settlement, type: :supervisor, start: {__MODULE__, :settlement, [context]}}
+    ] ++ preview, strategy: :one_for_one)
+  end
+
+  def settlement(context) do
+    Supervisor.start_link([
+      {Task.Supervisor, name: context.settlement_tasks},
+      {MedFabric.Exam.AcquisitionFinalizer, context}
+    ], strategy: :one_for_all)
+  end
+
+  def preview(context, sidecar) do
+    Supervisor.start_link(PreviewGateway.children(context, sidecar), strategy: :one_for_one)
   end
 
   @doc false
@@ -134,7 +163,7 @@ defmodule MedFabric.Exam.Application do
   defp open_encounters(entries),
     do:
       Enum.reduce_while(entries, :ok, fn {_id, entry}, :ok ->
-        case Encounters.open(MedFabric.Exam.Database, entry) do
+        case Encounters.open(Exam.context().db, entry) do
           {:ok, :ok} -> {:cont, :ok}
           error -> {:halt, error}
         end

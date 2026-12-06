@@ -54,17 +54,12 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     S.accept_final(context.db, bind, final, ClockObservations.wall_mapping())
   end
 
-  def settle_interrupted(context, id) do
-    with {:ok, _} <- S.finish_expiry(context.db, id, ClockObservations.wall_mapping()) do
-      {:ok, %{phase: "settlement_pending"}}
-    end
-  end
-
   @doc "Executed only by an admitted root worker with its original absolute deadline."
-  def run(context, id, deadline) do
+  def run(context, id, run_id, deadline) do
     with :ok <- before_deadline(deadline),
+         {:ok, :ok} <- S.settlement(Context.effects(context), id, fn tx, _ -> S.assert_run!(tx, id, run_id) end),
          :ok <- DeviceRootLock.verification_slot(context.root_owner, id) do
-      result = evaluate_verification(fn -> run_admitted(context, id, deadline) end)
+      result = evaluate_verification(fn -> run_admitted(context, id, run_id, deadline) end)
       finish_verification_slot(context, id, result)
     end
   catch
@@ -82,23 +77,23 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     end
   end
 
-  defp run_admitted(context, id, deadline) do
+  defp run_admitted(context, id, run_id, deadline) do
     with :ok <- before_deadline(deadline),
          {:ok, s} <- S.settlement(Context.effects(context), id, fn _, s -> s end),
          :ok <- AcquisitionIngress.quiesce(context, id, Map.keys(s.descriptors), deadline),
          :ok <- DeviceRootLock.source_quiescent(context.root_owner, id),
          :ok <- before_deadline(deadline) do
       gated(context, id, Map.keys(s.descriptors), deadline, fn ->
-        verify_and_promote(context, id, s.state, deadline)
+        verify_and_promote(context, id, run_id, s.state, deadline)
       end)
     end
   end
 
-  defp verify_and_promote(context, id, phase, deadline) do
-    with :ok <- prepare_freeze(context, id, phase, deadline),
+  defp verify_and_promote(context, id, run_id, phase, deadline) do
+    with :ok <- prepare_freeze(context, id, run_id, phase, deadline),
          :ok <- before_deadline(deadline),
          {:ok, frozen} when is_map(frozen) <-
-           S.begin_verification(Context.effects(context), id, deadline),
+           S.begin_verification(Context.effects(context), id, run_id, deadline),
          {:ok, verified} <- verify_inputs(context, frozen, :install, deadline),
          :ok <- before_deadline(deadline),
          {:ok, built} <- build(verified),
@@ -107,6 +102,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          {:ok, %{root: root, token: token}} <- root_proof(context, root(context, id)),
          proof = %{
            root_owner: context.root_owner,
+           run_id: run_id,
            root: root,
            root_token: token,
            freeze_id: frozen.freeze_id,
@@ -144,9 +140,9 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     end
   end
 
-  defp prepare_freeze(_context, _id, "finalizing", deadline), do: before_deadline(deadline)
+  defp prepare_freeze(_context, _id, _run_id, "finalizing", deadline), do: before_deadline(deadline)
 
-  defp prepare_freeze(context, id, "settlement_pending", deadline) do
+  defp prepare_freeze(context, id, run_id, "settlement_pending", deadline) do
     with :ok <- before_deadline(deadline),
          {:ok, s} <-
            S.settlement(Context.effects(context), id, fn tx, s ->
@@ -168,13 +164,14 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          {:ok, _} <-
            S.settlement(Context.effects(context), id, fn tx, s ->
              deadline!(tx, deadline)
+             S.assert_run!(tx, id, run_id)
              S.freeze(tx, s)
            end) do
       :ok
     end
   end
 
-  defp prepare_freeze(_, _, _, _), do: {:error, :finalization_not_pending}
+  defp prepare_freeze(_, _, _, _, _), do: {:error, :finalization_not_pending}
 
   defp settle_streams(context, id, inputs, deadline) do
     Enum.reduce_while(Enum.sort(inputs.streams), :ok, fn {name, stream}, :ok ->
@@ -308,7 +305,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
            deadline!(tx, deadline)
            S.reserve_settlement_attempt(tx, s, name)
          end) do
-      {:error, {:database_busy, _}} -> {:error, :settlement_reservation_unconfirmed}
+      {:error, {:rollback, :contention, _}} -> {:error, :settlement_reservation_unconfirmed}
       result -> result
     end
   rescue

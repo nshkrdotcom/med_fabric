@@ -128,9 +128,8 @@ defmodule MedFabric.Handheld.Spool do
          :ok <- check_existing_namespace(root),
          :ok <- prepare_root(root, uid),
          {:ok, %{major_device: device, inode: inode}} <- File.lstat(root),
-         {:ok, owner} <- lock(root) do
-      {guardian, guardian_ref, guardian_token} = transfer_lock(owner)
-
+         {:ok, guardian, guardian_ref, owner, guardian_token} <-
+           MedEx.Storage.RootLock.prepare(Path.join(root, "spool.lock")) do
       ownership = %{
         root: Path.expand(root),
         root_identity: {device, inode},
@@ -145,7 +144,13 @@ defmodule MedFabric.Handheld.Spool do
         record_limit: opts[:record_limit] || @max_records
       }
 
-      initialize_owned_root(ownership, limit)
+      if owned_root?(ownership) do
+        :ok = MedEx.Storage.RootLock.activate(guardian, guardian_ref, guardian_token)
+        initialize_owned_root(ownership, limit)
+      else
+        MedEx.Storage.RootLock.cancel(guardian, guardian_token)
+        {:stop, :unsafe_spool_root}
+      end
     else
       {:error, reason} -> {:stop, reason}
       _ -> {:stop, :invalid_spool_options}
@@ -1409,137 +1414,8 @@ defmodule MedFabric.Handheld.Spool do
     :ok = MedEx.Storage.File.sync_directory(dir)
   end
 
-  defp lock(root) do
-    case System.find_executable("flock") do
-      nil ->
-        {:error, :flock_required}
-
-      executable ->
-        args = [
-          "-n",
-          "--no-fork",
-          Path.join(root, "spool.lock"),
-          "sh",
-          "-c",
-          "echo locked && IFS= read -r release"
-        ]
-
-        port =
-          Port.open({:spawn_executable, String.to_charlist(executable)}, [
-            :binary,
-            :exit_status,
-            :use_stdio,
-            args: Enum.map(args, &String.to_charlist/1)
-          ])
-
-        receive do
-          {^port, {:data, "locked\n"}} -> {:ok, port}
-          {^port, {:exit_status, _}} -> {:error, :spool_already_owned}
-        after
-          5_000 ->
-            close_port(port)
-            {:error, :spool_lock_timeout}
-        end
-    end
-  end
-
-  defp close_port(port) do
-    if Port.info(port), do: Port.close(port)
-    :ok
-  rescue
-    ArgumentError -> :ok
-  end
-
-  # A killed root must not close flock while an admitted queue is still in IO.
-  # The independent custodian releases only after the root proves retirement.
-  defp transfer_lock(port) do
-    root = self()
-    token = make_ref()
-
-    guardian =
-      spawn(fn ->
-        Process.flag(:trap_exit, true)
-        root_ref = Process.monitor(root)
-        send(root, {:spool_guardian_ready, self()})
-
-        receive do
-          {:own_spool, ^root, ^port} ->
-            :erlang.link(port)
-            send(root, {:spool_guardian_owned, self()})
-            guard_lock(root, root_ref, port, token)
-
-          {:DOWN, ^root_ref, :process, ^root, _} ->
-            System.halt(1)
-        after
-          1_000 -> System.halt(1)
-        end
-      end)
-
-    ref = Process.monitor(guardian)
-
-    receive do
-      {:spool_guardian_ready, ^guardian} -> :ok
-    after
-      1_000 -> System.halt(1)
-    end
-
-    true = Port.connect(port, guardian)
-    :erlang.unlink(port)
-    send(guardian, {:own_spool, root, port})
-
-    receive do
-      {:spool_guardian_owned, ^guardian} -> {guardian, ref, token}
-    after
-      1_000 -> System.halt(1)
-    end
-  end
-
-  defp guard_lock(root, ref, port, token) do
-    receive do
-      {:release_spool, ^root, ^token} ->
-        Process.demonitor(ref, [:flush])
-        true = Port.command(port, "release\n")
-        await_lock_release(port, root, token)
-
-      {:DOWN, ^ref, :process, ^root, _} ->
-        System.halt(1)
-
-      {^port, {:exit_status, _}} ->
-        System.halt(1)
-
-      {:EXIT, ^port, _} ->
-        System.halt(1)
-
-      _ ->
-        guard_lock(root, ref, port, token)
-    end
-  end
-
-  defp await_lock_release(port, root, token) do
-    receive do
-      {^port, {:exit_status, 0}} -> send(root, {:spool_released, token})
-      {^port, {:exit_status, _}} -> System.halt(1)
-      {:EXIT, ^port, :normal} -> await_lock_release(port, root, token)
-      _ -> await_lock_release(port, root, token)
-    after
-      1_000 -> System.halt(1)
-    end
-  end
-
-  defp release_lock(state) do
-    send(state.guardian, {:release_spool, self(), state.guardian_token})
-
-    receive do
-      {:spool_released, token} when token == state.guardian_token ->
-        Process.demonitor(state.guardian_ref, [:flush])
-        :ok
-
-      {:DOWN, ref, :process, _, _} when ref == state.guardian_ref ->
-        System.halt(1)
-    after
-      1_000 -> System.halt(1)
-    end
-  end
+  defp release_lock(state),
+    do: MedEx.Storage.RootLock.release(state.guardian, state.guardian_ref, state.guardian_token)
 
   def terminate(_, %{owns_lock: true} = state) do
     deadline = System.monotonic_time(:millisecond) + 30_000

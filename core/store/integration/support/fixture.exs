@@ -39,6 +39,7 @@ defmodule MedFabric.Store.IntegrationFixture do
         )
       )
 
+    db = Postgres.bootstrap(db, schema)
     assert {:ok, :ok} = Postgres.migrate(db, uuid)
     %{db: db, schema: schema, uuid: uuid}
   end

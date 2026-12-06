@@ -441,7 +441,7 @@ defmodule MedFabric.Exam.PreviewGateway do
   defp authorize_candidate(context, bind, deadline) do
     with {:ok, token} <- DeviceRootLock.preview_slot(context.root_owner) do
       result =
-        Postgres.transaction(
+        Postgres.write(
           Context.effects(context),
           fn tx -> verify_preview_authority!(tx, bind) end,
           timeout: max(1, deadline - now())

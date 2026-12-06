@@ -107,15 +107,16 @@ defmodule MedFabric.InstalledContracts do
 
   defp required("exam"),
     do: [
-      {MedFabric.Exam.DeviceRootLock, :acquire_control, 3},
-      {MedFabric.Exam.DeviceRootLock, :return_control, 2},
+      {MedFabric.Store.Postgres, :write, 3},
+      {MedFabric.Store.Postgres, :read, 3},
+      {MedFabric.Store.AcquisitionSessions, :begin_settlement_work, 3},
       {MedFabric.Exam.DeviceRootLock, :acquire_playback, 3},
       {MedFabric.Exam.AcquisitionWorkflow, :with_segment, 9},
-      {MedFabric.Exam.AcquisitionManifest, :run, 3},
+      {MedFabric.Exam.AcquisitionManifest, :run, 4},
       {MedFabric.Exam.AcquisitionManifest, :verify_inputs, 4},
       {MedFabric.Exam.AcquisitionManifest, :promoted, 6},
       {MedFabric.Store.AcquisitionSessions, :manifest, 6},
-      {MedFabric.Store.AcquisitionSessions, :begin_verification, 3},
+      {MedFabric.Store.AcquisitionSessions, :begin_verification, 4},
       {MedFabric.Store.AcquisitionSessions, :reserve_settlement_attempt, 3},
       {MedFabric.Store.AcquisitionSessions, :promote, 4}
     ]

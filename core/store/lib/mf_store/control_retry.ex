@@ -20,8 +20,10 @@ defmodule MedFabric.Store.ControlRetry do
   end
 
   @doc "Only SQLSTATE 55P03 after conclusive rollback is retryable."
-  def retry?({:error, {:database_busy, code}}, 0, now, deadline)
-      when code in [:lock_not_available, "55P03"], do: now < deadline
+  def retry?({:error, {:rollback, :contention, code}}, 0, now, deadline)
+      when code in ["55P03", "40001", "40P01"], do: now < deadline
+
+  def retry?({:error, {:not_submitted, _}}, 0, now, deadline), do: now < deadline
 
   def retry?(_, _, _, _), do: false
 

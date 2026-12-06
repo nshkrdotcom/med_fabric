@@ -164,7 +164,7 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
     tasks =
       for _ <- 1..2 do
         Task.async(fn ->
-          Postgres.transaction(reads, fn tx ->
+          Postgres.write(reads, fn tx ->
             AcquisitionSessions.authorize_browser!(
               tx,
               "viewer",

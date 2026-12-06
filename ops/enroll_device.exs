@@ -7,9 +7,11 @@
 {:ok, db} =
   MedFabric.Store.Postgres.start_link(url: System.fetch_env!("DATABASE_URL"))
 
+db = MedFabric.Store.Postgres.bootstrap(db)
+
 deployment_uuid = System.fetch_env!("MF_DEPLOYMENT_UUID")
 
-{:ok, %{deployment_uuid: ^deployment_uuid, revision: 2, recovery_state: "current"}} =
+{:ok, %{deployment_uuid: ^deployment_uuid, revision: 3, recovery_state: "current"}} =
   MedFabric.Store.Postgres.identity(db)
 
 id = Keyword.fetch!(opts, :device)

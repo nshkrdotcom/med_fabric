@@ -15,7 +15,6 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
          :ok <- namespace(context, current),
          {:ok, _} <- manifests(context, current.manifests),
          :ok <- DeviceRootLock.reconciled(context.root_owner) do
-      DeviceRootLock.maintain(context)
       :ok
     end
   end

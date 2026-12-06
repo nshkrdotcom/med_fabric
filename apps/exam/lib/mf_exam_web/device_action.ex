@@ -29,7 +29,7 @@ defmodule MedFabric.ExamWeb.DeviceAction do
       |> put_resp_content_type("application/json")
       |> send_resp(200, Jason.encode!(%{status: "saved", result: result}))
     else
-      {:error, :control_busy} ->
+      {:error, {:not_submitted, _}} ->
         conn
         |> put_resp_header("cache-control", "no-store")
         |> send_resp(503, "Control busy")
@@ -51,8 +51,8 @@ defmodule MedFabric.ExamWeb.DeviceAction do
         b["choice"]
       )
 
-  defp action(%{"action" => "monitor_gain", "gain" => gain}, c, e, id, a),
-    do: DeviceCommands.request(c.db, e, id, a, gain)
+  defp action(%{"action" => "monitor_gain", "gain" => gain, "request_id" => request_id}, c, e, id, a),
+    do: DeviceCommands.request(c.db, e, id, a, request_id, gain)
 
   defp action(%{"action" => "stop"}, c, e, id, a),
     do: AcquisitionWorkflow.stop(c, e, id, a)

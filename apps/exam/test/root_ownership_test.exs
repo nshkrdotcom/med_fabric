@@ -70,10 +70,7 @@ defmodule MedFabric.Exam.RootOwnershipTest do
       context: %{
         db: %Postgres{
           pool: nil,
-          lane: :control,
-          admission:
-            {&DeviceRootLock.acquire_control(owner, &1, &2),
-             &DeviceRootLock.return_control(owner, &1)}
+          lane: :ordinary
         }
       },
       principal: %{kind: :device},

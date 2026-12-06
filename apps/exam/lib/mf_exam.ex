@@ -1,7 +1,7 @@
 defmodule MedFabric.Exam do
   @moduledoc "Composition of common acquisition, native review and independently durable delivery."
   alias MedFabric.Domain.{Evidence, Review}
-  alias MedFabric.Exam.{Context, DeviceRootLock}
+  alias MedFabric.Exam.Context
   alias MedFabric.Store.{AcquisitionSessions, Deliveries, Records}
   def lab, do: Application.fetch_env!(:mf_exam, :lab)
 
@@ -10,19 +10,10 @@ defmodule MedFabric.Exam do
     owner = Process.whereis(MedFabric.Exam.RootOwner)
 
     %Context{
-      db: %MedFabric.Store.Postgres{
-        pool: MedFabric.Exam.Database,
-        admission:
-          {&DeviceRootLock.acquire_control(owner, &1, &2),
-           &DeviceRootLock.return_control(owner, &1)},
-        lane: :control
-      },
+      db: %MedFabric.Store.Postgres{pool: MedFabric.Exam.Database, lane: :ordinary},
+      urgent_db: %MedFabric.Store.Postgres{pool: MedFabric.Exam.UrgentDatabase, lane: :urgent},
       verification_workers: Map.get(lab, :verification_workers, 2),
-      effect_db: %MedFabric.Store.Postgres{
-        pool: MedFabric.Exam.EffectDatabase,
-        admission: nil,
-        lane: :effect
-      },
+      effect_db: %MedFabric.Store.Postgres{pool: MedFabric.Exam.EffectDatabase, lane: :effects},
       artifact_dir: lab.artifact_dir,
       root_owner: owner,
       registry: MedFabric.Exam.AcquisitionRegistry,
@@ -31,7 +22,7 @@ defmodule MedFabric.Exam do
     }
   end
 
-  def member?(enc, actor, role, db \\ MedFabric.Exam.EffectDatabase)
+  def member?(enc, actor, role, db \\ context().db)
 
   def member?(enc, actor, role, db) when role in [:patient, "patient"],
     do: Records.member?(db, enc, actor, :patient)

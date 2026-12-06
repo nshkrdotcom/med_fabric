@@ -306,7 +306,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
       })
 
     {:ok, claim} = Deliveries.claim_delivery(c.db, id)
-    {:ok, :ok} = Deliveries.before_dispatch(c.db, claim)
+    {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(c.db, claim)
 
     {:ok, "unresolved"} =
       Deliveries.record_attempt_outcome(c.db, claim, {:unknown, :response_lost})

@@ -3,7 +3,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   use GenServer, shutdown: 35_000
   alias MedEx.Storage.EffectiveUID
   alias MedFabric.Exam.{ChunkReclamation, LogPrivacy}
-  alias MedFabric.Exam.DeviceRootLock.{Control, Filesystem, Gate, Ledger}
+  alias MedFabric.Exam.DeviceRootLock.{Filesystem, Gate, Ledger}
 
   @doc "Verify that a capture path and its ancestors satisfy local trust rules."
   defdelegate trusted_path(path), to: Filesystem
@@ -106,81 +106,51 @@ defmodule MedFabric.Exam.DeviceRootLock do
          {:ok, marker_identity} <-
            Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid),
          {:ok, lock_identity} <- Filesystem.ensure_lock_file(root, uid),
-         executable when is_binary(executable) <- System.find_executable("flock") do
-      path = Path.join(root, "capture-service.lock")
+         path = Path.join(root, "capture-service.lock"),
+         {:ok, guardian, guardian_ref, port, guardian_token} <-
+           MedEx.Storage.RootLock.prepare(path) do
+    if EffectiveUID.resolve() == {:ok, uid} and
+         Filesystem.root_identity(root) == {:ok, root_identity} and
+         Filesystem.trusted_path(root, uid) == :ok and
+         Filesystem.secure_file_identity(path, uid) == {:ok, lock_identity} and
+         Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) ==
+           {:ok, marker_identity} do
+      :ok = MedEx.Storage.RootLock.activate(guardian, guardian_ref, guardian_token)
 
-      port =
-        Port.open({:spawn_executable, String.to_charlist(executable)}, [
-          :binary,
-          :exit_status,
-          :use_stdio,
-          {:args,
-           Enum.map(
-             [
-               "--nonblock",
-               "--no-fork",
-               path,
-               "sh",
-               "-c",
-               "echo locked && IFS= read -r release && test \"$release\" = release"
-             ],
-             &String.to_charlist/1
-           )}
-        ])
-
-      receive do
-        {^port, {:data, "locked\n"}} ->
-          if EffectiveUID.resolve() == {:ok, uid} and
-               Filesystem.root_identity(root) == {:ok, root_identity} and
-               Filesystem.trusted_path(root, uid) == :ok and
-               Filesystem.secure_file_identity(path, uid) == {:ok, lock_identity} and
-               Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) ==
-                 {:ok, marker_identity} do
-            {guardian, guardian_ref, guardian_token} = transfer_root_lock(port)
-
-            {:ok,
-             %{
-               guardian: guardian,
-               guardian_ref: guardian_ref,
-               guardian_token: guardian_token,
-               consumers: %{},
-               unsafe_consumer: false,
-               root: root,
-               uuid: uuid,
-               uid: uid,
-               root_identity: root_identity,
-               lock_identity: lock_identity,
-               marker_identity: marker_identity,
-               port: port,
-               token: make_ref(),
-               gates: %{},
-               openings: %{},
-               handoffs: %{},
-               maintenance: nil,
-               reconciled: false,
-               last_maintenance: nil,
-               connections: %{},
-               permits: %{},
-               sessions: %{},
-               latest: %{},
-               allocation_epoch: 0,
-               resources: %{},
-               jobs: %{},
-               playbacks: %{},
-               preview: nil,
-               quotas: budgets
-             }}
-          else
-            if Port.info(port), do: Port.close(port)
-            {:stop, :untrusted_artifact_root}
-          end
-
-        {^port, {:exit_status, _}} ->
-          {:stop, :artifact_root_in_use}
-      after
-        5_000 ->
-          if Port.info(port), do: Port.close(port)
-          {:stop, :artifact_lock_timeout}
+      {:ok,
+       %{
+         guardian: guardian,
+         guardian_ref: guardian_ref,
+         guardian_token: guardian_token,
+         consumers: %{},
+         unsafe_consumer: false,
+         root: root,
+         uuid: uuid,
+         uid: uid,
+         root_identity: root_identity,
+         lock_identity: lock_identity,
+         marker_identity: marker_identity,
+         port: port,
+         token: make_ref(),
+         gates: %{},
+         openings: %{},
+         handoffs: %{},
+         maintenance: nil,
+         reconciled: false,
+         last_maintenance: nil,
+         connections: %{},
+         sessions: %{},
+         latest: %{},
+         allocation_epoch: 0,
+         resources: %{},
+         jobs: %{},
+         playbacks: %{},
+         preview: nil,
+         quotas: budgets
+       }}
+      else
+        MedEx.Storage.RootLock.cancel(guardian, guardian_token)
+        {:stop, :untrusted_artifact_root}
       end
     else
       {:error, reason} -> {:stop, reason}
@@ -276,38 +246,6 @@ defmodule MedFabric.Exam.DeviceRootLock do
     {:reply, {:ok, s.root, s.token, s.allocation_epoch}, s}
   end
 
-  def handle_call({:control_permit, ids, class}, {owner, _}, s) do
-    assert_root_trusted!(s)
-
-    if Control.valid_request?(ids, class) and Control.capacity?(s, class, ids) and
-         Port.info(s.port) != nil do
-      token = make_ref()
-
-      permit = %{
-        owner: owner,
-        ref: Process.monitor(owner),
-        ids: MapSet.new(ids),
-        class: class,
-        poisoned: false
-      }
-
-      {:reply, {:ok, token}, put_in(s.permits[token], permit)}
-    else
-      {:reply, {:error, :control_busy}, s}
-    end
-  end
-
-  def handle_call({:control_returned, token}, {owner, _}, s) do
-    case Control.release(s.permits, token, owner) do
-      {:ok, ref, permits} ->
-        Process.demonitor(ref, [:flush])
-        {:reply, :ok, %{s | permits: permits}}
-
-      error ->
-        {:reply, error, s}
-    end
-  end
-
   def handle_call(
         {:reserve_resources, id, fence, bytes, entries, token, epoch, disk_bytes, disk_entries,
          purpose},
@@ -371,8 +309,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
     tracked =
       Map.has_key?(s.consumers, owner) or
         Enum.any?(s.gates, fn {_, v} -> v.owner == owner end) or
-        Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
-        Enum.any?(s.permits, fn {_, v} -> v.owner == owner end)
+        Enum.any?(s.resources, fn {_, v} -> v.owner == owner end)
 
     {:reply, is_nil(s.jobs[id]) and not tracked and not Process.alive?(owner), s}
   end
@@ -832,7 +769,6 @@ defmodule MedFabric.Exam.DeviceRootLock do
      %{
        s
        | connections: drop_connections(s.connections, ref),
-         permits: Control.owner_down(s.permits, ref),
          gates:
            Map.new(s.gates, fn {k, v} ->
              {k, if(v.ref == ref, do: Gate.poison(v), else: v)}
@@ -854,15 +790,6 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def confirm_source(pid, id), do: GenServer.call(pid, {:confirm_source, id}, 1_000)
   def abandon_source(pid, id), do: GenServer.call(pid, {:abandon_source, id}, 1_000)
-
-  def acquire_control(pid, ids, class),
-    do: GenServer.call(pid, {:control_permit, ids, class}, 1_000)
-
-  def return_control(pid, token) do
-    result = GenServer.call(pid, {:control_returned, token}, 1_000)
-    if result != :ok, do: LogPrivacy.failure("control_cleanup", :unknown)
-    result
-  end
 
   def acquire_playback(pid, token, deadline),
     do: GenServer.call(pid, {:acquire_playback, token, deadline}, 1_000)
@@ -954,13 +881,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
     # workers and raw manifest installers. A poisoned coordinator map alone
     # neither proves nor disproves that those physical owners have finished.
     if graceful and await_physical_shutdown(s, System.monotonic_time(:millisecond) + 30_000) do
-      send(s.guardian, {:release_root, self(), s.guardian_token})
-
-      receive do
-        {:root_released, token} when token == s.guardian_token -> :ok
-      after
-        1_000 -> System.halt(1)
-      end
+      MedEx.Storage.RootLock.release(s.guardian, s.guardian_ref, s.guardian_token)
     else
       # Do not close the flock while an admitted/unknown effect can still run.
       # The independent holder retains it until the entire VM has stopped.
@@ -1046,7 +967,6 @@ defmodule MedFabric.Exam.DeviceRootLock do
         Enum.map(s.gates, fn {_, v} -> v.owner end) ++
         Enum.map(s.resources, fn {_, v} -> v.owner end) ++
         Enum.map(s.jobs, fn {_, v} -> v.owner end) ++
-        Enum.map(s.permits, fn {_, v} -> v.owner end) ++
         Enum.map(s.sessions, fn {_, v} -> v.owner end) ++
         if(s.preview, do: [s.preview.owner], else: [])
 
@@ -1064,80 +984,6 @@ defmodule MedFabric.Exam.DeviceRootLock do
         await_physical_shutdown(release_playback(s, owner, token), deadline)
     after
       min(remaining, 100) -> await_physical_shutdown(s, deadline)
-    end
-  end
-
-  defp transfer_root_lock(port) do
-    root_owner = self()
-    token = make_ref()
-
-    guardian =
-      spawn(fn ->
-        Process.flag(:trap_exit, true)
-        root_ref = Process.monitor(root_owner)
-        send(root_owner, {:root_guardian_ready, self()})
-
-        receive do
-          {:own_root, ^root_owner, ^port} ->
-            :erlang.link(port)
-            send(root_owner, {:root_guardian_owned, self()})
-            guard_root(root_owner, root_ref, port, token)
-
-          {:DOWN, ^root_ref, :process, ^root_owner, _} ->
-            System.halt(1)
-        after
-          1_000 -> System.halt(1)
-        end
-      end)
-
-    ref = Process.monitor(guardian)
-
-    receive do
-      {:root_guardian_ready, ^guardian} -> :ok
-    after
-      1_000 -> System.halt(1)
-    end
-
-    true = Port.connect(port, guardian)
-    :erlang.unlink(port)
-    send(guardian, {:own_root, root_owner, port})
-
-    receive do
-      {:root_guardian_owned, ^guardian} -> {guardian, ref, token}
-    after
-      1_000 -> System.halt(1)
-    end
-  end
-
-  defp guard_root(root_owner, root_ref, port, token) do
-    receive do
-      {:release_root, ^root_owner, ^token} ->
-        Process.demonitor(root_ref, [:flush])
-        true = Port.command(port, "release\n")
-        await_lock_release(port, root_owner, token)
-
-      {:DOWN, ^root_ref, :process, ^root_owner, _} ->
-        System.halt(1)
-
-      {^port, {:exit_status, _}} ->
-        System.halt(1)
-
-      {:EXIT, ^port, _} ->
-        System.halt(1)
-
-      _ ->
-        guard_root(root_owner, root_ref, port, token)
-    end
-  end
-
-  defp await_lock_release(port, root_owner, token) do
-    receive do
-      {^port, {:exit_status, 0}} -> send(root_owner, {:root_released, token})
-      {^port, {:exit_status, _}} -> System.halt(1)
-      {:EXIT, ^port, :normal} -> await_lock_release(port, root_owner, token)
-      _ -> await_lock_release(port, root_owner, token)
-    after
-      1_000 -> System.halt(1)
     end
   end
 

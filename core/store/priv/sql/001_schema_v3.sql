@@ -44,7 +44,7 @@ CREATE TABLE device_grants (
 )
 -- statement
 CREATE TABLE acquisitions (
- id text PRIMARY KEY, encounter_id text NOT NULL REFERENCES encounters(id),
+ id text PRIMARY KEY, artifact_key text NOT NULL UNIQUE CHECK(artifact_key ~ '^[0-9a-f]{64}$'), encounter_id text NOT NULL REFERENCES encounters(id),
  source_kind text NOT NULL CHECK(source_kind IN ('device','browser')),
  principal text NOT NULL,
  profile text NOT NULL CHECK(profile IN ('paired_exam','plx_spot_check','browser_microphone')),
@@ -52,15 +52,25 @@ CREATE TABLE acquisitions (
  disposition text CHECK(disposition IN ('finished','interrupted','failed','no_evidence')),
  blocked_reason text CHECK(blocked_reason IS NULL OR length(blocked_reason)<=256),
  verification_attempts integer NOT NULL DEFAULT 0 CHECK(verification_attempts BETWEEN 0 AND 2),
+ settlement_next_due_at timestamptz,
+ settlement_failures integer NOT NULL DEFAULT 0 CHECK(settlement_failures BETWEEN 0 AND 1000000),
+ settlement_failure_class text CHECK(settlement_failure_class IN ('work_started','interrupted_worker','operator_retry_required','capacity','contention','dependency','repairable','integrity')),
+ settlement_run_id text CHECK(settlement_run_id IS NULL OR length(settlement_run_id) BETWEEN 1 AND 96),
  evidence_bytes bigint NOT NULL DEFAULT 0 CHECK(evidence_bytes BETWEEN 0 AND 16777216),
  fact_count integer NOT NULL DEFAULT 0 CHECK(fact_count BETWEEN 0 AND 16384),
  event_count integer NOT NULL DEFAULT 0 CHECK(event_count BETWEEN 0 AND 4096),
  parent_acquisition_id text REFERENCES acquisitions(id), created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
- UNIQUE(encounter_id,id), CHECK((source_kind='browser')=(profile='browser_microphone'))
+ UNIQUE(encounter_id,id), CHECK((source_kind='browser')=(profile='browser_microphone')),
+ CHECK(state IN ('settlement_pending','finalizing') OR (settlement_next_due_at IS NULL AND settlement_run_id IS NULL)),
+ CHECK(settlement_run_id IS NULL OR (settlement_failure_class IS NOT DISTINCT FROM 'work_started' AND settlement_next_due_at IS NOT NULL AND settlement_failures>0)),
+ CHECK(settlement_failure_class IS DISTINCT FROM 'work_started' OR settlement_run_id IS NOT NULL)
 )
 -- statement
 CREATE UNIQUE INDEX one_active_profile ON acquisitions(encounter_id,profile)
  WHERE state IN ('reserved','capturing','settlement_pending','finalizing','verification_blocked')
+-- statement
+CREATE INDEX settlement_due ON acquisitions(settlement_next_due_at,id)
+ WHERE state IN ('settlement_pending','finalizing') AND settlement_run_id IS NULL AND settlement_next_due_at IS NOT NULL
 -- statement
 CREATE TABLE browser_creations (
  encounter_id text NOT NULL, actor text NOT NULL, request_id text NOT NULL,
@@ -87,6 +97,8 @@ CREATE TABLE acquisition_sessions (
  CHECK((source_kind='device' AND device_id IS NOT NULL AND patient_actor IS NULL AND browser_session IS NULL AND principal=device_id)
  OR (source_kind='browser' AND device_id IS NULL AND patient_actor IS NOT NULL AND browser_session IS NOT NULL AND principal=patient_actor))
 )
+-- statement
+CREATE INDEX capture_expiry_scan ON acquisition_sessions(expires_at,id)
 -- statement
 CREATE TABLE stream_attempts (
  acquisition_id text NOT NULL REFERENCES acquisitions(id), stream text NOT NULL CHECK(stream IN ('audio','ecg')),
@@ -117,6 +129,7 @@ CREATE TABLE measurement_events (
 -- statement
 CREATE TABLE device_commands (
  id text PRIMARY KEY, acquisition_id text NOT NULL REFERENCES acquisitions(id), fingerprint text NOT NULL,
+ request_id text NOT NULL CHECK(length(request_id) BETWEEN 1 AND 96), UNIQUE(acquisition_id,request_id),
  request jsonb NOT NULL, state text NOT NULL CHECK(state IN ('requested','dispatching','applied','rejected','outcome_unknown')),
  result jsonb, expires_at timestamptz NOT NULL, updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  readback_count integer NOT NULL DEFAULT 0 CHECK(readback_count BETWEEN 0 AND 3)
@@ -191,6 +204,13 @@ CREATE TABLE delivery_attempts (
  attempt_id text NOT NULL, token text NOT NULL, stage text NOT NULL,
  outcome text NOT NULL CHECK(outcome IN ('admitted','possible_send','noncommitted','unknown','matched','conflict','settled')),
  conditional_protected boolean NOT NULL, evidence_ref text, at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ settlement_actor text, settlement_proof_digest text,
+ CHECK ((stage='claim' AND outcome='admitted') OR (stage='send' AND outcome='possible_send') OR
+        (stage='result' AND outcome IN ('noncommitted','unknown','matched','conflict')) OR
+        (stage='settlement' AND outcome IN ('settled','noncommitted'))),
+ CHECK ((stage='settlement' AND settlement_actor IS NOT NULL AND settlement_proof_digest IS NOT NULL AND
+          settlement_proof_digest ~ '^[0-9a-f]{64}$' AND evidence_ref IS NOT NULL) OR
+        (stage<>'settlement' AND settlement_actor IS NULL AND settlement_proof_digest IS NULL)),
  UNIQUE(delivery_id,attempt_id,stage)
 )
 -- statement
@@ -262,7 +282,7 @@ ALTER TABLE stream_attempts ADD CONSTRAINT index_matches_receipt CHECK(sealed_in
 CREATE FUNCTION immutable_source_identity() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_TABLE_NAME='acquisitions' THEN
-  IF (NEW.id,NEW.encounter_id,NEW.source_kind,NEW.principal,NEW.profile,NEW.parent_acquisition_id,NEW.created_at) IS DISTINCT FROM (OLD.id,OLD.encounter_id,OLD.source_kind,OLD.principal,OLD.profile,OLD.parent_acquisition_id,OLD.created_at) THEN RAISE EXCEPTION 'immutable_acquisition_identity'; END IF;
+  IF (NEW.id,NEW.artifact_key,NEW.encounter_id,NEW.source_kind,NEW.principal,NEW.profile,NEW.parent_acquisition_id,NEW.created_at) IS DISTINCT FROM (OLD.id,OLD.artifact_key,OLD.encounter_id,OLD.source_kind,OLD.principal,OLD.profile,OLD.parent_acquisition_id,OLD.created_at) THEN RAISE EXCEPTION 'immutable_acquisition_identity'; END IF;
  END IF;
  IF TG_TABLE_NAME='acquisition_sessions' THEN
   IF (NEW.id,NEW.encounter_id,NEW.source_kind,NEW.principal,NEW.profile,NEW.device_id,NEW.patient_actor,NEW.browser_session,NEW.boot,NEW.site,NEW.descriptors,NEW.maximum_at) IS DISTINCT FROM (OLD.id,OLD.encounter_id,OLD.source_kind,OLD.principal,OLD.profile,OLD.device_id,OLD.patient_actor,OLD.browser_session,OLD.boot,OLD.site,OLD.descriptors,OLD.maximum_at) THEN RAISE EXCEPTION 'immutable_source_identity'; END IF;

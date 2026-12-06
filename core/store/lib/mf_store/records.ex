@@ -149,8 +149,8 @@ defmodule MedFabric.Store.Records do
 
       S.rows(
         tx,
-        "INSERT INTO acquisitions(id,encounter_id,source_kind,principal,profile,state,parent_acquisition_id) VALUES($1,$2,$3,$4,$5,'reserved',$6)",
-        [p.repeat_id, enc, kind, principal, profile, acq]
+        "INSERT INTO acquisitions(id,encounter_id,source_kind,principal,profile,state,parent_acquisition_id,artifact_key) VALUES($1,$2,$3,$4,$5,'reserved',$6,$7)",
+        [p.repeat_id, enc, kind, principal, profile, acq, MedEx.Serialization.sha256(p.repeat_id)]
       )
     end
 

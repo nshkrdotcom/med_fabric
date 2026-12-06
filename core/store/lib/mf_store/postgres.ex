@@ -4,43 +4,117 @@ defmodule MedFabric.Store.Postgres do
   @moduledoc "Native PostgreSQL connection and schema setup."
 
   @enforce_keys [:pool, :lane]
-  defstruct @enforce_keys ++ [admission: nil]
+  defstruct @enforce_keys ++ [durability_policy: %{commit: :local_durable, schema: "public"}]
 
-  def pool(%__MODULE__{pool: pool}), do: pool
-  def pool(db), do: db
+  @lanes [:ordinary, :urgent, :effects, :offline, :bootstrap]
+  @safe_modes ~w(local remote_write on remote_apply)
+  @settings """
+  SELECT current_setting('fsync'), current_setting('full_page_writes'),
+         current_setting('synchronous_commit'), pg_is_in_recovery(),
+         current_setting('transaction_read_only'), current_schema(), current_database()
+  """
+  @write_setup """
+  SELECT set_config('lock_timeout','750ms',true), current_setting('fsync'),
+         current_setting('full_page_writes'), current_setting('synchronous_commit'),
+         pg_is_in_recovery(), current_setting('transaction_read_only'),
+         current_schema(), current_database()
+  """
 
-  @doc "Bounded checkout. Control acquisition permits precede checkout and remain poisoned on uncertain cleanup."
-  def transaction(db, fun, opts \\ []) do
-    {ids, opts} = Keyword.pop(opts, :acquisition_ids, [])
-    {class, opts} = Keyword.pop(opts, :control_class, :ordinary)
-    timeout = if match?(%__MODULE__{lane: :effect}, db), do: 40_000, else: 2_000
-    options = Keyword.merge([timeout: timeout, queue: false], opts)
+  def pool(%__MODULE__{pool: pool, lane: lane}) when lane in @lanes, do: pool
+  def pool(%DBConnection{} = tx), do: tx
 
-    case permit(db, Enum.sort(Enum.uniq(ids)), class) do
-      {:ok, permit} ->
-        result =
-          Postgrex.transaction(
-            pool(db),
-            fn tx ->
-              Postgrex.query!(tx, "SET LOCAL lock_timeout = '750ms'", [])
+  @doc "Explicit bootstrap/test handle; never used as an implicit runtime fallback."
+  def bootstrap(pool, schema \\ "public") do
+    %__MODULE__{pool: pool, lane: :bootstrap, durability_policy: %{commit: :local_durable, schema: schema}}
+  end
 
-              try do
-                fun.(tx)
-              rescue
-                error in Postgrex.Error ->
-                  Postgrex.rollback(tx, {:database_busy, error.postgres[:code]})
+  def write(db, fun, opts \\ []), do: transact(db, :write, fun, opts)
+  def read(db, fun, opts \\ []), do: transact(db, :read, fun, opts)
+
+  defp transact(%__MODULE__{lane: lane} = db, mode, fun, opts) when lane in @lanes do
+    ref = make_ref()
+    Process.put(ref, :before_callback)
+    timeout = if lane in [:effects, :offline, :bootstrap], do: 40_000, else: 2_000
+    # Queueing is not an application authority. Bootstrap can wait only within its explicit budget.
+    options = [timeout: Keyword.get(opts, :timeout, timeout), queue: lane == :bootstrap and opts[:queue] == true]
+
+    try do
+      result =
+        Postgrex.transaction(db.pool, fn tx ->
+          if mode == :write do
+            case Postgrex.query!(tx, @write_setup, []).rows do
+              [["750ms" | settings]] ->
+                unless safe_settings?(settings, db.durability_policy),
+                  do: Postgrex.rollback(tx, :durability_policy_violation)
+              _ -> Postgrex.rollback(tx, :durability_policy_violation)
+            end
+          else
+            Postgrex.query!(tx, "SET TRANSACTION READ ONLY", [])
+          end
+
+          Process.put(ref, :entered)
+          try do
+            fun.(tx)
+          rescue
+            error in Postgrex.Error ->
+              state = error.postgres && error.postgres[:pg_code]
+              # Connection loss cannot establish a rolled-back transaction.
+              if is_binary(state) and not String.starts_with?(state, "08") do
+                Postgrex.rollback(tx, {:sql_rollback, rollback_kind(state), state})
+              else
+                reraise error, __STACKTRACE__
               end
-            end,
-            options
-          )
+          end
+        end, options)
 
-        # A normal return proves rollback/commit and pool check-in completed.
-        release_permit(db, permit)
-        result
-
-      error ->
-        error
+      normalize(result, Process.get(ref))
+    rescue
+      _ in [DBConnection.ConnectionError, Postgrex.Error] -> failure_at(Process.get(ref))
+    catch
+      :exit, {_, {module, _, _}} when module in [DBConnection, DBConnection.Holder, GenServer] ->
+        failure_at(Process.get(ref))
+    after
+      Process.delete(ref)
     end
+  end
+
+  # Explicit nested transactions are for bootstrap/fixture savepoints only;
+  # the enclosing write already validated policy and owns the commit outcome.
+  defp transact(%DBConnection{} = tx, _mode, fun, _opts) do
+    tx |> Postgrex.transaction(fun) |> normalize(:entered)
+  end
+
+  defp normalize({:ok, value}, _), do: {:ok, value}
+  defp normalize({:error, :durability_policy_violation}, _), do: {:error, :durability_policy_violation}
+  defp normalize({:error, {:sql_rollback, kind, state}}, _), do: {:error, {:rollback, kind, state}}
+  defp normalize({:error, %DBConnection.ConnectionError{}}, phase), do: failure_at(phase)
+  defp normalize({:error, %Postgrex.Error{}}, phase), do: failure_at(phase)
+  defp normalize({:error, {:domain_rejected, reason}}, :entered), do: {:error, {:rejected, reason}}
+  defp normalize({:error, _}, phase), do: failure_at(phase)
+  defp failure_at(:before_callback), do: {:error, {:not_submitted, :unavailable}}
+  defp failure_at(_), do: {:error, :commit_unknown}
+
+  @doc false
+  def rollback_kind(code) when code in ["55P03", "40001", "40P01"], do: :contention
+  def rollback_kind(code) when code in ["23505", "23514", "23503", "23502", "23P01"], do: :constraint
+  def rollback_kind("57014"), do: :cancelled
+  def rollback_kind(_), do: :database_error
+
+  @doc false
+  def safe_settings?(["on", "on", commit, false, "off", schema, database], policy) do
+    policy[:commit] == :local_durable and commit in @safe_modes and
+      is_binary(schema) and schema == policy[:schema] and
+      (is_nil(policy[:database]) or database == policy[:database])
+  end
+  def safe_settings?(_, _), do: false
+
+  defp verify_connection!(conn, policy) do
+    case Postgrex.query!(conn, @settings, []).rows do
+      [settings] ->
+        unless safe_settings?(settings, policy), do: raise("durability_policy_violation")
+      _ -> raise("durability_policy_violation")
+    end
+    :ok
   end
 
   @doc "Transaction-free responsiveness probe on the effect pool within the original cutoff."
@@ -66,19 +140,6 @@ defmodule MedFabric.Store.Postgres do
 
   defp check_effect_connection(_, _cutoff), do: {:error, :backend_unavailable}
 
-  defp permit(%__MODULE__{lane: :control, admission: {acquire, release}}, ids, class)
-       when is_function(acquire, 2) and is_function(release, 1), do: acquire.(ids, class)
-
-  defp permit(%__MODULE__{lane: :control}, _, _),
-    do: {:error, :control_admission_required}
-
-  defp permit(_, _, _), do: {:ok, nil}
-
-  defp release_permit(%__MODULE__{lane: :control, admission: {_, release}}, token),
-    do: release.(token)
-
-  defp release_permit(_, nil), do: :ok
-
   def child_spec(opts),
     do: %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [opts]}}
 
@@ -91,6 +152,11 @@ defmodule MedFabric.Store.Postgres do
              byte_size(uri.path) > 1,
            do: raise(ArgumentError, "Expected a PostgreSQL database URL")
 
+    database = URI.decode(String.trim_leading(uri.path, "/"))
+    schema = Keyword.get(opts[:parameters] || [], :search_path, "public")
+    policy = %{commit: :local_durable, schema: schema, database: database}
+    if Keyword.has_key?(opts, :after_connect), do: raise(ArgumentError, "custom after_connect is not supported")
+    opts = Keyword.put(opts, :after_connect, fn conn -> verify_connection!(conn, policy) end)
     auth = credentials(uri.userinfo)
     connection = Enum.map(URI.decode_query(uri.query || ""), &connection_option/1)
     location = if connection[:socket_dir], do: [], else: [hostname: uri.host || "localhost"]
@@ -98,7 +164,7 @@ defmodule MedFabric.Store.Postgres do
     with {:ok, pid} <-
            Postgrex.start_link(
              [
-               database: URI.decode(String.trim_leading(uri.path, "/")),
+               database: database,
                port: uri.port || 5432,
                types: MedFabric.Store.Postgres.Types
              ] ++
@@ -174,7 +240,7 @@ defmodule MedFabric.Store.Postgres do
          {:ok, bytes} <- File.read(path) do
       checksum = MedEx.Serialization.sha256(bytes)
 
-      transaction(
+      write(
         db,
         fn tx ->
           # Schema identity already scopes every migration/catalog query. Use
@@ -226,7 +292,7 @@ defmodule MedFabric.Store.Postgres do
         verify_deployment!(tx, deployment_uuid, checksum)
 
       true ->
-        Postgrex.rollback(tx, :incompatible_schema)
+        Postgrex.rollback(tx, {:domain_rejected, :incompatible_schema})
     end
   end
 
@@ -238,20 +304,20 @@ defmodule MedFabric.Store.Postgres do
          ) do
       [[^deployment_uuid, 3, ^checksum, fingerprint]] ->
         unless fingerprint == schema_fingerprint(tx),
-          do: Postgrex.rollback(tx, :schema_drift)
+          do: Postgrex.rollback(tx, {:domain_rejected, :schema_drift})
 
       _ ->
-        Postgrex.rollback(tx, :incompatible_deployment)
+        Postgrex.rollback(tx, {:domain_rejected, :incompatible_deployment})
     end
   end
 
   def identity(db) do
-    case query(
-           db,
+    case read(db, fn tx -> query(
+           tx,
            "SELECT deployment_uuid::text,revision,recovery_state FROM deployment_identity WHERE singleton",
            []
-         ) do
-      [[uuid, 3, state]] -> {:ok, %{deployment_uuid: uuid, revision: 3, recovery_state: state}}
+         ) end) do
+      {:ok, [[uuid, 3, state]]} -> {:ok, %{deployment_uuid: uuid, revision: 3, recovery_state: state}}
       _ -> {:error, :incompatible_deployment}
     end
   end
@@ -259,6 +325,12 @@ defmodule MedFabric.Store.Postgres do
   def backend_id(tx), do: query(tx, "SELECT pg_backend_pid()", []) |> hd() |> hd()
 
   defp schema_fingerprint(tx) do
+    relations =
+      query(tx, "SELECT c.relname,c.relkind::text,c.relpersistence::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','f') ORDER BY c.relname", [])
+
+    unless relations == Enum.map(Enum.sort(@tables), &[&1, "r", "p"]),
+      do: Postgrex.rollback(tx, {:domain_rejected, :nonpermanent_authority_relation})
+
     columns =
       query(
         tx,
@@ -296,7 +368,7 @@ defmodule MedFabric.Store.Postgres do
 
     :crypto.hash(
       :sha256,
-      :erlang.term_to_binary({columns, constraints, triggers, indexes, functions}, [
+      :erlang.term_to_binary({relations, columns, constraints, triggers, indexes, functions}, [
         :deterministic
       ])
     )

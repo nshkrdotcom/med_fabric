@@ -126,7 +126,7 @@ defmodule MedFabric.Interop.FhirClient do
         {:ok, %{status: status}} when status in [409, 412] ->
           {:conflict, :conditional_conflict}
 
-        {:error, :destination_invalid} ->
+        {:error, reason} when reason in [:destination_invalid, :before_http] ->
           {:noncommitted, :before_http}
 
         _ ->
@@ -211,22 +211,52 @@ defmodule MedFabric.Interop.FhirClient do
 
   defp request(opts, request_opts) do
     with {:ok, uri} <- destination(opts) do
-      Req.new(
-        base_url: URI.to_string(uri),
-        retry: false,
-        redirect: false,
-        receive_timeout: 5_000,
-        decode_body: false,
-        into: &bounded_body/2
-      )
-      |> Req.merge(Keyword.take(opts, [:adapter, :receive_timeout]))
-      |> Req.request(request_opts)
-      |> decode_response()
+      cutoff = Keyword.get(opts,:cutoff_ms,System.monotonic_time(:millisecond)+5_000)
+      remaining = cutoff-System.monotonic_time(:millisecond)
+      if remaining < 1_000 do
+        {:error,:before_http}
+      else
+        parent = self()
+        tag = make_ref()
+        {pid,monitor} = spawn_monitor(fn ->
+          result = try do
+            budget = cutoff-System.monotonic_time(:millisecond)
+            if budget < 1_000 do
+              {:error,:before_http}
+            else
+              Req.new(base_url: URI.to_string(uri), retry: false, redirect: false,
+                pool_timeout: min(500,budget), receive_timeout: min(5_000,budget),
+                connect_options: [timeout: min(1_000,budget)], decode_body: false,
+                into: fn event,pair ->
+                  if System.monotonic_time(:millisecond)<cutoff,
+                    do: bounded_body(event,pair), else: {:halt,pair}
+                end)
+              |> Req.merge(Keyword.take(opts,[:adapter]))
+              |> Req.request(request_opts)
+              |> decode_response()
+            end
+          rescue
+            _ -> {:error,:transport_unknown}
+          catch
+            _,_ -> {:error,:transport_unknown}
+          end
+          send(parent,{tag,result})
+        end)
+        receive do
+          {^tag,result} ->
+            Process.demonitor(monitor,[:flush])
+            if System.monotonic_time(:millisecond)<cutoff, do: result, else: {:error,:transport_unknown}
+          {:DOWN,^monitor,:process,^pid,_} -> {:error,:transport_unknown}
+        after max(0,cutoff-System.monotonic_time(:millisecond)) ->
+          Process.exit(pid,:kill)
+          receive do
+            {:DOWN,^monitor,:process,^pid,_} -> :ok
+          after 1_000 -> Process.demonitor(monitor,[:flush])
+          end
+          {:error,:transport_unknown}
+        end
+      end
     end
-  rescue
-    # Once the transport is invoked, an exception cannot prove that the remote
-    # side effect did not happen. Only destination validation proves no submit.
-    _ in [ArgumentError, KeyError] -> {:error, :transport_unknown}
   end
 
   defp destination(opts) do
