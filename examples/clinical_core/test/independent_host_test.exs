@@ -15,7 +15,8 @@ defmodule MedFabric.ClinicalCoreFixtureTest do
       for suffix <- ["A", "B"], into: %{} do
         url = System.fetch_env!("MF_CORE_DATABASE_URL_" <> suffix)
         uuid = System.fetch_env!("MF_CORE_DEPLOYMENT_UUID_" <> suffix)
-        {:ok, db} = Postgres.start_link(url: url)
+        pool = start_supervised!(Supervisor.child_spec({Postgres, url: url}, id: suffix))
+        db = Postgres.bootstrap(pool)
         {:ok, :ok} = Postgres.migrate(db, uuid)
         {suffix, db}
       end
@@ -27,10 +28,6 @@ defmodule MedFabric.ClinicalCoreFixtureTest do
       "patient_ref" => System.fetch_env!("MF_CORE_PATIENT_REF"),
       "encounter_ref" => System.fetch_env!("MF_CORE_ENCOUNTER_REF")
     }
-
-    on_exit(fn ->
-      Enum.each(handles, fn {_, db} -> if Process.alive?(db), do: GenServer.stop(db) end)
-    end)
 
     {:ok, dbs: handles, destination: destination, refs: refs}
   end
@@ -115,8 +112,16 @@ defmodule MedFabric.ClinicalCoreFixtureTest do
       })
 
     {:ok, claim} = Deliveries.claim_delivery(db_a, observation_a)
-    {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(db_a, claim)
-    {:matched, remote} = FhirClient.deliver(resource, base_url: c.destination)
+    started = System.monotonic_time(:millisecond)
+    {:ok, %{remaining_ms: remaining, claim: claim}} = Deliveries.before_dispatch(db_a, claim)
+
+    {:matched, remote} =
+      FhirClient.deliver(claim.resource,
+        base_url: claim.destination,
+        pinned_bytes: claim.resource_bytes,
+        cutoff_ms: started + remaining - 2_500
+      )
+
     {:ok, "confirmed"} = Deliveries.record_attempt_outcome(db_a, claim, {:matched, remote})
     assert {:matched, ^remote} = FhirClient.reconcile(resource, base_url: c.destination)
 

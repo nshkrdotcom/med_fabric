@@ -265,9 +265,8 @@ defmodule MedFabric.Interop.FhirClient do
         base_url: URI.to_string(uri),
         retry: false,
         redirect: false,
-        finch: [pool_timeout: min(500, budget)],
+        finch: [pool_timeout: 500, conn_opts: [transport_opts: [timeout: 1_000]]],
         receive_timeout: min(5_000, budget),
-        connect_options: [timeout: min(1_000, budget)],
         decode_body: false,
         into: fn event, pair ->
           if System.monotonic_time(:millisecond) < cutoff,
