@@ -327,6 +327,7 @@ defmodule MedFabric.Acceptance.Oracle do
           integer(origin) <= 0xFFFFFFFFFFFFFFFF,
         "Invalid source-start witness binding"
       )
+
       mapping = clock["wall_mapping"]
       fit = clock["estimate"]
       vertices = Enum.map(fit["vertices"], fn [k, t] -> {fraction(k), fraction(t)} end)

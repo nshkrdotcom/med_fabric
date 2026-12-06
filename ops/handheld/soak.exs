@@ -22,21 +22,7 @@ defmodule MedFabric.Acceptance.Soak do
   end
 
   def sample(root, seconds, elapsed_ms, previous, children, database) do
-    capture_ms =
-      case read_json(Path.join(root, "source_started.json")) do
-        %{"origin_us" => origin} when is_binary(origin) ->
-          case Integer.parse(origin) do
-            {at, ""} when at > 0 and at <= 0xFFFFFFFFFFFFFFFF ->
-              if to_string(at) == origin,
-                do: max(0, div(System.system_time(:microsecond) - at, 1_000))
-
-            _ ->
-              nil
-          end
-
-        _ ->
-          nil
-      end
+    capture_ms = capture_elapsed(read_json(Path.join(root, "source_started.json")))
 
     rates = if previous, do: previous.streams, else: %{}
     interval = if previous, do: elapsed_ms - previous.elapsed_ms
@@ -58,6 +44,17 @@ defmodule MedFabric.Acceptance.Soak do
       postgres: database.()
     }
   end
+
+  defp capture_elapsed(%{"origin_us" => origin}) when is_binary(origin) do
+    with {at, ""} when at in 1..0xFFFFFFFFFFFFFFFF <- Integer.parse(origin),
+         true <- Integer.to_string(at) == origin do
+      max(0, div(System.system_time(:microsecond) - at, 1_000))
+    else
+      _ -> nil
+    end
+  end
+
+  defp capture_elapsed(_), do: nil
 
   defp stream(dir, hz, seconds, capture_ms, previous, interval) do
     source = read_json(Path.join(dir, "source.json"))

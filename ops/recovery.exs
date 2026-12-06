@@ -71,16 +71,7 @@ defmodule MedFabric.OfflineRecoveryCLI do
   defp execute("status", context, _, _), do: Postgres.identity(context.db)
 
   defp execute("block", context, opts, maintenance_url) do
-    with_maintenance(maintenance_url, fn maintenance ->
-      case Keyword.fetch(opts, :inventory) do
-        {:ok, path} ->
-          AcquisitionRecovery.block_inventory(context, maintenance, path)
-
-        :error ->
-          with {:ok, :ok} <- Recovery.exclude_writers(context.db, maintenance),
-               do: Recovery.block_offline(context.db)
-      end
-    end)
+    with_maintenance(maintenance_url, &block(context, Keyword.fetch(opts, :inventory), &1))
   end
 
   defp execute(command, context, opts, maintenance_url) when command in ~w(inventory verify) do
@@ -98,6 +89,14 @@ defmodule MedFabric.OfflineRecoveryCLI do
 
   # A matching semantic inventory is not native backup-cut authority.
   defp execute("reconcile", _, _, _), do: {:error, :native_backup_cut_proof_required}
+
+  defp block(context, {:ok, path}, maintenance),
+    do: AcquisitionRecovery.block_inventory(context, maintenance, path)
+
+  defp block(context, :error, maintenance) do
+    with {:ok, :ok} <- Recovery.exclude_writers(context.db, maintenance),
+         do: Recovery.block_offline(context.db)
+  end
 
   defp exclude_writers(db, url),
     do: with_maintenance(url, &Recovery.exclude_writers(db, &1))
