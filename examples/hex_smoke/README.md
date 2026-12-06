@@ -17,9 +17,9 @@ the authenticated signed candidate registry during qualification, then against
 the official registry after the separately authorized release. Keep exact locks
 and archive/checksum identities. Candidate checksums are generated from actual
 archives; no checksum is guessed or copied from an earlier release. The
-checked-in smoke lock is from an older release; generate a genuine lock against
-the selected authenticated candidate registry, or the official registry after
-publication. Do not treat the old lock as proof of this package set.
+checked-in smoke lock records the published package set resolved against
+Hex.pm. For future candidates, generate a separate lock against the selected
+authenticated candidate registry.
 
 ```sh
 mix deps.get
