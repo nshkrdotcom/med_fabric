@@ -449,43 +449,66 @@ defmodule MedFabric.Store.Recovery do
     S.write(db, fn tx ->
       require_offline_exclusion!(tx)
       require_quiesced!(tx)
-      unless S.rows(tx, """
-        SELECT count(*) FROM acquisitions a
-        WHERE a.state='finalizing' AND NOT EXISTS(
-          SELECT 1 FROM acquisition_frozen_inputs f WHERE f.acquisition_id=a.id)
-        """, []) == [[0]], do: S.abort(tx, :missing_frozen_authority)
 
-      case S.rows(tx, "SELECT deployment_uuid::text,revision,migration_sha256,schema_fingerprint,recovery_state,restored_cut_point FROM deployment_identity WHERE singleton", []) do
-        [[uuid, 3, migration, fingerprint, "blocked", cut]] ->
-          unless lsn?(cut), do: S.abort(tx, :invalid_cut_point)
-          [[system_id]] = S.rows(tx, "SELECT system_identifier::text FROM pg_control_system()", [])
-          [[timeline]] = S.rows(tx, "SELECT timeline_id FROM pg_control_checkpoint()", [])
-          %{
-            "deployment_uuid" => uuid, "revision" => "3", "migration_sha256" => migration,
-            "schema_fingerprint" => fingerprint, "blocked_cut_point" => cut,
-            "cluster_system_identifier" => system_id, "checkpoint_timeline" => to_string(timeline),
-            "normalization_policy" => "restore-lifecycle-fields-excluded.v1"
-          }
+      unless S.rows(
+               tx,
+               """
+               SELECT count(*) FROM acquisitions a
+               WHERE a.state='finalizing' AND NOT EXISTS(
+                 SELECT 1 FROM acquisition_frozen_inputs f WHERE f.acquisition_id=a.id)
+               """,
+               []
+             ) == [[0]], do: S.abort(tx, :missing_frozen_authority)
 
-        _ -> S.abort(tx, :admissions_must_be_blocked)
-      end
+      offline_deployment!(tx)
     end)
   end
 
   def offline_identity(_), do: {:error, :offline_lane_required}
 
+  defp offline_deployment!(tx) do
+    case S.rows(
+           tx,
+           "SELECT deployment_uuid::text,revision,migration_sha256,schema_fingerprint,recovery_state,restored_cut_point FROM deployment_identity WHERE singleton",
+           []
+         ) do
+      [[uuid, 3, migration, fingerprint, "blocked", cut]] ->
+        unless lsn?(cut), do: S.abort(tx, :invalid_cut_point)
+        [[system_id]] = S.rows(tx, "SELECT system_identifier::text FROM pg_control_system()", [])
+        [[timeline]] = S.rows(tx, "SELECT timeline_id FROM pg_control_checkpoint()", [])
+
+        %{
+          "deployment_uuid" => uuid,
+          "revision" => "3",
+          "migration_sha256" => migration,
+          "schema_fingerprint" => fingerprint,
+          "blocked_cut_point" => cut,
+          "cluster_system_identifier" => system_id,
+          "checkpoint_timeline" => to_string(timeline),
+          "normalization_policy" => "restore-lifecycle-fields-excluded.v1"
+        }
+
+      _ ->
+        S.abort(tx, :admissions_must_be_blocked)
+    end
+  end
+
   # ALLOW_CONNECTIONS=false prevents reconnect/new client admission, including
   # superusers. Prepared transactions and other existing backends are refused.
   # The trusted maintenance role must not re-enable connections during proof.
   defp require_offline_exclusion!(tx) do
-    unless S.rows(tx, """
-      SELECT NOT d.datallowconn,
-             NOT EXISTS(SELECT 1 FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid()),
-             NOT EXISTS(SELECT 1 FROM pg_prepared_xacts p WHERE p.database=d.datname),
-             NOT pg_is_in_recovery()
-      FROM pg_database d WHERE d.datname=current_database()
-      """, []) == [[true, true, true, true]],
-      do: S.abort(tx, :offline_writer_exclusion_unproved)
+    unless S.rows(
+             tx,
+             """
+             SELECT NOT d.datallowconn,
+                    NOT EXISTS(SELECT 1 FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid()),
+                    NOT EXISTS(SELECT 1 FROM pg_prepared_xacts p WHERE p.database=d.datname),
+                    NOT pg_is_in_recovery()
+             FROM pg_database d WHERE d.datname=current_database()
+             """,
+             []
+           ) == [[true, true, true, true]],
+           do: S.abort(tx, :offline_writer_exclusion_unproved)
   end
 
   @doc "Stream exact semantic row/sequence hashes, one keyset row per transaction."
@@ -508,9 +531,15 @@ defmodule MedFabric.Store.Recovery do
       # All SQL fragments are schema constants, never input strings. Fetch
       # only one legal maximum-sized row; no OFFSET or global history cap.
       [projection, order] = String.split(query, " ORDER BY ", parts: 2)
-      projection = projection |> String.replace("encode(bytes,'base64')", "bytes") |> String.replace("encode(resource_bytes,'base64')", "resource_bytes")
+
+      projection =
+        projection
+        |> String.replace("encode(bytes,'base64')", "bytes")
+        |> String.replace("encode(resource_bytes,'base64')", "resource_bytes")
+
       keys = String.split(order, ",")
       true = length(keys) == key_length
+
       with :ok <- emit.(%{"kind" => "table", "table" => name}),
            {:ok, count} <- stream_rows(db, name, projection, keys, nil, 0, emit),
            :ok <- emit.(%{"kind" => "table_end", "table" => name, "count" => to_string(count)}) do
@@ -523,6 +552,7 @@ defmodule MedFabric.Store.Recovery do
 
   defp stream_rows(db, table, projection, keys, cursor, count, emit) do
     order = Enum.join(keys, ",")
+
     {where, args} =
       if is_nil(cursor) do
         {"", []}
@@ -531,54 +561,79 @@ defmodule MedFabric.Store.Recovery do
         {" WHERE ROW(" <> order <> ") > ROW(" <> params <> ")", cursor}
       end
 
-    result = S.write(db, fn tx ->
-      require_offline_exclusion!(tx)
-      S.rows(tx, projection <> where <> " ORDER BY " <> order <> " LIMIT 1", args)
-    end)
+    result =
+      S.write(db, fn tx ->
+        require_offline_exclusion!(tx)
+        S.rows(tx, projection <> where <> " ORDER BY " <> order <> " LIMIT 1", args)
+      end)
 
     case result do
-      {:ok, []} -> {:ok, count}
+      {:ok, []} ->
+        {:ok, count}
+
       {:ok, [row]} ->
         key = Enum.take(row, length(keys))
+
         with true <- key != cursor,
-             :ok <- emit.(%{"kind" => "row", "table" => table,
-               "key_sha256" => row_digest(table, key), "row_sha256" => stream_row_digest(table, row)}) do
+             :ok <-
+               emit.(%{
+                 "kind" => "row",
+                 "table" => table,
+                 "key_sha256" => row_digest(table, key),
+                 "row_sha256" => stream_row_digest(table, row)
+               }) do
           stream_rows(db, table, projection, keys, key, count + 1, emit)
         else
           false -> {:error, :invalid_inventory_cursor}
           error -> error
         end
-      error -> error
+
+      error ->
+        error
     end
   end
 
   # Tag bytea distinctly and bind length and digest, never emit raw bytes.
   defp stream_row_digest(table, row) do
-    row = case table do
-      "acquisition_frozen_inputs" -> List.update_at(row, 3, &bytea_value/1)
-      "outbox_deliveries" -> List.update_at(row, 10, &bytea_value/1)
-      _ -> row
-    end
+    row =
+      case table do
+        "acquisition_frozen_inputs" -> List.update_at(row, 3, &bytea_value/1)
+        "outbox_deliveries" -> List.update_at(row, 10, &bytea_value/1)
+        _ -> row
+      end
+
     row_digest(table, row)
   end
 
   defp bytea_value(nil), do: nil
+
   defp bytea_value(bytes) when is_binary(bytes),
     do: {:bytea, byte_size(bytes), Serialization.sha256(bytes)}
 
   defp stream_sequences(db, emit) do
-    Enum.reduce_while(["acquisition_facts_ordinal_seq", "delivery_attempts_ordinal_seq"], :ok, fn name, :ok ->
-      result = S.write(db, fn tx ->
-        require_offline_exclusion!(tx)
-        S.rows(tx, "SELECT last_value,is_called FROM " <> name, [])
-      end)
-      with {:ok, [row]} <- result,
-           :ok <- emit.(%{"kind" => "sequence", "name" => name, "row_sha256" => row_digest(name, row)}) do
-        {:cont, :ok}
-      else
-        error -> {:halt, error}
+    Enum.reduce_while(
+      ["acquisition_facts_ordinal_seq", "delivery_attempts_ordinal_seq"],
+      :ok,
+      fn name, :ok ->
+        result =
+          S.write(db, fn tx ->
+            require_offline_exclusion!(tx)
+            S.rows(tx, "SELECT last_value,is_called FROM " <> name, [])
+          end)
+
+        with {:ok, [row]} <- result,
+             :ok <-
+               emit.(%{
+                 "kind" => "sequence",
+                 "name" => name,
+                 "row_sha256" => row_digest(name, row)
+               }) do
+          {:cont, :ok}
+        else
+          error -> {:halt, error}
+        end
       end
-    end)
+    )
   end
 
   defp row_digest(name, row),
