@@ -1,11 +1,11 @@
 defmodule MedFabric.Exam.AcquisitionRecovery do
-  @moduledoc "Operator recovery of an already blocked namespace using actual quiescent journals, installed manifests and an authoritative later DB/WAL inventory."
+  @moduledoc "Offline verification of an already blocked namespace using actual journals, manifests and semantic inventory. Verification alone never resumes service."
   alias MedEx.{CanonicalJSON, Receipt, Serialization}
   alias MedEx.Storage.EffectiveUID
   alias MedEx.Storage.File, as: Storage
   alias MedEx.Storage.RootAuthority
   alias MedFabric.Exam.{AcquisitionIngress, AcquisitionManifest, Context, DeviceRootLock}
-  alias MedFabric.Store.{AcquisitionSessions, Recovery}
+  alias MedFabric.Store.{AcquisitionSessions, Postgres, Recovery}
   alias MedFabric.Store.Recovery.Inventory
 
   @doc "Startup reconciles physical effects under gates before admission; catalog inspection itself never projects progress."
@@ -87,7 +87,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   defp startup_page(context, key, catalog, names, :verify) do
     with :ok <- startup_page(context, key, catalog, names, :namespace),
-         {:ok, _} <- manifests(context, catalog.manifests),
+         {:ok, installed} <- manifests(context, catalog.manifests),
+         :ok <- verify_frozen(context, catalog, installed),
          do: :ok
   end
 
@@ -106,8 +107,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     id = acquisition.id
     entries = Enum.filter(attempts, &(&1.acquisition == id and &1.stream == name))
 
-    with :ok <- AcquisitionIngress.acquire_gate(context, id, name),
-         {:ok, spec} <- Serialization.stream_spec(descriptor) do
+    with {:ok, spec} <- Serialization.stream_spec(descriptor),
+         :ok <- AcquisitionIngress.acquire_gate(context, id, name) do
       result = startup_stream_prefix(context, acquisition, name, spec, entries)
       finish_startup_gate(context.root_owner, {id, name}, result)
     else
@@ -133,8 +134,10 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   end
 
   defp finish_startup_gate(owner, key, :ok) do
-    DeviceRootLock.release(owner, key)
-    {:cont, :ok}
+    case DeviceRootLock.release(owner, key) do
+      :ok -> {:cont, :ok}
+      error -> {:halt, error}
+    end
   end
 
   defp finish_startup_gate(owner, key, result) do
@@ -154,6 +157,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
            Path.expand(path) == context.artifact_dir or
              String.starts_with?(Path.expand(path), context.artifact_dir <> "/"),
          {:ok, identity} <- Recovery.offline_identity(context.db),
+         {:ok, :ok} <- Postgres.verify_existing(context.db, identity["deployment_uuid"]),
          {:ok, proof} <- RootAuthority.request(context.root_owner, context.artifact_dir),
          {:ok, uid} <- EffectiveUID.resolve(),
          :ok <-
@@ -211,7 +215,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
              {:ok, recovered} <- prefixes(context, catalog.attempts),
              true <- Enum.all?(recovered, &(&1.provenance[:scope] == :full_journal)),
              {:ok, installed} <- manifests(context, catalog.manifests),
-             :ok <- verify_offline_frozen(context, catalog, installed) do
+             :ok <- verify_frozen(context, catalog, installed) do
           {:ok, :verified}
         else
           {:error, _} = error -> error
@@ -229,7 +233,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     end
   end
 
-  defp verify_offline_frozen(context, catalog, installed) do
+  defp verify_frozen(context, catalog, installed) do
     frozen = Map.new(catalog.frozen, &{&1.acquisition, &1})
 
     if Enum.all?(catalog.frozen, &(Serialization.sha256(&1.bytes) == &1.digest)) and
@@ -256,10 +260,10 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     end)
   end
 
-  @doc "Verify local effects under the OS root and stream gates, then resume only an exact authoritative catalog. Missing later DB facts remain blocked."
-  def reconcile(context, bytes, digest) do
+  @doc "Compare the legacy aggregate diagnostic under root and stream gates; never resume service."
+  def verify_aggregate(context, bytes, digest) do
     with {:ok, _} <- Recovery.inspect_inventory(bytes, digest) do
-      with_catalog(context, fn proof -> Recovery.reconcile(context.db, bytes, digest, proof) end)
+      with_catalog(context, fn proof -> Recovery.verify_aggregate(context.db, bytes, digest, proof) end)
     end
   end
 

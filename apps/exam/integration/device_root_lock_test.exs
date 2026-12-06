@@ -39,6 +39,24 @@ defmodule MedFabric.Exam.DeviceRootLockTest do
     assert_receive {^recovered, {:exit_status, 0}}, @timeout
   end
 
+  test "offline custody never adopts an unmarked root or creates a missing lock", %{tmp_dir: root} do
+    opts = [name: __MODULE__.Offline, root: root,
+            deployment_uuid: "00000000-0000-4000-8000-000000000002", existing_only: true]
+    assert {:error, :artifact_identity_mismatch} = DeviceRootLock.start_link(opts)
+    assert File.ls!(root) == []
+
+    assert {:ok, initial} = DeviceRootLock.start_link(Keyword.delete(opts, :existing_only))
+    :ok = GenServer.stop(initial)
+    files = Map.new(File.ls!(root), &{&1, File.read!(Path.join(root, &1))})
+    assert {:ok, offline} = DeviceRootLock.start_link(opts)
+    :ok = GenServer.stop(offline)
+    assert Map.new(File.ls!(root), &{&1, File.read!(Path.join(root, &1))}) == files
+
+    File.rm!(Path.join(root, "capture-service.lock"))
+    assert {:error, :untrusted_root_file} = DeviceRootLock.start_link(opts)
+    assert File.ls!(root) == ["deployment-v4.json"]
+  end
+
   defp signal(kind, pid),
     do: System.cmd("kill", [kind, pid], stderr_to_stdout: true)
 

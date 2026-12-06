@@ -124,15 +124,14 @@ defmodule MedFabric.Exam.DeviceRootLock do
   defp initialize(opts) do
     root = Path.expand(Keyword.fetch!(opts, :root))
     uuid = Keyword.fetch!(opts, :deployment_uuid)
+    existing_only = Keyword.get(opts, :existing_only, false)
 
     with {:ok, budgets} <- Ledger.quotas(opts),
          {:ok, uid} <- EffectiveUID.resolve(),
-         existed = File.exists?(root),
-         :ok <- File.mkdir_p(root),
-         :ok <- if(existed, do: :ok, else: File.chmod(root, 0o700)),
+         :ok <- prepare_root(root, uuid, uid, existing_only),
          :ok <- Filesystem.trusted_path(root, uid),
          {:ok, root_identity} <- Filesystem.root_identity(root),
-         {:ok, lock_identity} <- Filesystem.ensure_lock_file(root, uid),
+         {:ok, lock_identity} <- prepare_lock_file(root, uid, existing_only),
          path = Path.join(root, "capture-service.lock"),
          {:ok, guardian, guardian_ref, port, guardian_token} <-
            RootLock.prepare(path) do
@@ -143,12 +142,30 @@ defmodule MedFabric.Exam.DeviceRootLock do
         root_identity,
         lock_identity,
         budgets,
+        existing_only,
         {guardian, guardian_ref, port, guardian_token}
       )
     else
       {:error, reason} -> {:stop, reason}
     end
   end
+
+  defp prepare_root(root, uuid, uid, true) do
+    with :ok <- Filesystem.trusted_path(root, uid),
+         do: Filesystem.verify_identity(root, uuid, uid)
+  end
+
+  defp prepare_root(root, _uuid, _uid, false) do
+    existed = File.exists?(root)
+
+    with :ok <- File.mkdir_p(root),
+         do: if(existed, do: :ok, else: File.chmod(root, 0o700))
+  end
+
+  defp prepare_lock_file(root, uid, true),
+    do: Filesystem.secure_file_identity(Path.join(root, "capture-service.lock"), uid)
+
+  defp prepare_lock_file(root, uid, false), do: Filesystem.ensure_lock_file(root, uid)
 
   defp initialize_owned_root(
          root,
@@ -157,6 +174,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
          root_identity,
          lock_identity,
          budgets,
+         existing_only,
          {guardian, guardian_ref, port, guardian_token}
        ) do
     path = Path.join(root, "capture-service.lock")
@@ -166,7 +184,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
          :ok <- Filesystem.trusted_path(root, uid),
          {:ok, ^lock_identity} <- Filesystem.secure_file_identity(path, uid) do
       :ok = RootLock.activate(guardian, guardian_ref, guardian_token)
-      marker_identity = initialize_marker(root, uuid, uid, guardian, guardian_ref, guardian_token)
+      marker_identity =
+        initialize_marker(root, uuid, uid, guardian, guardian_ref, guardian_token, existing_only)
 
       {:ok,
        %{
@@ -213,8 +232,10 @@ defmodule MedFabric.Exam.DeviceRootLock do
     {:marker_initialization_failed, reason} -> {:stop, reason}
   end
 
-  defp initialize_marker(root, uuid, uid, guardian, ref, token) do
-    with :ok <- Filesystem.identity(root, uuid, uid),
+  defp initialize_marker(root, uuid, uid, guardian, ref, token, existing_only) do
+    identity = if existing_only, do: &Filesystem.verify_identity/3, else: &Filesystem.identity/3
+
+    with :ok <- identity.(root, uuid, uid),
          {:ok, identity} <-
            Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) do
       identity

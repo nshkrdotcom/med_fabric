@@ -181,6 +181,15 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     assert {:ok, %{executions: 0}} = Deliveries.get(c.db, id)
     assert {:ok, next} = Deliveries.claim_delivery(c.db, id)
     refute next.attempt_id == claim.attempt_id
+
+    # Exact historical proof replay must not mutate a newly claimed attempt.
+    assert {:ok, current} = Deliveries.get(c.db, id)
+    history_sql = "SELECT * FROM delivery_attempts WHERE delivery_id=$1 ORDER BY ordinal"
+    history = MedFabric.Store.AcquisitionSessions.rows(c.db, history_sql, [id])
+    assert {:ok, "dispatching"} =
+             Deliveries.settle_attempt(c.db, id, claim.attempt_id, "clinician", "audit-fixture")
+    assert {:ok, ^current} = Deliveries.get(c.db, id)
+    assert ^history = MedFabric.Store.AcquisitionSessions.rows(c.db, history_sql, [id])
   end
 
   test "signed production audit resolves the exact committed attempt without replay", %{

@@ -67,7 +67,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
 
       assert {:error, :missing_or_changed_post_cut_point_facts} =
                F.run_owned(fn ->
-                 Recovery.reconcile(c.db, inventory.bytes, inventory.digest, proof)
+                 Recovery.verify_aggregate(c.db, inventory.bytes, inventory.digest, proof)
                end)
 
       Postgrex.query!(Postgres.pool(c.db), restore, [])
@@ -77,7 +77,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
 
     assert {:error, :missing_or_changed_post_cut_point_facts} =
              F.run_owned(fn ->
-               Recovery.reconcile(c.db, inventory.bytes, inventory.digest, proof)
+               Recovery.verify_aggregate(c.db, inventory.bytes, inventory.digest, proof)
              end)
 
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
@@ -213,12 +213,12 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
              )
 
     assert {:error, :invalid_authority_inventory} =
-             Recovery.reconcile(c.db, "{}", String.duplicate("0", 64), %{})
+             Recovery.verify_aggregate(c.db, "{}", String.duplicate("0", 64), %{})
 
     assert {:ok, %{bytes: bytes, digest: digest}} = Recovery.inventory(c.db)
 
     assert {:error, :root_ownership_unverified} =
-             Recovery.reconcile(c.db, bytes, digest, %{
+             Recovery.verify_aggregate(c.db, bytes, digest, %{
                old_service_quiescent: true,
                post_cut_point_accounted: true
              })
@@ -236,13 +236,17 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
       manifests: %{}
     }
 
-    assert {:ok, ^digest} = F.run_owned(fn -> Recovery.reconcile(c.db, bytes, digest, proof) end)
+    assert {:ok, ^digest} = F.run_owned(fn -> Recovery.verify_aggregate(c.db, bytes, digest, proof) end)
     {:ok, body} = Evidence.pulse_rate(76, DateTime.utc_now(), "clinician")
-    assert {:ok, _} = Records.put_manual(c.db, "encounter", "post_cutpoint", "clinician", body)
-    assert {:ok, :ok} = Recovery.block(c.db, cut)
+    assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
+    assert {:error, :restore_reconciliation_required} =
+             Records.put_manual(c.db, "encounter", "post_cutpoint", "clinician", body)
+
+    # Deliberate test-only offline mutation; diagnostic success cannot authorize it.
+    Postgrex.query!(Postgres.pool(c.db), "SELECT nextval('acquisition_facts_ordinal_seq')", [])
 
     assert {:error, :missing_or_changed_post_cut_point_facts} =
-             F.run_owned(fn -> Recovery.reconcile(c.db, bytes, digest, proof) end)
+             F.run_owned(fn -> Recovery.verify_aggregate(c.db, bytes, digest, proof) end)
 
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
   end
@@ -259,12 +263,12 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     [[cut]] = AcquisitionSessions.rows(c.db, "SELECT pg_current_wal_lsn()::text", [])
     {:ok, :ok} = Recovery.block(c.db, cut)
     assert {:ok, inventory} = inventory(c)
-    assert {:ok, _} = reconcile(c, inventory.bytes, inventory.digest)
-    {:ok, :ok} = Recovery.block(c.db, cut)
+    assert {:ok, _} = verify_aggregate(c, inventory.bytes, inventory.digest)
+    assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
     File.mkdir_p!(Path.join([root, "acquisitions-v4", String.duplicate("a", 64)]))
 
     assert {:error, :unaccounted_acquisition_artifacts} =
-             reconcile(c, inventory.bytes, inventory.digest)
+             verify_aggregate(c, inventory.bytes, inventory.digest)
 
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
   end
@@ -307,7 +311,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
           send(
             parent,
             {:restored, self(),
-             Recovery.reconcile(c.db, inventory.bytes, inventory.digest, proof)}
+             Recovery.verify_aggregate(c.db, inventory.bytes, inventory.digest, proof)}
           )
         end)
 
@@ -409,7 +413,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     {:ok, :ok} = Recovery.block(old, cut)
 
     assert {:error, :missing_or_changed_post_cut_point_facts} =
-             reconcile(%{c | db: old}, later.bytes, later.digest)
+             verify_aggregate(%{c | db: old}, later.bytes, later.digest)
 
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(old)
     assert [[0]] = AcquisitionSessions.rows(old, "SELECT count(*) FROM observations", [])
@@ -419,7 +423,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     F.run_owned(fn -> AcquisitionRecovery.inventory(context) end)
   end
 
-  defp reconcile(context, bytes, digest) do
-    F.run_owned(fn -> AcquisitionRecovery.reconcile(context, bytes, digest) end)
+  defp verify_aggregate(context, bytes, digest) do
+    F.run_owned(fn -> AcquisitionRecovery.verify_aggregate(context, bytes, digest) end)
   end
 end

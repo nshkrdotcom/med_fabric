@@ -232,12 +232,18 @@ defmodule MedFabric.Handheld.Session do
 
   defp install_source_identity(owner, identity, marker) do
     # Reconfirm exact installed bytes and directory durability on restart too.
-    :ok = Spool.install_metadata(owner, "identity.json", MedEx.CanonicalJSON.encode(identity))
+    :ok = install_prepared(owner, "identity.json", identity)
 
-    if marker != :missing,
-      do:
-        :ok =
-          Spool.install_metadata(owner, "source_started.json", MedEx.CanonicalJSON.encode(marker))
+    if marker != :missing, do: :ok = install_prepared(owner, "source_started.json", marker)
+  end
+
+  defp install_prepared(owner, name, value) do
+    case Spool.install_metadata(owner, name, MedEx.CanonicalJSON.encode(value)) do
+      :ok -> :ok
+      {:error, :immutable_conflict} ->
+        raise Diagnostics.PermanentError, "prepared metadata bytes conflict"
+      {:error, reason} -> exit(reason)
+    end
   end
 
   defp source_defaults(config) do
@@ -303,7 +309,8 @@ defmodule MedFabric.Handheld.Session do
       {:ok, %{type: :regular}} ->
         with {:ok, bytes, _} <- MedEx.Storage.File.read_bounded_regular_file(path, 16_384),
              {:ok, value} when is_map(value) <-
-               MedEx.CanonicalJSON.decode(bytes, MedEx.CanonicalJSON.limits(16_384, 512)) do
+               MedEx.CanonicalJSON.decode(bytes, MedEx.CanonicalJSON.limits(16_384, 512)),
+             true <- MedEx.CanonicalJSON.encode(value) == bytes do
           value
         else
           _ -> raise Diagnostics.PermanentError, "invalid prepared spool metadata"
@@ -457,12 +464,7 @@ defmodule MedFabric.Handheld.Session do
       "origin_us" => to_string(at)
     }
 
-    :ok =
-      Spool.install_metadata(
-        root_owner,
-        "source_started.json",
-        MedEx.CanonicalJSON.encode(witness)
-      )
+    :ok = install_prepared(root_owner, "source_started.json", witness)
 
     config |> Map.put("origin_us", at) |> Map.put("origin_mono_us", mono)
   end

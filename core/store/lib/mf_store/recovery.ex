@@ -295,18 +295,18 @@ defmodule MedFabric.Store.Recovery do
   defp require_catalog_mode!(_, _), do: :ok
 
   @doc """
-  Resume only the exact later authoritative catalog, with actual root-bound recovered journals
-  and installed manifest bytes. No reconstruction from remote records.
+  Diagnostic aggregate comparison only. Numeric WAL LSN and a catalog match do not
+  establish a native backup cut or exclusive writer custody. Never unblock a restore.
   """
-  def reconcile(db, bytes, digest, proof) do
+  def verify_aggregate(db, bytes, digest, proof) do
     with {:ok, inventory} <- inspect_inventory(bytes, digest), :ok <- root_proof(proof) do
       S.write(db, fn tx ->
-        reconcile_inventory(tx, inventory, digest, proof)
+        verify_aggregate_inventory(tx, inventory, digest, proof)
       end)
     end
   end
 
-  defp reconcile_inventory(tx, inventory, digest, proof) do
+  defp verify_aggregate_inventory(tx, inventory, digest, proof) do
     [[uuid, cut, state, migration]] =
       S.rows(
         tx,
@@ -335,13 +335,8 @@ defmodule MedFabric.Store.Recovery do
     verify_artifacts!(tx, proof)
     unless root_proof(proof) == :ok, do: S.abort(tx, :root_ownership_unverified)
 
-    S.rows(
-      tx,
-      "UPDATE deployment_identity SET recovery_state='current',reconciliation_digest=$1 WHERE " <>
-        "singleton",
-      [digest]
-    )
-
+    # Until native backup/timeline identity and offline writer exclusion are
+    # established, a matching diagnostic is not restore authority.
     digest
   end
 
@@ -442,6 +437,89 @@ defmodule MedFabric.Store.Recovery do
       {"delivery_attempts", 1,
        "SELECT ordinal,delivery_id,attempt_id,token,stage,outcome,conditional_protected,evidence_ref,at,settlement_actor,settlement_proof_digest FROM delivery_attempts ORDER BY ordinal"}
     ]
+  end
+
+  @doc "Close target database admission on the sole offline backend. Never terminate peers."
+  def exclude_writers(%Postgres{lane: :offline} = db) do
+    result =
+      S.write(db, fn tx ->
+        # The server quotes its actual database name, not an operator-supplied SQL fragment.
+        [[statement]] = S.rows(tx, "SELECT format('ALTER DATABASE %I ALLOW_CONNECTIONS false',current_database())", [])
+        S.rows(tx, statement, [])
+        require_offline_exclusion!(tx)
+        :ok
+      end)
+
+    # Read back the setting and backend census independently. Never restore admission
+    # automatically, including after a failed or uncertain commit.
+    case result do
+      {:ok, :ok} -> check_exclusion(db)
+      {:error, :commit_unknown} -> check_exclusion(db)
+      error -> error
+    end
+  end
+
+  def exclude_writers(_), do: {:error, :offline_lane_required}
+
+  defp check_exclusion(db) do
+    S.write(db, fn tx ->
+      require_offline_exclusion!(tx)
+      :ok
+    end)
+  end
+
+  @doc "Commit and read back a blocked marker before any physical backup starts."
+  def block_offline(%Postgres{lane: :offline} = db) do
+    with {:ok, {uuid, cut, state}} <- S.write(db, &block_candidate!/1),
+         {:ok, :ok} <- Postgres.verify_existing(db, uuid),
+         :ok <- persist_block(db, uuid, cut, state),
+         {:ok, %{"deployment_uuid" => ^uuid, "blocked_cut_point" => ^cut} = identity} <-
+           offline_identity(db) do
+      {:ok, identity}
+    else
+      {:ok, _} -> {:error, :blocked_marker_unverified}
+      error -> error
+    end
+  end
+
+  def block_offline(_), do: {:error, :offline_lane_required}
+
+  defp block_candidate!(tx) do
+    require_offline_exclusion!(tx)
+    require_quiesced!(tx)
+
+    case S.rows(tx, "SELECT deployment_uuid::text,recovery_state,restored_cut_point FROM deployment_identity WHERE singleton", []) do
+      [[uuid, "current", _]] ->
+        [[cut]] = S.rows(tx, "SELECT pg_current_wal_lsn()::text", [])
+        {uuid, cut, :current}
+
+      [[uuid, "blocked", cut]] ->
+        unless lsn?(cut), do: S.abort(tx, :invalid_cut_point)
+        {uuid, cut, :blocked}
+
+      _ -> S.abort(tx, :incompatible_deployment)
+    end
+  end
+
+  defp persist_block(_db, _uuid, _cut, :blocked), do: :ok
+
+  defp persist_block(db, uuid, cut, :current) do
+    result =
+      S.write(db, fn tx ->
+        require_offline_exclusion!(tx)
+        require_quiesced!(tx)
+
+        unless S.rows(tx, "UPDATE deployment_identity SET recovery_state='blocked',restored_cut_point=$2,reconciliation_digest=NULL WHERE singleton AND deployment_uuid=$1::text::uuid AND recovery_state='current' RETURNING deployment_uuid::text", [uuid, cut]) == [[uuid]],
+          do: S.abort(tx, :restore_identity_conflict)
+
+        :ok
+      end)
+
+    case result do
+      {:ok, :ok} -> :ok
+      {:error, :commit_unknown} -> :ok # only exact independent readback can establish success
+      error -> error
+    end
   end
 
   @doc "Check real target-database writer exclusion and quiescence on the offline connection."

@@ -21,24 +21,46 @@ identity reconciliation to account for them. Never invent a missing decision or
 new external ID. Quarantine affected scope and block writes/dispatch if accounting
 is incomplete; block the entire namespace if scope cannot be bounded.
 
-`MedFabric.Store.Recovery.block(db, cut_point)` explicitly blocks the namespace
-using the retained PostgreSQL WAL LSN. Normal application startup refuses a
-blocked deployment. Recovery runs through a separately constructed, non-listening
-`MedFabric.Exam.Context` with the same explicit database, trusted artifact root,
-exclusive root owner and writer registry. Establish actual service/storage and
-delivery-sender quiescence first; a database flag is not proof of it.
+`MedFabric.Store.Recovery.block(db, cut_point)` is an emergency SQL fence,
+not a backup-cut certificate. Normal application startup refuses a blocked
+deployment. Stop and inhibit the Exam/Preview services, verify old cgroups
+are empty, and quiesce every external writer/sender before recovery.
 
-`MedFabric.Exam.AcquisitionRecovery.inventory(context)` acquires the common
-stream effect gates, checks every declared journal and installed manifest against
-the blocked SQL catalog, and returns canonical inventory bytes, digest and cut
-point. Preserve those exact bytes with the corresponding authoritative DB/WAL
-and spool inventory. `AcquisitionRecovery.reconcile(context, bytes, digest)`
-re-reads actual SDK recovery proofs under those gates and permits continuation
-only when deployment identity, schema, cut point, native catalog, attempt
-history, journals and manifests agree. Unknown artifact directories, missing
-later facts or conflicting prefixes refuse recovery. An operator assertion that no later effects exist cannot replace this
-inventory. Reconciliation cannot reconstruct missing decisions from remote
-FHIR resources.
+From `apps/exam`, run the non-listening command with an existing private
+server configuration (absolute artifact root, deployment UUID, database URL):
+
+```
+mix run --no-start ../../ops/recovery.exs -- block --config /private/server.json
+mix run --no-start ../../ops/recovery.exs -- inventory --config /private/server.json --inventory /private/cut.mfri
+mix run --no-start ../../ops/recovery.exs -- verify --config /private/server.json --inventory /private/cut.mfri
+```
+
+The command uses one PostgreSQL connection and an existing-only root lock.
+It refuses schema drift, missing identity and other database sessions or
+prepared transactions. `block` disables connections, commits the marker and
+reads it back; it must precede the native backup. Its LSN is a lower bound
+for the blocked-marker commit, not a native backup stop LSN. It does not
+terminate other sessions, start a listener or automatically re-enable
+connections. For another offline invocation, a trusted DBA must explicitly
+allow a new connection from a separate maintenance database while all
+services and other writers remain inhibited. Keep the DBA and all other
+administrators from changing database admission during the proof. The
+`status` command checks identity without changing admission; `reconcile`
+refuses until native backup-cut authorization is implemented. A successful
+command is not permission to start the server.
+
+`MedFabric.Exam.AcquisitionRecovery.inventory_file(context, absolute_path)`
+and `verify_inventory_file/2` use the framed semantic inventory with full
+physical verification. They require an already blocked deployment, exclusive
+root custody and the offline database checks (connections disabled, no other
+sessions or prepared transactions). Store the inventory outside the artifact
+root. Neither operation can resume service. Native backup-cut/cluster/timeline
+binding and continuous exclusion through the final transition are still needed.
+The legacy aggregate `inventory/1` and `verify_aggregate/3` are bounded
+comparison diagnostics, not restoration authority. An exact comparison, or an
+operator assertion that no later effects exist, cannot unblock the namespace.
+Keep service stopped when proof is incomplete. Reconciliation cannot reconstruct
+missing decisions from remote FHIR resources.
 
 ## Telemetry and privacy
 

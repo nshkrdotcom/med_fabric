@@ -196,7 +196,7 @@ defmodule MedFabric.Store.Postgres do
              ] ++
                location ++ credentials(uri.userinfo) ++ connection ++ opts
            ) do
-      await_ready(pid, ready_timeout)
+      await_ready(pid, Keyword.get(opts, :pool_size, 1), ready_timeout)
     end
   end
 
@@ -222,18 +222,117 @@ defmodule MedFabric.Store.Postgres do
     Keyword.put(opts, :after_connect, fn conn -> verify_connection!(conn, policy) end)
   end
 
-  defp await_ready(pid, timeout) do
-    case Postgrex.query(pid, "SELECT 1", [], timeout: timeout) do
-      {:ok, %{rows: [[1]]}} ->
-        {:ok, pid}
+  # Hold every startup checkout concurrently. A SELECT on just one connection
+  # cannot establish that the other configured lanes completed after_connect.
+  # This is startup-only, no application DML and no persistent checkout owner.
+  defp await_ready(pid, size, timeout) do
+    owner = :erlang.alias()
+    tag = make_ref()
+    deadline = System.monotonic_time(:millisecond) + timeout
 
-      {:error, reason} ->
-        stop_unready(pid, reason)
+    workers =
+      for _ <- 1..size do
+        spawn_monitor(fn -> readiness_checkout(pid, owner, tag, deadline) end)
+      end
+
+    result = collect_ready(workers, tag, deadline, MapSet.new())
+    Enum.each(workers, fn {worker, _} -> send(worker, {tag, :release}) end)
+    retirement = collect_ready_retirement(workers, tag, deadline)
+    :erlang.unalias(owner)
+    drain_readiness(tag)
+
+    case {result, retirement} do
+      {:ok, :ok} -> {:ok, pid}
+      _ -> stop_unready(pid, :database_pool_not_ready)
     end
+  end
+
+  defp readiness_checkout(pid, owner, tag, deadline) do
+    result =
+      Postgrex.transaction(
+        pid,
+        fn tx ->
+          [[backend]] = Postgrex.query!(tx, "SELECT pg_backend_pid()", []).rows
+          send(owner, {tag, :checked_out, self(), backend})
+
+          receive do
+            {^tag, :release} -> :ok
+          after
+            max(0, deadline - System.monotonic_time(:millisecond)) ->
+              Postgrex.rollback(tx, :startup_deadline)
+          end
+        end,
+        timeout: max(1, deadline - System.monotonic_time(:millisecond)),
+        queue: true
+      )
+
+    send(owner, {tag, :finished, self(), result == {:ok, :ok}})
   rescue
-    error in [DBConnection.ConnectionError, Postgrex.Error] -> stop_unready(pid, error)
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
+      send(owner, {tag, :finished, self(), false})
   catch
-    :exit, reason -> stop_unready(pid, reason)
+    :exit, _ -> send(owner, {tag, :finished, self(), false})
+  end
+
+  defp collect_ready([], _, _, _), do: :ok
+
+  defp collect_ready(pending, tag, deadline, backends) do
+    receive do
+      {^tag, :checked_out, worker, backend} ->
+        if List.keymember?(pending, worker, 0) and not MapSet.member?(backends, backend) do
+          collect_ready(
+            List.keydelete(pending, worker, 0),
+            tag,
+            deadline,
+            MapSet.put(backends, backend)
+          )
+        else
+          :error
+        end
+    after
+      max(0, deadline - System.monotonic_time(:millisecond)) -> :error
+    end
+  end
+
+  defp collect_ready_retirement(workers, tag, deadline) do
+    # A worker can finish only after its transaction has returned. Drain its
+    # monitor too; never report a ready pool while a startup checkout is held.
+    result =
+      Enum.reduce(workers, :ok, fn {worker, ref}, acc ->
+        finished =
+          receive do
+            {^tag, :finished, ^worker, true} -> :ok
+            {^tag, :finished, ^worker, false} -> :error
+          after
+            max(0, deadline - System.monotonic_time(:millisecond)) -> :error
+          end
+
+        retired =
+          receive do
+            {:DOWN, ^ref, :process, ^worker, :normal} -> :ok
+            {:DOWN, ^ref, :process, ^worker, _} -> :error
+          after
+            max(0, deadline - System.monotonic_time(:millisecond)) -> :error
+          end
+
+        if retired != :ok do
+          Process.exit(worker, :kill)
+          Process.demonitor(ref, [:flush])
+        end
+
+        if acc == :ok and finished == :ok and retired == :ok, do: :ok, else: :error
+      end)
+
+    result
+  end
+
+  defp drain_readiness(tag) do
+    receive do
+      {^tag, :checked_out, _, _} -> drain_readiness(tag)
+      {^tag, :finished, _, _} -> drain_readiness(tag)
+    after
+      0 -> :ok
+    end
   end
 
   defp stop_unready(pid, reason) do
@@ -356,6 +455,21 @@ defmodule MedFabric.Store.Postgres do
 
       _ ->
         Postgrex.rollback(tx, {:domain_rejected, :incompatible_deployment})
+    end
+  end
+
+  @doc "Verify the installed authority schema without creating or migrating anything."
+  def verify_existing(db, deployment_uuid) do
+    app = Application.get_application(__MODULE__) || :mf_store
+    path = Application.app_dir(app, "priv/sql/001_schema_v3.sql")
+
+    with {:ok, bytes} <- File.read(path) do
+      checksum = MedEx.Serialization.sha256(bytes)
+
+      read(db, fn tx ->
+        verify_deployment!(tx, deployment_uuid, checksum)
+        :ok
+      end)
     end
   end
 
