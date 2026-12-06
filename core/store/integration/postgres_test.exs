@@ -26,61 +26,85 @@ defmodule MedFabric.Store.PostgresTest do
 
   test "pinned driver reports SQLSTATE, explicit rollback and pre-entry policy refusal", c do
     pool = Postgres.pool(c.db)
-    assert {:ok, :ok} = Postgres.write(c.db, fn tx ->
-      Postgrex.query!(tx, "CREATE TABLE driver_probe (id integer PRIMARY KEY)", [])
-      :ok
-    end)
+
+    assert {:ok, :ok} =
+             Postgres.write(c.db, fn tx ->
+               Postgrex.query!(tx, "CREATE TABLE driver_probe (id integer PRIMARY KEY)", [])
+               :ok
+             end)
 
     assert {:error, {:rollback, :constraint, "23505"}} =
              Postgres.write(c.db, fn tx ->
                Postgrex.query!(tx, "INSERT INTO driver_probe VALUES (1),(1)", [])
              end)
 
-    assert {:ok, [[0]]} = Postgres.read(c.db, fn tx ->
-      Postgrex.query!(tx, "SELECT count(*) FROM driver_probe", []).rows
-    end)
+    assert {:ok, [[0]]} =
+             Postgres.read(c.db, fn tx ->
+               Postgrex.query!(tx, "SELECT count(*) FROM driver_probe", []).rows
+             end)
 
     # The actual driver supplies the wire SQLSTATE string under :pg_code.
     assert {:error, %Postgrex.Error{postgres: %{pg_code: "23505", code: :unique_violation}}} =
              Postgrex.query(pool, "INSERT INTO driver_probe VALUES (1),(1)", [])
 
     invalid = %{c.db | durability_policy: %{commit: :local_durable, schema: "wrong"}}
-    assert {:error, :durability_policy_violation} =
-             Postgres.write(invalid, fn _ -> flunk("unsafe session entered application callback") end)
 
-    assert {:ok, [[1]]} = Postgres.write(c.db, fn tx ->
-      Postgrex.query!(tx, "INSERT INTO driver_probe VALUES (1) RETURNING id", []).rows
-    end)
+    assert {:error, :durability_policy_violation} =
+             Postgres.write(invalid, fn _ ->
+               flunk("unsafe session entered application callback")
+             end)
+
+    assert {:ok, [[1]]} =
+             Postgres.write(c.db, fn tx ->
+               Postgrex.query!(tx, "INSERT INTO driver_probe VALUES (1) RETURNING id", []).rows
+             end)
   end
 
   test "startup checks every physical connection and preserves remote_apply", c do
     # One isolated pool configured with the stronger mode. Checkout all slots
     # at once and observe distinct backend identities and effective settings.
-    pool = start_supervised!({Postgres, url: System.fetch_env!("DATABASE_URL"), pool_size: 2,
-                             parameters: [search_path: c.schema, synchronous_commit: "remote_apply"]})
+    pool =
+      start_supervised!(
+        {Postgres,
+         url: System.fetch_env!("DATABASE_URL"),
+         pool_size: 2,
+         parameters: [search_path: c.schema, synchronous_commit: "remote_apply"]}
+      )
+
     db = %{c.db | pool: pool}
     parent = self()
 
-    holders = for _ <- 1..2 do
-      Task.async(fn ->
-        Postgres.write(db, fn tx ->
-          [[pid, mode]] = Postgrex.query!(tx,
-            "SELECT pg_backend_pid(), current_setting('synchronous_commit')", []).rows
-          send(parent, {:driver_ready, self(), pid, mode})
-          receive do
-            :release -> :ok
-          after
-            5_000 -> flunk("checkout not released")
-          end
-        end, timeout: 10_000)
-      end)
-    end
+    holders =
+      for _ <- 1..2 do
+        Task.async(fn ->
+          Postgres.write(
+            db,
+            fn tx ->
+              [[pid, mode]] =
+                Postgrex.query!(
+                  tx,
+                  "SELECT pg_backend_pid(), current_setting('synchronous_commit')",
+                  []
+                ).rows
+
+              send(parent, {:driver_ready, self(), pid, mode})
+
+              receive do
+                :release -> :ok
+              after
+                5_000 -> flunk("checkout not released")
+              end
+            end, timeout: 10_000)
+        end)
+      end
 
     assert_receive {:driver_ready, first, pid1, "remote_apply"}, 1_000
     assert_receive {:driver_ready, second, pid2, "remote_apply"}, 1_000
     refute pid1 == pid2
+
     assert {:error, {:not_submitted, :unavailable}} =
              Postgres.write(db, fn _ -> flunk("saturated pool entered callback") end)
+
     send(first, :release)
     send(second, :release)
     assert Enum.map(holders, &Task.await(&1, 2_000)) == [{:ok, :ok}, {:ok, :ok}]

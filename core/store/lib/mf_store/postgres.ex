@@ -235,7 +235,7 @@ defmodule MedFabric.Store.Postgres do
         spawn_monitor(fn -> readiness_checkout(pid, owner, tag, deadline) end)
       end
 
-    result = collect_ready(workers, tag, deadline, MapSet.new())
+    result = collect_ready(workers, tag, deadline, %{})
     Enum.each(workers, fn {worker, _} -> send(worker, {tag, :release}) end)
     retirement = collect_ready_retirement(workers, tag, deadline)
     :erlang.unalias(owner)
@@ -279,12 +279,12 @@ defmodule MedFabric.Store.Postgres do
   defp collect_ready(pending, tag, deadline, backends) do
     receive do
       {^tag, :checked_out, worker, backend} ->
-        if List.keymember?(pending, worker, 0) and not MapSet.member?(backends, backend) do
+        if List.keymember?(pending, worker, 0) and not Map.has_key?(backends, backend) do
           collect_ready(
             List.keydelete(pending, worker, 0),
             tag,
             deadline,
-            MapSet.put(backends, backend)
+            Map.put(backends, backend, true)
           )
         else
           :error

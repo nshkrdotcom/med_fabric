@@ -16,6 +16,7 @@ defmodule MedFabric.Store.OfflineRecoveryIntegrationTest do
 
     on_exit(fn ->
       {:ok, cleanup} = Postgres.start_link(url: url, pool_size: 1)
+
       try do
         Postgrex.query!(cleanup, "DROP DATABASE " <> name <> " WITH (FORCE)", [])
       after
@@ -23,25 +24,37 @@ defmodule MedFabric.Store.OfflineRecoveryIntegrationTest do
       end
     end)
 
+    maintenance = %Postgres{pool: admin, lane: :offline}
     {:ok, pool} = Postgres.start_link(url: target, pool_size: 1)
     db = %Postgres{pool: pool, lane: :offline}
     assert {:ok, :ok} = Postgres.migrate(Postgres.bootstrap(pool), @uuid)
     assert {:ok, :ok} = Postgres.verify_existing(db, @uuid)
     assert {:error, :offline_writer_exclusion_unproved} = Recovery.block_offline(db)
 
+    assert {:error, :maintenance_database_mismatch} = Recovery.exclude_writers(db, db)
+
     {:ok, peer} = Postgres.start_link(url: target, pool_size: 1)
-    assert {:error, :offline_writer_exclusion_unproved} = Recovery.exclude_writers(db)
+
+    assert {:error, :offline_writer_exclusion_unproved} =
+             Recovery.exclude_writers(db, maintenance)
+
     assert [[1]] = Postgrex.query!(peer, "SELECT 1", []).rows
     assert {:ok, %{recovery_state: "current"}} = Postgres.identity(db)
     :ok = GenServer.stop(peer)
 
-    assert {:ok, :ok} = Recovery.exclude_writers(db)
-    assert [[false]] = Postgrex.query!(admin, "SELECT datallowconn FROM pg_database WHERE datname=$1", [name]).rows
+    assert {:ok, :ok} = Recovery.exclude_writers(db, maintenance)
+
+    assert [[false]] =
+             Postgrex.query!(admin, "SELECT datallowconn FROM pg_database WHERE datname=$1", [
+               name
+             ]).rows
+
     assert {:ok, identity} = Recovery.block_offline(db)
     assert {:ok, ^identity} = Recovery.block_offline(db)
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(db)
-    assert {:error, :database_pool_not_ready} = Postgres.start_link(url: target,
-      pool_size: 1, ready_timeout: 500)
+
+    assert {:error, :database_pool_not_ready} =
+             Postgres.start_link(url: target, pool_size: 1, ready_timeout: 500)
 
     root = Path.join(System.tmp_dir!(), name)
     File.mkdir!(root)

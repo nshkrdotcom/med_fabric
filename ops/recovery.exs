@@ -2,40 +2,57 @@
 # No Exam application, endpoint, sender, or writer supervisor is started here.
 defmodule MedFabric.OfflineRecoveryCLI do
   @moduledoc false
-  alias MedFabric.Exam.{AcquisitionRecovery, Context, DeviceRootLock}
+  alias MedFabric.Exam.{AcquisitionRecovery, Context, DeviceRootLock, LogPrivacy}
   alias MedFabric.Store.{Postgres, Recovery}
 
   def run(argv) do
     case OptionParser.parse(Enum.reject(argv, &(&1 == "--")),
-           strict: [config: :string, inventory: :string]) do
+           strict: [config: :string, inventory: :string]
+         ) do
       {opts, [command], []} when command in ~w(status block inventory verify reconcile) ->
         with {:ok, path} <- Keyword.fetch(opts, :config),
              {:ok, bytes} <- File.read(path),
              {:ok, config} <- JSON.decode(bytes),
-             :ok <- MedFabric.Exam.LogPrivacy.install(),
+             :ok <- LogPrivacy.install(),
              {:ok, _} <- Application.ensure_all_started(:mf_store) do
           with_offline_owner(config, command, opts)
         end
 
-      _ -> {:error, :invalid_recovery_command}
+      _ ->
+        {:error, :invalid_recovery_command}
     end
   end
 
-  defp with_offline_owner(%{"artifact_dir" => root, "deployment_uuid" => uuid,
-      "database_url" => url}, command, opts)
-      when is_binary(root) and is_binary(uuid) and is_binary(url) do
+  defp with_offline_owner(
+         %{"artifact_dir" => root, "deployment_uuid" => uuid, "database_url" => url} = config,
+         command,
+         opts
+       )
+       when is_binary(root) and is_binary(uuid) and is_binary(url) do
     with true <- Path.type(root) == :absolute and root == Path.expand(root),
-         {:ok, owner} <- DeviceRootLock.start_link(name: __MODULE__, root: root,
-           deployment_uuid: uuid, existing_only: true) do
+         {:ok, owner} <-
+           DeviceRootLock.start_link(
+             name: __MODULE__,
+             root: root,
+             deployment_uuid: uuid,
+             existing_only: true
+           ) do
       try do
         with {:ok, pool} <- Postgres.start_link(url: url, pool_size: 1) do
           try do
             db = %Postgres{pool: pool, lane: :offline}
-            context = %Context{db: db, root_owner: owner, artifact_dir: root,
-              registry: nil, writers: nil, pubsub: nil}
+
+            context = %Context{
+              db: db,
+              root_owner: owner,
+              artifact_dir: root,
+              registry: nil,
+              writers: nil,
+              pubsub: nil
+            }
 
             with {:ok, :ok} <- Postgres.verify_existing(db, uuid),
-                 do: execute(command, context, opts)
+                 do: execute(command, context, opts, config["maintenance_database_url"])
           after
             GenServer.stop(pool, :normal, 5_000)
           end
@@ -51,17 +68,17 @@ defmodule MedFabric.OfflineRecoveryCLI do
 
   defp with_offline_owner(_, _, _), do: {:error, :invalid_configuration}
 
-  defp execute("status", context, _), do: Postgres.identity(context.db)
+  defp execute("status", context, _, _), do: Postgres.identity(context.db)
 
-  defp execute("block", context, _) do
-    with {:ok, :ok} <- Recovery.exclude_writers(context.db),
+  defp execute("block", context, _, maintenance_url) do
+    with {:ok, :ok} <- exclude_writers(context.db, maintenance_url),
          do: Recovery.block_offline(context.db)
   end
 
-  defp execute(command, context, opts) when command in ~w(inventory verify) do
+  defp execute(command, context, opts, maintenance_url) when command in ~w(inventory verify) do
     with {:ok, path} <- Keyword.fetch(opts, :inventory),
          true <- Path.type(path) == :absolute,
-         {:ok, :ok} <- Recovery.exclude_writers(context.db) do
+         {:ok, :ok} <- exclude_writers(context.db, maintenance_url) do
       case command do
         "inventory" -> AcquisitionRecovery.inventory_file(context, path)
         "verify" -> AcquisitionRecovery.verify_inventory_file(context, path)
@@ -72,7 +89,19 @@ defmodule MedFabric.OfflineRecoveryCLI do
   end
 
   # A matching semantic inventory is not native backup-cut authority.
-  defp execute("reconcile", _, _), do: {:error, :native_backup_cut_proof_required}
+  defp execute("reconcile", _, _, _), do: {:error, :native_backup_cut_proof_required}
+
+  defp exclude_writers(db, url) when is_binary(url) do
+    with {:ok, pool} <- Postgres.start_link(url: url, pool_size: 1) do
+      try do
+        Recovery.exclude_writers(db, %Postgres{pool: pool, lane: :offline})
+      after
+        GenServer.stop(pool, :normal, 5_000)
+      end
+    end
+  end
+
+  defp exclude_writers(_, _), do: {:error, :maintenance_database_url_required}
 end
 
 result =
@@ -85,7 +114,9 @@ result =
   end
 
 case result do
-  {:ok, result} -> IO.puts(JSON.encode!(%{status: "completed", result: result}))
+  {:ok, result} ->
+    IO.puts(JSON.encode!(%{status: "completed", result: result}))
+
   _ ->
     IO.puts(:stderr, "Recovery refused or unverified; keep service stopped")
     System.halt(1)

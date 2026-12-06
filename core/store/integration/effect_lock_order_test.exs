@@ -202,7 +202,7 @@ defmodule MedFabric.Store.EffectLockOrderTest do
     name = __MODULE__.UnreadyPool
 
     try do
-      assert {:error, %DBConnection.ConnectionError{}} =
+      assert {:error, :database_pool_not_ready} =
                Postgres.start_link(
                  url: "postgresql://synthetic@127.0.0.1:#{port}/synthetic",
                  name: name,

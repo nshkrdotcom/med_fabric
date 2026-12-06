@@ -440,26 +440,55 @@ defmodule MedFabric.Store.Recovery do
   end
 
   @doc "Close target database admission on the sole offline backend. Never terminate peers."
-  def exclude_writers(%Postgres{lane: :offline} = db) do
-    result =
-      S.write(db, fn tx ->
-        # The server quotes its actual database name, not an operator-supplied SQL fragment.
-        [[statement]] = S.rows(tx, "SELECT format('ALTER DATABASE %I ALLOW_CONNECTIONS false',current_database())", [])
-        S.rows(tx, statement, [])
-        require_offline_exclusion!(tx)
-        :ok
-      end)
+  def exclude_writers(%Postgres{lane: :offline} = db, %Postgres{lane: :offline} = admin) do
+    with {:ok, {cluster, database, oid}} <- exclusion_target(db) do
+      result =
+        S.write(admin, fn tx ->
+          close_database_admission!(tx, cluster, database, oid)
+        end)
 
-    # Read back the setting and backend census independently. Never restore admission
-    # automatically, including after a failed or uncertain commit.
-    case result do
-      {:ok, :ok} -> check_exclusion(db)
-      {:error, :commit_unknown} -> check_exclusion(db)
-      error -> error
+      case result do
+        {:ok, :ok} -> check_exclusion(db)
+        {:error, :commit_unknown} -> check_exclusion(db)
+        error -> error
+      end
     end
   end
 
-  def exclude_writers(_), do: {:error, :offline_lane_required}
+  def exclude_writers(_, _), do: {:error, :offline_lane_required}
+
+  defp exclusion_target(db) do
+    S.write(db, fn tx ->
+      [[name, oid, _, exclusive, unprepared, primary]] = exclusion_state(tx)
+
+      unless exclusive and unprepared and primary,
+        do: S.abort(tx, :offline_writer_exclusion_unproved)
+
+      [[cluster]] = S.rows(tx, "SELECT system_identifier::text FROM pg_control_system()", [])
+      {cluster, name, oid}
+    end)
+  end
+
+  defp close_database_admission!(tx, cluster, database, oid) do
+    # PostgreSQL forbids changing admission from a connection to the target itself.
+    case S.rows(
+           tx,
+           """
+           SELECT format('ALTER DATABASE %I ALLOW_CONNECTIONS false',d.datname)
+           FROM pg_database d CROSS JOIN pg_control_system() c
+           WHERE d.datname=$1 AND d.oid::text=$2 AND c.system_identifier::text=$3
+             AND d.datname<>current_database() AND NOT pg_is_in_recovery()
+           """,
+           [database, oid, cluster]
+         ) do
+      [[statement]] ->
+        S.rows(tx, statement, [])
+        :ok
+
+      _ ->
+        S.abort(tx, :maintenance_database_mismatch)
+    end
+  end
 
   defp check_exclusion(db) do
     S.write(db, fn tx ->
@@ -488,7 +517,11 @@ defmodule MedFabric.Store.Recovery do
     require_offline_exclusion!(tx)
     require_quiesced!(tx)
 
-    case S.rows(tx, "SELECT deployment_uuid::text,recovery_state,restored_cut_point FROM deployment_identity WHERE singleton", []) do
+    case S.rows(
+           tx,
+           "SELECT deployment_uuid::text,recovery_state,restored_cut_point FROM deployment_identity WHERE singleton",
+           []
+         ) do
       [[uuid, "current", _]] ->
         [[cut]] = S.rows(tx, "SELECT pg_current_wal_lsn()::text", [])
         {uuid, cut, :current}
@@ -497,7 +530,8 @@ defmodule MedFabric.Store.Recovery do
         unless lsn?(cut), do: S.abort(tx, :invalid_cut_point)
         {uuid, cut, :blocked}
 
-      _ -> S.abort(tx, :incompatible_deployment)
+      _ ->
+        S.abort(tx, :incompatible_deployment)
     end
   end
 
@@ -509,15 +543,20 @@ defmodule MedFabric.Store.Recovery do
         require_offline_exclusion!(tx)
         require_quiesced!(tx)
 
-        unless S.rows(tx, "UPDATE deployment_identity SET recovery_state='blocked',restored_cut_point=$2,reconciliation_digest=NULL WHERE singleton AND deployment_uuid=$1::text::uuid AND recovery_state='current' RETURNING deployment_uuid::text", [uuid, cut]) == [[uuid]],
-          do: S.abort(tx, :restore_identity_conflict)
+        unless S.rows(
+                 tx,
+                 "UPDATE deployment_identity SET recovery_state='blocked',restored_cut_point=$2,reconciliation_digest=NULL WHERE singleton AND deployment_uuid=$1::text::uuid AND recovery_state='current' RETURNING deployment_uuid::text",
+                 [uuid, cut]
+               ) == [[uuid]],
+               do: S.abort(tx, :restore_identity_conflict)
 
         :ok
       end)
 
     case result do
       {:ok, :ok} -> :ok
-      {:error, :commit_unknown} -> :ok # only exact independent readback can establish success
+      # only exact independent readback can establish success
+      {:error, :commit_unknown} -> :ok
       error -> error
     end
   end
@@ -575,18 +614,22 @@ defmodule MedFabric.Store.Recovery do
   # superusers. Prepared transactions and other existing backends are refused.
   # The trusted maintenance role must not re-enable connections during proof.
   defp require_offline_exclusion!(tx) do
-    unless S.rows(
-             tx,
-             """
-             SELECT NOT d.datallowconn,
-                    NOT EXISTS(SELECT 1 FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid()),
-                    NOT EXISTS(SELECT 1 FROM pg_prepared_xacts p WHERE p.database=d.datname),
-                    NOT pg_is_in_recovery()
-             FROM pg_database d WHERE d.datname=current_database()
-             """,
-             []
-           ) == [[true, true, true, true]],
-           do: S.abort(tx, :offline_writer_exclusion_unproved)
+    unless match?([[_, _, true, true, true, true]], exclusion_state(tx)),
+      do: S.abort(tx, :offline_writer_exclusion_unproved)
+  end
+
+  defp exclusion_state(tx) do
+    S.rows(
+      tx,
+      """
+      SELECT d.datname,d.oid::text,NOT d.datallowconn,
+             NOT EXISTS(SELECT 1 FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid()),
+             NOT EXISTS(SELECT 1 FROM pg_prepared_xacts p WHERE p.database=d.datname),
+             NOT pg_is_in_recovery()
+      FROM pg_database d WHERE d.datname=current_database()
+      """,
+      []
+    )
   end
 
   @doc "Stream exact semantic row/sequence hashes, one keyset row per transaction."

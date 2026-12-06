@@ -27,7 +27,9 @@ deployment. Stop and inhibit the Exam/Preview services, verify old cgroups
 are empty, and quiesce every external writer/sender before recovery.
 
 From `apps/exam`, run the non-listening command with an existing private
-server configuration (absolute artifact root, deployment UUID, database URL):
+server configuration containing the absolute artifact root, deployment UUID,
+`database_url` and a `maintenance_database_url` for a different database on
+the same PostgreSQL cluster.
 
 ```
 mix run --no-start ../../ops/recovery.exs -- block --config /private/server.json
@@ -35,7 +37,9 @@ mix run --no-start ../../ops/recovery.exs -- inventory --config /private/server.
 mix run --no-start ../../ops/recovery.exs -- verify --config /private/server.json --inventory /private/cut.mfri
 ```
 
-The command uses one PostgreSQL connection and an existing-only root lock.
+The command uses one target PostgreSQL connection and an existing-only root
+lock. It closes target admission from the separate maintenance connection
+and verifies the target backend census afterward.
 It refuses schema drift, missing identity and other database sessions or
 prepared transactions. `block` disables connections, commits the marker and
 reads it back; it must precede the native backup. Its LSN is a lower bound
