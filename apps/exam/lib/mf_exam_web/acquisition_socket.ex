@@ -130,7 +130,6 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
          :ok <- reserve_source(s, msg["acquisition"]),
          {:ok, bind} <- S.admit(s.context.db, s.principal, msg),
          :ok <- confirm_source(s, bind) do
-
       frames =
         min(
           Map.get(msg, "max_credit_frames", 32),
@@ -247,6 +246,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:error, reason}
       when reason in [
              :database_unavailable,
+             :commit_unknown,
              :prior_effect_not_quiescent,
              :resource_measurement_changed,
              :ingress_outcome_unknown,

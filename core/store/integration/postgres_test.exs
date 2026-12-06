@@ -94,7 +94,9 @@ defmodule MedFabric.Store.PostgresTest do
               after
                 5_000 -> flunk("checkout not released")
               end
-            end, timeout: 10_000)
+            end,
+            timeout: 10_000
+          )
         end)
       end
 
@@ -130,23 +132,27 @@ defmodule MedFabric.Store.PostgresTest do
 
     worker =
       Task.async(fn ->
-        Postgres.write(db, fn tx ->
-          Postgrex.query!(tx, "INSERT INTO shutdown_probe VALUES (1)", [])
-          send(parent, {:submitted, Postgres.backend_id(tx)})
+        Postgres.write(
+          db,
+          fn tx ->
+            Postgrex.query!(tx, "INSERT INTO shutdown_probe VALUES (1)", [])
+            send(parent, {:submitted, Postgres.backend_id(tx)})
 
-          receive do
-            :continue -> Postgrex.query!(tx, "SELECT 1", [])
-          after
-            5_000 -> flunk("backend termination barrier not released")
-          end
-        end, timeout: 10_000)
+            receive do
+              :continue -> Postgrex.query!(tx, "SELECT 1", [])
+            after
+              5_000 -> flunk("backend termination barrier not released")
+            end
+          end, timeout: 10_000)
       end)
 
     try do
       assert_receive {:submitted, backend}, 3_000
       # Independent real connection kills the backend after DML was accepted.
       assert [[true]] =
-               Postgrex.query!(Postgres.pool(c.db), "SELECT pg_terminate_backend($1, 5000)", [backend]).rows
+               Postgrex.query!(Postgres.pool(c.db), "SELECT pg_terminate_backend($1, 5000)", [
+                 backend
+               ]).rows
 
       send(worker.pid, :continue)
       assert {:error, :commit_unknown} = Task.await(worker, 5_000)
@@ -212,6 +218,50 @@ defmodule MedFabric.Store.PostgresTest do
              )
 
     assert {:ok, %{observations: [_]}} = Records.accept_plan(c.db, c.plan)
+  end
+
+  test "rollback taxonomy classifies foreign-key, check, not-null and lock_not_available distinctly",
+       c do
+    assert {:error, {:rollback, :constraint, "23503"}} =
+             Postgres.write(c.db, fn tx ->
+               Postgrex.query!(
+                 tx,
+                 "INSERT INTO acquisitions (id,artifact_key,encounter_id,source_kind,principal,profile,state) VALUES ('a1',repeat('0',64),'missing-enc','browser','clinician','browser_microphone','capturing')",
+                 []
+               )
+             end)
+
+    assert {:error, {:rollback, :constraint, "23514"}} =
+             Postgres.write(c.db, fn tx ->
+               Postgrex.query!(
+                 tx,
+                 "INSERT INTO acquisitions (id,artifact_key,encounter_id,source_kind,principal,profile,state) VALUES ('a2','not-hex','encounter','browser','clinician','browser_microphone','capturing')",
+                 []
+               )
+             end)
+
+    assert {:error, {:rollback, :constraint, "23502"}} =
+             Postgres.write(c.db, fn tx ->
+               Postgrex.query!(tx, "INSERT INTO encounters (id) VALUES (NULL)", [])
+             end)
+
+    {:ok, lock_result} =
+      Postgres.write(c.db, fn tx ->
+        Postgrex.query!(tx, "SELECT id FROM encounters WHERE id=$1 FOR UPDATE", ["encounter"])
+
+        Task.async(fn ->
+          Postgres.write(c.db, fn tx2 ->
+            Postgrex.query!(
+              tx2,
+              "SELECT id FROM encounters WHERE id=$1 FOR UPDATE NOWAIT",
+              ["encounter"]
+            )
+          end)
+        end)
+        |> Task.await(5_000)
+      end)
+
+    assert {:error, {:rollback, :contention, "55P03"}} = lock_result
   end
 
   test "exact committed request replays after closure and a fresh timestamp cannot change its identity",
@@ -418,5 +468,4 @@ defmodule MedFabric.Store.PostgresTest do
         other
     end
   end
-
 end

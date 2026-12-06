@@ -16,11 +16,24 @@ defmodule MedFabric.Store.DeviceCommands do
 
         case S.rows(
                tx,
-               "SELECT id,request,state FROM device_commands WHERE acquisition_id=$1 AND request_id=$2",
+               "SELECT id,fingerprint,request,state,result FROM device_commands WHERE acquisition_id=$1 AND request_id=$2",
                [id, request_id]
              ) do
-          [[command_id, %{"actor" => ^actor, "gain" => ^gain}, state]] ->
-            %{id: command_id, state: state}
+          [
+            [
+              command_id,
+              fp,
+              %{
+                "actor" => ^actor,
+                "gain" => ^gain,
+                "target" => "handheld_monitor",
+                "op" => "set_monitor_gain"
+              },
+              state,
+              result
+            ]
+          ] ->
+            %{id: command_id, fingerprint: fp, state: state, result: result}
 
           [] ->
             request_new!(tx, s, enc, id, actor, request_id, gain)
@@ -396,7 +409,6 @@ defmodule MedFabric.Store.DeviceCommands do
     unless s.encounter == enc and s.clinician == actor and is_nil(s.closed_at),
       do: S.abort(tx, :unauthorized)
 
-    S.rows(tx, "SELECT id FROM acquisition_sessions WHERE id=$1 FOR NO KEY UPDATE", [id])
     S.authorize_source!(tx, s)
 
     unless s.encounter == enc and s.profile == "paired_exam" and s.state == "capturing" and

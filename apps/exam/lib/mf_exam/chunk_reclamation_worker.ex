@@ -1,17 +1,17 @@
 defmodule MedFabric.Exam.ChunkReclamationWorker do
-  @moduledoc "Independent bounded root maintenance, never part of authority expiry or readiness."
+  @moduledoc "Independent bounded root maintenance and read-only post-readiness scrub, never part of authority expiry or readiness."
   use GenServer
-  alias MedFabric.Exam.{DeviceRootLock, LogPrivacy}
+  alias MedFabric.Exam.{AcquisitionRecovery, DeviceRootLock, LogPrivacy}
 
   def start_link(context), do: GenServer.start_link(__MODULE__, context)
 
   def init(context) do
     Process.send_after(self(), :reclaim, 15_000)
-    {:ok, context}
+    {:ok, %{context: context, scrub_cursor: "", scrub_complete?: true}}
   end
 
-  def handle_info(:reclaim, context) do
-    case DeviceRootLock.maintain(context) do
+  def handle_info(:reclaim, state) do
+    case DeviceRootLock.maintain(state.context) do
       :ok ->
         :ok
 
@@ -29,7 +29,31 @@ defmodule MedFabric.Exam.ChunkReclamationWorker do
         System.halt(1)
     end
 
+    next = step_scrub(state)
     Process.send_after(self(), :reclaim, 15_000)
-    {:noreply, context}
+    {:noreply, next}
+  end
+
+  defp step_scrub(state) do
+    case AcquisitionRecovery.scrub_next(state.context, state.scrub_cursor) do
+      :end ->
+        if state.scrub_complete? do
+          :telemetry.execute([:med_fabric, :exam, :scrub, :pass_complete], %{count: 1}, %{})
+        end
+
+        %{state | scrub_cursor: "", scrub_complete?: true}
+
+      {:next, key, :verified} ->
+        %{state | scrub_cursor: key}
+
+      {:next, key, :skipped} ->
+        %{state | scrub_cursor: key, scrub_complete?: false}
+
+      {:transient, _reason} ->
+        %{state | scrub_complete?: false}
+
+      {:contradiction, reason} ->
+        AcquisitionRecovery.inhibit_on_contradiction!(state.context, reason)
+    end
   end
 end

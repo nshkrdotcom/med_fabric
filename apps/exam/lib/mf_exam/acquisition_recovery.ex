@@ -4,7 +4,15 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   alias MedEx.Storage.EffectiveUID
   alias MedEx.Storage.File, as: Storage
   alias MedEx.Storage.RootAuthority
-  alias MedFabric.Exam.{AcquisitionIngress, AcquisitionManifest, Context, DeviceRootLock}
+
+  alias MedFabric.Exam.{
+    AcquisitionIngress,
+    AcquisitionManifest,
+    Context,
+    DeviceRootLock,
+    LogPrivacy
+  }
+
   alias MedFabric.Store.{AcquisitionSessions, Postgres, Recovery}
   alias MedFabric.Store.Recovery.Inventory
 
@@ -88,7 +96,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   defp startup_page(context, key, catalog, names, :verify) do
     with :ok <- startup_page(context, key, catalog, names, :namespace),
          {:ok, installed} <- manifests(context, catalog.manifests),
-         do: verify_frozen(context, catalog, installed)
+         do: verify_startup_frozen(context, catalog, installed)
   end
 
   defp reconcile_startup_attempts(context, catalog) do
@@ -125,11 +133,206 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
          do: :ok
   end
 
+  defp startup_stream_prefix(context, %{state: "sealed"}, _name, spec, entries) do
+    case try_s1_sealed_stream(context, spec, entries) do
+      :ok ->
+        :ok
+
+      :ineligible ->
+        case prefixes(context, entries) do
+          {:ok, _} -> :ok
+          error -> error
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
   defp startup_stream_prefix(context, _acquisition, _name, _spec, entries) do
     case prefixes(context, entries) do
       {:ok, _} -> :ok
       error -> error
     end
+  end
+
+  defp try_s1_sealed_stream(context, spec, entries) do
+    {receipt_entries, unpublished} = Enum.split_with(entries, &(not is_nil(&1.receipt)))
+
+    with [%{state: "terminal", index_digest: digest} = attempt]
+         when is_binary(digest) <- receipt_entries,
+         :ok <- verify_unpublished_siblings(context, unpublished),
+         dir =
+           AcquisitionManifest.attempt_dir(
+             context,
+             attempt.acquisition,
+             attempt.stream,
+             attempt.fence
+           ),
+         {:ok, known} <- Receipt.parse(attempt.receipt),
+         expected = %{
+           stream: spec,
+           fence: attempt.fence,
+           journal_id: known.journal_id,
+           index_digest: digest,
+           durable_sequence: known.durable_sequence,
+           durable_sample: known.durable_sample,
+           root_owner: context.root_owner
+         },
+         {:ok, verified_index} <-
+           Storage.read_verified_index(dir, digest, expected, 268_435_456) do
+      if verified_index.index.predecessor == nil and
+           verified_index.index.terminal in [:finished, :interrupted] do
+        Storage.inspect_sealed_layout(dir, verified_index, known, context.root_owner)
+      else
+        :ineligible
+      end
+    else
+      [] -> :ineligible
+      [_, _ | _] -> :ineligible
+      [%{state: _}] -> :ineligible
+      {:error, :unverified_index} -> {:error, :unaccounted_artifact_prefix}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp verify_unpublished_siblings(context, unpublished) do
+    Enum.reduce_while(unpublished, :ok, fn attempt, :ok ->
+      dir =
+        AcquisitionManifest.attempt_dir(
+          context,
+          attempt.acquisition,
+          attempt.stream,
+          attempt.fence
+        )
+
+      with {:ok, spec} <- Serialization.stream_spec(attempt.descriptor),
+           {:error, absence} when absence in [:enoent, :missing_identity] <-
+             Storage.recover(dir,
+               stream: spec,
+               fence: attempt.fence,
+               root_owner: context.root_owner,
+               timeout: 30_000
+             ),
+           :ok <- unpublished_preparation(dir) do
+        {:cont, :ok}
+      else
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp verify_startup_frozen(context, catalog, installed) do
+    frozen = Map.new(catalog.frozen, &{&1.acquisition, &1})
+    sealed_ids = MapSet.new(for a <- catalog.acquisitions, a.state == "sealed", do: a.id)
+
+    if Enum.all?(catalog.frozen, &(Serialization.sha256(&1.bytes) == &1.digest)) and
+         Enum.all?(installed, &verify_startup_entry?(context, catalog, frozen, sealed_ids, &1)),
+       do: :ok,
+       else: {:error, :frozen_manifest_mismatch}
+  end
+
+  defp verify_startup_entry?(context, catalog, frozen, sealed_ids, {id, bytes}) do
+    if MapSet.member?(sealed_ids, id) and s1_eligible_acquisition?(catalog, id),
+      do: verify_s1_promoted_manifest?(frozen[id], bytes),
+      else: frozen_manifest?(context, frozen, {id, bytes})
+  end
+
+  defp s1_eligible_acquisition?(catalog, id) do
+    attempts = Enum.filter(catalog.attempts, &(&1.acquisition == id and not is_nil(&1.receipt)))
+
+    by_stream = Enum.group_by(attempts, & &1.stream)
+
+    Enum.all?(by_stream, fn
+      {_, [%{state: "terminal", index_digest: d}]} when is_binary(d) -> true
+      _ -> false
+    end)
+  end
+
+  defp verify_s1_promoted_manifest?(nil, _bytes), do: false
+
+  defp verify_s1_promoted_manifest?(entry, bytes) do
+    with {:ok, manifest} <-
+           CanonicalJSON.decode(bytes, CanonicalJSON.limits(16_777_216, 8_388_608)),
+         true <- CanonicalJSON.encode(manifest) == bytes,
+         true <-
+           manifest["schema"] == "medfabric.acquisition-manifest.v4" and
+             manifest["acquisition"] == entry.acquisition and
+             manifest["freeze_id"] == entry.freeze_id and
+             manifest["frozen_digest"] == entry.digest and
+             Serialization.sha256(entry.bytes) == entry.digest do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  @doc "Bounded post-readiness async read-only scrub of one sealed acquisition page."
+  def scrub_next(context, cursor) do
+    case Recovery.artifact_catalog_page(Context.reads(context), :startup, cursor) do
+      {:ok, :end} ->
+        :end
+
+      {:ok, {key, catalog}} when key > cursor ->
+        if Enum.all?(catalog.acquisitions, &(&1.state == "sealed")) do
+          scrub_catalog_page(context, key, catalog)
+        else
+          {:next, key, :skipped}
+        end
+
+      {:ok, _} ->
+        {:transient, :invalid_artifact_page}
+
+      {:error, reason} ->
+        {:transient, reason}
+    end
+  end
+
+  defp scrub_catalog_page(context, key, catalog) do
+    case gates(context, catalog) do
+      {:ok, held} ->
+        result =
+          with {:ok, recovered} <- prefixes(context, catalog.attempts),
+               true <- Enum.all?(recovered, &(&1.provenance[:scope] == :full_journal)),
+               {:ok, installed} <- manifests(context, catalog.manifests),
+               :ok <- verify_frozen(context, catalog, installed) do
+            {:ok, :verified}
+          else
+            {:error, _} = error -> error
+            _ -> {:error, :unaccounted_artifact_prefix}
+          end
+
+        Enum.each(held, &settle_gate(context, &1, result))
+
+        case result do
+          {:ok, :verified} -> {:next, key, :verified}
+          {:error, reason} -> classify_scrub_error(key, reason)
+        end
+
+      {:error, reason} ->
+        {:transient, reason}
+    end
+  end
+
+  defp classify_scrub_error(_key, reason)
+       when reason in [
+              :unaccounted_artifact_prefix,
+              :unaccounted_manifest,
+              :frozen_manifest_mismatch,
+              :unaccounted_root_artifacts,
+              :unaccounted_acquisition_artifacts,
+              :untrusted_preparation
+            ],
+       do: {:contradiction, reason}
+
+  defp classify_scrub_error(_key, reason), do: {:transient, reason}
+
+  @doc "Durably block admissions and stop the service with EX_CONFIG (78) on confirmed integrity contradiction."
+  @spec inhibit_on_contradiction!(map(), term()) :: no_return()
+  def inhibit_on_contradiction!(context, reason) do
+    _ = Recovery.block_integrity(Context.urgent(context))
+    LogPrivacy.failure("integrity_contradiction_inhibit", reason)
+    System.halt(78)
   end
 
   defp finish_startup_gate(owner, key, :ok) do
@@ -149,6 +352,14 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   @doc "Compare a semantic inventory under the same offline custody; never authorizes a restore."
   def verify_inventory_file(context, path), do: offline_file(context, path, &Inventory.verify/2)
+
+  @doc "Authorize and complete an offline restore after native backup-cut, full cold artifact, and 20-table semantic verification."
+  def reconcile_file(context, inventory_path, backup_cut_path) do
+    with {:ok, backup_cut} <- Recovery.parse_backup_cut(backup_cut_path),
+         {:ok, digest} <- verify_inventory_file(context, inventory_path) do
+      Recovery.reconcile_offline(context.db, digest, backup_cut)
+    end
+  end
 
   @doc "Block and verify a semantic inventory without releasing target or root custody."
   def block_inventory(context, maintenance, path) do

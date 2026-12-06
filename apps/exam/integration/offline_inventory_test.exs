@@ -28,6 +28,7 @@ defmodule MedFabric.Exam.OfflineInventoryIntegrationTest do
     pool = start_supervised!({Postgres, url: target, pool_size: 1}, id: :offline_target)
     assert {:ok, :ok} = Postgres.migrate(Postgres.bootstrap(pool), @uuid)
     root = Path.join(base, "artifacts")
+
     owner =
       start_supervised!(
         {DeviceRootLock, name: __MODULE__.Root, root: root, deployment_uuid: @uuid}
@@ -74,6 +75,7 @@ defmodule MedFabric.Exam.OfflineInventoryIntegrationTest do
     assert {:error, _} = AcquisitionRecovery.verify_inventory_file(f.c, f.path)
     assert {:ok, ^identity} = Recovery.offline_identity(f.c.db)
     assert [[false]] = admission(f)
+
     assert {:error, :database_pool_not_ready} =
              Postgres.start_link(url: f.target, pool_size: 1, ready_timeout: 500)
   end
@@ -87,8 +89,56 @@ defmodule MedFabric.Exam.OfflineInventoryIntegrationTest do
     assert [[false]] = admission(f)
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(f.c.db)
     refute File.exists?(f.path)
+
     assert {:error, :database_pool_not_ready} =
              Postgres.start_link(url: f.target, pool_size: 1, ready_timeout: 500)
+  end
+
+  test "reconcile_file requires exact cluster, timeline and cut LSN before unblocking", f do
+    assert {:ok, %{identity: identity, semantic_inventory_sha256: digest}} =
+             AcquisitionRecovery.block_inventory(f.c, f.maintenance, f.path)
+
+    cut_path = Path.join(Path.dirname(f.path), "backup-cut.json")
+    manifest_sha = String.duplicate("b", 64)
+    timeline = String.to_integer(identity["checkpoint_timeline"])
+
+    valid_cut = %{
+      "schema" => "medfabric.native-backup-cut.v1",
+      "deployment_uuid" => identity["deployment_uuid"],
+      "system_identifier" => identity["cluster_system_identifier"],
+      "timeline_id" => timeline,
+      "cut_lsn" => identity["blocked_cut_point"],
+      "manifest_sha256" => manifest_sha
+    }
+
+    # Wrong cluster system_identifier refused even when LSN matches
+    File.write!(cut_path, JSON.encode!(%{valid_cut | "system_identifier" => "999999999999999"}))
+
+    assert {:error, :backup_cut_cluster_mismatch} =
+             AcquisitionRecovery.reconcile_file(f.c, f.path, cut_path)
+
+    assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(f.c.db)
+
+    # Higher timeline than live cluster refused
+    File.write!(cut_path, JSON.encode!(%{valid_cut | "timeline_id" => timeline + 1}))
+
+    assert {:error, :backup_cut_timeline_mismatch} =
+             AcquisitionRecovery.reconcile_file(f.c, f.path, cut_path)
+
+    assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(f.c.db)
+
+    # Matching native cluster, timeline, cut LSN and full streaming + cold proof unblocks atomically
+    File.write!(cut_path, JSON.encode!(valid_cut))
+
+    assert {:ok,
+            %{
+              recovery_state: "current",
+              reconciliation_digest: ^digest,
+              system_identifier: sys_id
+            }} = AcquisitionRecovery.reconcile_file(f.c, f.path, cut_path)
+
+    assert sys_id == identity["cluster_system_identifier"]
+    assert {:ok, %{recovery_state: "current"}} = Postgres.identity(f.c.db)
   end
 
   defp admission(f) do

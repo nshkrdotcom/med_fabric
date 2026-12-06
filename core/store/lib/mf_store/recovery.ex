@@ -583,6 +583,143 @@ defmodule MedFabric.Store.Recovery do
 
   def offline_identity(_), do: {:error, :offline_lane_required}
 
+  @doc "Durably block admissions after a confirmed historical integrity contradiction."
+  def block_integrity(%Postgres{} = db) do
+    S.write(db, fn tx ->
+      case S.rows(
+             tx,
+             "UPDATE deployment_identity SET recovery_state='blocked',restored_cut_point=pg_current_wal_lsn()::text,reconciliation_digest=NULL WHERE singleton RETURNING deployment_uuid::text,restored_cut_point",
+             []
+           ) do
+        [[uuid, cut]] -> %{deployment_uuid: uuid, cut_point: cut}
+        _ -> S.abort(tx, :restore_identity_conflict)
+      end
+    end)
+  end
+
+  @doc "Parse and validate a native PostgreSQL backup-cut proof JSON file."
+  def parse_backup_cut(path) when is_binary(path) do
+    with true <- Path.type(path) == :absolute and path == Path.expand(path),
+         {:ok, %{type: :regular, size: size}} when size in 2..65_536 <- File.lstat(path),
+         {:ok, bytes} <- File.read(path),
+         {:ok,
+          %{
+            "schema" => "medfabric.native-backup-cut.v1",
+            "deployment_uuid" => uuid,
+            "system_identifier" => system_id,
+            "timeline_id" => timeline_id,
+            "cut_lsn" => cut_lsn,
+            "manifest_sha256" => manifest_sha
+          } = cut} <- JSON.decode(bytes),
+         true <-
+           is_binary(uuid) and is_binary(system_id) and Regex.match?(~r/\A[0-9]+\z/, system_id) and
+             is_integer(timeline_id) and timeline_id >= 1 and lsn?(cut_lsn) and
+             is_binary(manifest_sha) and Regex.match?(~r/\A[0-9a-f]{64}\z/, manifest_sha) do
+      {:ok, cut}
+    else
+      _ -> {:error, :invalid_native_backup_cut}
+    end
+  end
+
+  def parse_backup_cut(_), do: {:error, :invalid_native_backup_cut}
+
+  @doc """
+  Authorize an offline restore only after writer exclusion, quiescence, native
+  cluster/timeline/LSN backup-cut verification, full cold artifact proof, and
+  streaming 20-table semantic inventory verification all match.
+  """
+  def reconcile_offline(%Postgres{lane: :offline} = db, digest, backup_cut)
+      when is_binary(digest) and is_map(backup_cut) do
+    with true <- Regex.match?(~r/\A[0-9a-f]{64}\z/, digest),
+         {:ok, identity} <- offline_identity(db),
+         :ok <- validate_backup_cut_match(db, identity, backup_cut),
+         :ok <- persist_reconcile(db, identity["deployment_uuid"], digest),
+         {:ok, :current} <- verify_reconciled(db, identity["deployment_uuid"], digest) do
+      {:ok,
+       %{
+         deployment_uuid: identity["deployment_uuid"],
+         recovery_state: "current",
+         reconciliation_digest: digest,
+         system_identifier: identity["cluster_system_identifier"],
+         timeline_id: identity["checkpoint_timeline"]
+       }}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :restore_reconcile_refused}
+    end
+  end
+
+  def reconcile_offline(_, _, _), do: {:error, :offline_lane_required}
+
+  defp validate_backup_cut_match(db, identity, backup_cut) do
+    live_timeline = String.to_integer(identity["checkpoint_timeline"])
+
+    cond do
+      backup_cut["deployment_uuid"] != identity["deployment_uuid"] ->
+        {:error, :restore_identity_conflict}
+
+      backup_cut["system_identifier"] != identity["cluster_system_identifier"] ->
+        {:error, :backup_cut_cluster_mismatch}
+
+      live_timeline < backup_cut["timeline_id"] ->
+        {:error, :backup_cut_timeline_mismatch}
+
+      true ->
+        verify_cut_lsn(db, identity["blocked_cut_point"], backup_cut["cut_lsn"])
+    end
+  end
+
+  defp verify_cut_lsn(db, blocked_cut, backup_lsn) do
+    case S.write(db, fn tx ->
+           require_offline_exclusion!(tx)
+
+           S.rows(tx, "SELECT $1::text::pg_lsn >= $2::text::pg_lsn", [blocked_cut, backup_lsn]) ==
+             [[true]]
+         end) do
+      {:ok, true} -> :ok
+      {:ok, false} -> {:error, :authority_precedes_restored_cut_point}
+      error -> error
+    end
+  end
+
+  defp persist_reconcile(db, uuid, digest) do
+    result =
+      S.write(db, fn tx ->
+        require_offline_exclusion!(tx)
+        require_quiesced!(tx)
+
+        unless S.rows(
+                 tx,
+                 "UPDATE deployment_identity SET recovery_state='current',reconciliation_digest=$2 WHERE singleton AND deployment_uuid=$1::text::uuid AND recovery_state='blocked' RETURNING deployment_uuid::text",
+                 [uuid, digest]
+               ) == [[uuid]],
+               do: S.abort(tx, :restore_identity_conflict)
+
+        :ok
+      end)
+
+    case result do
+      {:ok, :ok} -> :ok
+      {:error, :commit_unknown} -> :ok
+      error -> error
+    end
+  end
+
+  defp verify_reconciled(db, uuid, digest) do
+    S.write(db, fn tx ->
+      require_offline_exclusion!(tx)
+
+      case S.rows(
+             tx,
+             "SELECT recovery_state,reconciliation_digest FROM deployment_identity WHERE singleton AND deployment_uuid=$1::text::uuid",
+             [uuid]
+           ) do
+        [["current", ^digest]] -> :current
+        _ -> S.abort(tx, :restore_reconcile_unverified)
+      end
+    end)
+  end
+
   defp offline_deployment!(tx) do
     case S.rows(
            tx,

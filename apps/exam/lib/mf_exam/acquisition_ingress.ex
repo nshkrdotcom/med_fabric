@@ -136,80 +136,16 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     event = %{s | bind: bind}
 
     with :ok <- before_open_deadline(deadline),
-         :ok <- acquire_gate(s.context, bind.id, name, deadline),
-         :ok <- timed(:retirement, event, :open, fn -> retire_writer(s) end),
-         :ok <- before_open_deadline(deadline),
-         {:ok, {attempt, spec, history}} <- open_reservation(s, bind, name, digest),
-         {:ok, prior} <-
-           timed(:prefix_confirmation, %{event | attempt: attempt}, :open, fn ->
-             recover_previous(s.context, bind.id, name, spec, history, deadline)
-           end),
-         {:ok, result, writer} <-
-           timed(:successor_open, %{event | attempt: attempt}, :open, fn ->
-             open_reserved(s.context, bind, name, attempt, spec, prior, deadline)
-           end),
-         :ok <- before_open_deadline(deadline) do
-      if s.monitor, do: Process.demonitor(s.monitor, [:flush])
-      :ok = DeviceRootLock.bind_connection(s.context.root_owner, s.key, bind.connection, socket)
-
-      next = %{
-        cancel(s)
-        | writer: writer,
-          bind: bind,
-          socket: socket,
-          monitor: Process.monitor(socket),
-          attempt: attempt,
-          spec: spec,
-          receipt: result.receipt,
-          gate: true,
-          retiring: false,
-          staged: nil,
-          first_durable: true
-      }
-
-      if result.terminal do
-        :ok = DeviceRootLock.release(s.context.root_owner, s.key)
-        {:stop, :normal, {:ok, result}, %{next | gate: false}}
-      else
-        preview_token = AcquisitionWorkflow.register(s.context, bind, spec)
-        {:reply, {:ok, result}, %{next | preview_token: preview_token}}
-      end
+         {:gate, :ok} <- {:gate, acquire_gate(s.context, bind.id, name, deadline)} do
+      open_with_gate(%{s | gate: true}, event, bind, name, digest, socket, deadline)
     else
-      {:reservation_refused, error} ->
-        operation_timing(
-          :failure,
-          s.opened_at_us,
-          event,
-          :open,
-          {:error, {:not_committed, error}}
-        )
-
-        :ok = DeviceRootLock.release(s.context.root_owner, s.key)
-        {:stop, :normal, error, %{s | gate: false, retiring: true, writer: nil}}
-
-      {:error, reason} = error
-      when reason in [
-             :root_resource_capacity,
-             :resource_measurement_changed,
-             :invalid_stream,
-             :inactive,
-             :closure_capacity_exhausted,
-             :readmission_required
-           ] ->
-        operation_timing(
-          :failure,
-          s.opened_at_us,
-          event,
-          :open,
-          {:error, {:not_committed, reason}}
-        )
-
-        DeviceRootLock.release(s.context.root_owner, s.key)
+      {:gate, error} ->
+        operation_timing(:failure, s.opened_at_us, event, :open, error)
         {:stop, :normal, error, %{s | gate: false, retiring: true}}
 
       error ->
         operation_timing(:failure, s.opened_at_us, event, :open, error)
-        {:stop, :normal, error, %{s | gate: true, retiring: true}}
+        {:stop, :normal, error, %{s | gate: false, retiring: true}}
     end
   end
 
@@ -1023,6 +959,89 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       [] ->
         with :ok <- acquire_gate(context, id, name, deadline),
              do: DeviceRootLock.release(context.root_owner, {id, name})
+    end
+  end
+
+  defp open_with_gate(s, event, bind, name, digest, socket, deadline) do
+    with :ok <- timed(:retirement, event, :open, fn -> retire_writer(s) end),
+         :ok <- before_open_deadline(deadline),
+         {:ok, {attempt, spec, history}} <- open_reservation(s, bind, name, digest),
+         {:ok, prior} <-
+           timed(:prefix_confirmation, %{event | attempt: attempt}, :open, fn ->
+             recover_previous(s.context, bind.id, name, spec, history, deadline)
+           end),
+         {:ok, result, writer} <-
+           timed(:successor_open, %{event | attempt: attempt}, :open, fn ->
+             open_reserved(s.context, bind, name, attempt, spec, prior, deadline)
+           end),
+         :ok <- before_open_deadline(deadline),
+         :ok <-
+           DeviceRootLock.bind_connection(s.context.root_owner, s.key, bind.connection, socket) do
+      finish_open(s, bind, socket, attempt, spec, result, writer)
+    else
+      {:reservation_refused, error} ->
+        operation_timing(
+          :failure,
+          s.opened_at_us,
+          event,
+          :open,
+          {:error, {:not_committed, error}}
+        )
+
+        :ok = DeviceRootLock.release(s.context.root_owner, s.key)
+        {:stop, :normal, error, %{s | gate: false, retiring: true, writer: nil}}
+
+      {:error, reason} = error
+      when reason in [
+             :root_resource_capacity,
+             :resource_measurement_changed,
+             :invalid_stream,
+             :inactive,
+             :closure_capacity_exhausted,
+             :readmission_required,
+             :gate_owner_required
+           ] ->
+        operation_timing(
+          :failure,
+          s.opened_at_us,
+          event,
+          :open,
+          {:error, {:not_committed, reason}}
+        )
+
+        DeviceRootLock.release(s.context.root_owner, s.key)
+        {:stop, :normal, error, %{s | gate: false, retiring: true}}
+
+      error ->
+        operation_timing(:failure, s.opened_at_us, event, :open, error)
+        {:stop, :normal, error, %{s | gate: true, retiring: true}}
+    end
+  end
+
+  defp finish_open(s, bind, socket, attempt, spec, result, writer) do
+    if s.monitor, do: Process.demonitor(s.monitor, [:flush])
+
+    next = %{
+      cancel(s)
+      | writer: writer,
+        bind: bind,
+        socket: socket,
+        monitor: Process.monitor(socket),
+        attempt: attempt,
+        spec: spec,
+        receipt: result.receipt,
+        gate: true,
+        retiring: false,
+        staged: nil,
+        first_durable: true
+    }
+
+    if result.terminal do
+      :ok = DeviceRootLock.release(s.context.root_owner, s.key)
+      {:stop, :normal, {:ok, result}, %{next | gate: false}}
+    else
+      preview_token = AcquisitionWorkflow.register(s.context, bind, spec)
+      {:reply, {:ok, result}, %{next | preview_token: preview_token}}
     end
   end
 end

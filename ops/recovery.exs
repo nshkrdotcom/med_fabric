@@ -7,7 +7,7 @@ defmodule MedFabric.OfflineRecoveryCLI do
 
   def run(argv) do
     case OptionParser.parse(Enum.reject(argv, &(&1 == "--")),
-           strict: [config: :string, inventory: :string]
+           strict: [config: :string, inventory: :string, backup_cut: :string]
          ) do
       {opts, [command], []} when command in ~w(status block inventory verify reconcile) ->
         with {:ok, path} <- Keyword.fetch(opts, :config),
@@ -87,8 +87,18 @@ defmodule MedFabric.OfflineRecoveryCLI do
     end
   end
 
-  # A matching semantic inventory is not native backup-cut authority.
-  defp execute("reconcile", _, _, _), do: {:error, :native_backup_cut_proof_required}
+  defp execute("reconcile", context, opts, maintenance_url) do
+    with {:ok, inv_path} <- Keyword.fetch(opts, :inventory),
+         {:ok, cut_path} <- Keyword.fetch(opts, :backup_cut),
+         true <- Path.type(inv_path) == :absolute and Path.type(cut_path) == :absolute,
+         {:ok, :ok} <- exclude_writers(context.db, maintenance_url) do
+      AcquisitionRecovery.reconcile_file(context, inv_path, cut_path)
+    else
+      :error -> {:error, :native_backup_cut_proof_required}
+      false -> {:error, :native_backup_cut_proof_required}
+      error -> error
+    end
+  end
 
   defp block(context, {:ok, path}, maintenance),
     do: AcquisitionRecovery.block_inventory(context, maintenance, path)

@@ -54,7 +54,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     s = %{s | jobs: jobs}
     active = Enum.map(jobs, fn {_, j} -> j.id end)
     free = max(0, s.limit - map_size(jobs))
-    ids = if free > 0, do: S.recovery_ids(s.context.db), else: []
+    ids = if free > 0, do: S.recovery_ids(effects_db(s.context)), else: []
     s = Enum.reduce(Enum.take(ids -- active, free), s, &launch(&2, &1))
     Process.send_after(self(), :scan, 1_000)
     {:noreply, s}
@@ -85,9 +85,12 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   defp ensure_clean!(%{verified_clean: true} = s), do: s
 
   defp ensure_clean!(s) do
-    if S.stranded_runs?(s.context.db), do: System.halt(1)
+    if S.stranded_runs?(effects_db(s.context)), do: System.halt(1)
     %{s | verified_clean: true}
   end
+
+  defp effects_db(%Context{} = context), do: Context.effects(context)
+  defp effects_db(%{db: db}), do: db
 
   defp launch(s, id) do
     token = S.nonce()
@@ -111,16 +114,18 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     coordinator = self()
     deadline = System.monotonic_time(:millisecond) + @work_ms
 
-    case Task.Supervisor.start_child(s.context.settlement_tasks, fn ->
-           # Wait until the coordinator has installed its monitor before work.
-           receive do
-             {:run, ^token} ->
-               result = AcquisitionManifest.run(s.context, id, token, deadline)
-               send(coordinator, {:settlement_result, self(), id, token, result})
-           after
-             5_000 -> exit(:settlement_launch_unconfirmed)
-           end
-         end, shutdown: 45_000) do
+    case Task.Supervisor.start_child(
+           s.context.settlement_tasks,
+           fn ->
+             # Wait until the coordinator has installed its monitor before work.
+             receive do
+               {:run, ^token} ->
+                 result = AcquisitionManifest.run(s.context, id, token, deadline)
+                 send(coordinator, {:settlement_result, self(), id, token, result})
+             after
+               5_000 -> exit(:settlement_launch_unconfirmed)
+             end
+           end, shutdown: 45_000) do
       {:ok, pid} ->
         ref = Process.monitor(pid)
 

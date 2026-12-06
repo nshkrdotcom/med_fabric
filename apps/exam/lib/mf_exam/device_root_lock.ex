@@ -330,13 +330,18 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
-  def handle_call({:source_quiescent, id}, _, s) do
-    if Ledger.source_quiescent?(s, id) do
-      demonitor_owner(s.sessions[id])
-      if s.sessions[id], do: demonitor_owner(s.sessions[id].retained)
-      {:reply, :ok, drop_latest(%{s | sessions: Map.delete(s.sessions, id)}, id)}
-    else
-      {:reply, {:error, :prior_effect_not_quiescent}, s}
+  def handle_call({:source_quiescent, id}, {caller, _}, s) do
+    cond do
+      not runtime_admission?(s, caller) ->
+        {:reply, {:error, :runtime_fenced}, s}
+
+      Ledger.source_quiescent?(s, id) ->
+        demonitor_owner(s.sessions[id])
+        if s.sessions[id], do: demonitor_owner(s.sessions[id].retained)
+        {:reply, :ok, drop_latest(%{s | sessions: Map.delete(s.sessions, id)}, id)}
+
+      true ->
+        {:reply, {:error, :prior_effect_not_quiescent}, s}
     end
   end
 
@@ -775,13 +780,25 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call({:bind_connection, key, connection, socket}, {pid, _}, s) do
-    case s.gates[key] do
-      %{owner: ^pid, ref: gate_ref, poisoned: false} = gate ->
-        opening = s.openings[key]
-        if opening, do: Process.demonitor(opening.ref, [:flush])
-        generation = if opening, do: opening.generation, else: Map.get(gate, :generation)
+    case {s.gates[key], s.openings[key]} do
+      {%{owner: ^pid, ref: gate_ref, poisoned: false} = gate,
+       %{connection: ^connection, caller: ^socket, ref: open_ref, generation: generation}} ->
+        Process.demonitor(open_ref, [:flush])
         s = %{s | openings: Map.delete(s.openings, key)}
         gate = Map.merge(gate, %{retiring: false, connection: connection, generation: generation})
+        s = put_in(s.gates[key], gate)
+        if s.connections[key], do: Process.demonitor(s.connections[key].ref, [:flush])
+
+        {:reply, :ok,
+         put_in(s.connections[key], %{
+           connection: connection,
+           gate_ref: gate_ref,
+           socket: socket,
+           ref: Process.monitor(socket)
+         })}
+
+      {%{owner: ^pid, ref: gate_ref, poisoned: false} = gate, nil} ->
+        gate = Map.merge(gate, %{retiring: false, connection: connection})
         s = put_in(s.gates[key], gate)
         if s.connections[key], do: Process.demonitor(s.connections[key].ref, [:flush])
 
