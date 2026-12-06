@@ -3,6 +3,8 @@
 # Med Fabric
 
 <p align="center">
+  <a href="https://hex.pm/packages/mf_exam"><img src="https://img.shields.io/hexpm/v/mf_exam" alt="mf_exam Hex version" /></a>
+  <a href="https://hexdocs.pm/mf_exam/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_exam HexDocs documentation" /></a>
   <a href="https://github.com/nshkrdotcom/med_fabric"><img src="https://img.shields.io/badge/GitHub-med_fabric-345366" alt="GitHub repository" /></a>
   <a href="https://github.com/nshkrdotcom/med_fabric/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-458f8b" alt="MIT license" /></a>
 </p>
