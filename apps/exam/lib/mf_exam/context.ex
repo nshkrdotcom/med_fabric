@@ -9,7 +9,7 @@ defmodule MedFabric.Exam.Context do
                 effect_db: nil,
                 finalizer: MedFabric.Exam.AcquisitionFinalizer,
                 settlement_tasks: MedFabric.Exam.SettlementTasks,
-                verification_workers: 2
+                verification_workers: 1
               ]
 
   def effects(%{effect_db: %Postgres{lane: :effects} = db}), do: db

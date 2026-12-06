@@ -20,6 +20,7 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
       digest = MedEx.Serialization.sha256(bytes)
       path = AcquisitionManifest.manifest_path(context, "acq", digest)
       File.mkdir_p!(Path.dirname(path))
+      File.chmod!(Path.dirname(path), 0o700)
       File.write!(path, bytes)
       assert {:ok, ^bytes} = AcquisitionManifest.read_manifest(context, "acq", digest)
       point = unquote(point)
@@ -78,6 +79,7 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
     digest = MedEx.Serialization.sha256(bytes)
     path = AcquisitionManifest.manifest_path(context, "acq", digest)
     File.mkdir_p!(Path.dirname(path))
+    File.chmod!(Path.dirname(path), 0o700)
     File.write!(path, bytes)
     old = System.get_env("TZ")
 

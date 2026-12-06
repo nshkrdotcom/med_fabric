@@ -78,7 +78,7 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
     {bind, _, _, _} = IntegrationFixtures.browser(c)
     {:ok, :ok} = Encounters.browser_session(c.db, "viewer", "encounter", "clinician", :clinician)
 
-    AcquisitionSessions.rows(
+    IntegrationFixtures.mutate(
       c.db,
       "UPDATE browser_sessions SET expires_at=clock_timestamp()+interval '2 seconds' WHERE id='viewer'",
       []
@@ -115,7 +115,7 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
     assert claims["viewer_session"] == "viewer" and
              claims["descriptor_ref"] == snapshot.descriptors["audio"]["descriptor_ref"]
 
-    AcquisitionSessions.rows(
+    IntegrationFixtures.mutate(
       c.db,
       "UPDATE acquisition_sessions SET expires_at=clock_timestamp()+interval '1 second' WHERE id=$1",
       [bind.id]
@@ -132,7 +132,7 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
 
     assert shorter.preview_remaining_ms in 1..1000
 
-    AcquisitionSessions.rows(
+    IntegrationFixtures.mutate(
       c.db,
       "UPDATE browser_sessions SET revoked=true WHERE id='viewer'",
       []
@@ -148,7 +148,7 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
              )
   end
 
-  test "overlapping browser authorization reads cannot consume heartbeat control permits", %{
+  test "overlapping ordinary browser authorization cannot consume urgent heartbeat capacity", %{
     tmp_dir: root
   } do
     c = IntegrationFixtures.context(root)
@@ -158,7 +158,7 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
              Encounters.browser_session(c.db, "viewer", "encounter", "clinician", :clinician)
 
     reads = Context.reads(c)
-    assert reads.pool == c.effect_db.pool and reads.lane == :read
+    assert reads.pool == c.db.pool and reads.lane == :ordinary
     parent = self()
 
     tasks =
@@ -192,18 +192,17 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
         assert_receive {:browser_read_held, ^pid}, 2_000
       end
 
-      assert :sys.get_state(c.root_owner).permits == %{}
 
       assert {:ok, %{remaining_ms: remaining}} =
-               AcquisitionSessions.heartbeat(c.db, bind, "renewal")
+               AcquisitionSessions.heartbeat(c.urgent_db, bind, "renewal")
 
       assert remaining in 1..30_000
 
       assert {:ok, %{"type" => "heartbeat_reply", "generation" => generation}} =
-               DeviceCommands.poll(c.db, bind, "renewal")
+               DeviceCommands.poll(c.urgent_db, bind, "renewal")
 
       assert generation == to_string(bind.generation)
-      assert {:ok, :current} = AcquisitionSessions.scoped(c.db, bind, fn _, _ -> :current end)
+      assert {:ok, :current} = AcquisitionSessions.scoped(c.urgent_db, bind, fn _, _ -> :current end)
     after
       Enum.each(tasks, &send(&1.pid, :release))
     end
@@ -211,7 +210,7 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
     assert Enum.map(tasks, &Task.await(&1, 5_000)) == [{:ok, :ok}, {:ok, :ok}]
   end
 
-  test "optional observation and monitor binding preserve authority with ordinary control occupied",
+  test "optional observation and monitor binding use ordinary SQL, with urgent capacity independent",
        %{
          tmp_dir: root
        } do
@@ -222,13 +221,11 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
              Encounters.browser_session(c.db, "viewer", "encounter", "clinician", :clinician)
 
     start_preview(c)
-    owner = c.root_owner
-    assert {:ok, first} = GenServer.call(owner, {:control_permit, [bind.id], :ordinary})
-    assert {:ok, second} = GenServer.call(owner, {:control_permit, [], :ordinary})
-
-    try do
-      assert {:error, :control_busy} = AcquisitionSessions.heartbeat(c.db, bind, "busy")
-      before = :sys.get_state(owner).permits
+    IntegrationFixtures.with_held_connections([{c.db, 2}], fn ->
+      assert {:error, {:not_submitted, :unavailable}} = AcquisitionSessions.heartbeat(c.db, bind, "busy")
+      assert {:ok, %{remaining_ms: _}} = AcquisitionSessions.heartbeat(c.urgent_db, bind, "urgent")
+    end)
+    IntegrationFixtures.with_held_connections([{c.urgent_db, 2}], fn ->
       reads = Context.reads(c)
 
       assert Encounters.session_authorized?(
@@ -300,20 +297,14 @@ defmodule MedFabric.Exam.PreviewIsolationTest do
       assert {:stop, :normal, 1008, {:text, "acquisition_request_denied"}, _} =
                AcquisitionSocket.handle_in({JSON.encode!(stale), [opcode: :text]}, socket)
 
-      assert :sys.get_state(owner).permits == before
-      assert {:ok, urgent} = GenServer.call(owner, {:control_permit, [id], :urgent})
-      assert :ok = GenServer.call(owner, {:control_returned, urgent})
-    after
-      for token <- [first, second],
-          do: assert(:ok == GenServer.call(owner, {:control_returned, token}))
-    end
+    end)
 
     assert {:ok, %{remaining_ms: remaining}} =
              AcquisitionSessions.heartbeat(c.db, bind, "renewed")
 
     assert remaining in 1..30_000
 
-    AcquisitionSessions.rows(
+    IntegrationFixtures.mutate(
       c.db,
       "UPDATE browser_sessions SET revoked=true WHERE id='viewer'",
       []

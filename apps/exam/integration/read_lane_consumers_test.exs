@@ -5,7 +5,7 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
   use ExUnit.Case, async: false
   import Phoenix.ChannelTest
   alias MedFabric.Exam
-  alias MedFabric.Exam.{Context, DeviceRootLock, IntegrationFixtures}
+  alias MedFabric.Exam.{Context, IntegrationFixtures}
   alias MedFabric.ExamWeb.{DeviceLive, Endpoint, ExamLive, TalkbackChannel, UserSocket}
   alias MedFabric.Store.{AcquisitionSessions, DeviceSessions, Encounters, Postgres, Records}
   alias Phoenix.HTML.Safe
@@ -13,10 +13,10 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
   @proxy_secret "synthetic-a06-proxy-secret"
   @moduletag timeout: 45_000
   @trace_mfas [
-    {Postgres, :transaction, 3},
+    {Postgres, :read, 3},
+    {Postgres, :write, 3},
     {Postgrex, :transaction, 3},
     {Postgrex, :query!, 4},
-    {DeviceRootLock, :acquire_control, 3},
     {DeviceSessions, :list, 1},
     {Records, :list, 3},
     {Records, :member?, 5},
@@ -69,12 +69,27 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
 
     {:ok, _} = Application.ensure_all_started(:mf_exam)
     # Keep autonomous expiry/delivery/finalization outside this caller trace.
-    {:background, background, _, _} =
-      List.keyfind(Supervisor.which_children(Exam.Supervisor), :background, 0)
+    {:runtime, runtime, _, _} =
+      List.keyfind(Supervisor.which_children(Exam.Supervisor), :runtime, 0)
 
-    for {_, pid, _, _} <- Supervisor.which_children(background),
-        is_pid(pid),
-        do: :ok = :sys.suspend(pid)
+    {:background, background, _, _} =
+      List.keyfind(Supervisor.which_children(runtime), :background, 0)
+
+    {:settlement, settlement, _, _} =
+      List.keyfind(Supervisor.which_children(background), :settlement, 0)
+
+    workers =
+      for {_, pid, :worker, _} <-
+            Supervisor.which_children(background) ++ Supervisor.which_children(settlement),
+          is_pid(pid),
+          do: pid
+
+    # Suspend the actual autonomous workers, not their supervisor. Resume
+    # them before the registered application cleanup stops the runtime.
+    for pid <- workers, do: :ok = :sys.suspend(pid)
+    on_exit(fn ->
+      for pid <- workers, Process.alive?(pid), do: :ok = :sys.resume(pid)
+    end)
 
     c = Exam.context()
     {bind, spec, _, _} = IntegrationFixtures.browser(c)
@@ -118,10 +133,10 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
     assert closed.assigns.opened_evidence == %{}
   end
 
-  test "real LiveView callbacks, proxy membership and PubSub refresh use the effect pool", %{
+  test "real LiveView callbacks, proxy membership and PubSub refresh use the ordinary pool despite urgent/effect pressure", %{
     context: c
   } do
-    with_saturated_control(c, fn ->
+    with_saturated_other_lanes(c, fn ->
       {_sockets, events} =
         traced([], fn ->
           # Actual connected mount callbacks with the pinned Socket structure and
@@ -179,18 +194,16 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
     assert {:ok, _} = result
 
     assert Enum.any?(
-             calls(events, Postgres, :transaction),
+             calls(events, Postgres, :write),
              fn [db, _, _] -> match?(%Postgres{lane: :ordinary, pool: Exam.Database}, db) end
            )
 
-    assert_called(events, DeviceRootLock, :acquire_control)
-    assert :sys.get_state(c.root_owner).permits == %{}
   end
 
   test "actual Talkback join renewal peer signaling and revocation retain read routing", %{
     context: c
   } do
-    with_saturated_control(c, fn ->
+    with_saturated_other_lanes(c, fn ->
       {{clinician, patient}, events} =
         traced([], fn ->
           clinician = join_call(:clinician, "clinician-call")
@@ -214,8 +227,8 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
 
       # Only fixture administration changes this synthetic session. Product
       # reads below must observe real SQL expiry despite saturated control.
-      AcquisitionSessions.rows(
-        c.effect_db,
+      IntegrationFixtures.mutate(
+        c.db,
         "UPDATE browser_sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
         ["patient_session"]
       )
@@ -250,7 +263,7 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
   } do
     assert {:ok, :ok} = Encounters.close(c.db, "encounter", "clinician")
 
-    with_saturated_control(c, fn ->
+    with_saturated_other_lanes(c, fn ->
       {exam, closed} =
         traced([], fn ->
           refute Exam.member?("encounter", "clinician", :clinician)
@@ -280,8 +293,8 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
 
       assert_read_trace(closed, "closed_encounter_access_arguments", c)
 
-      AcquisitionSessions.rows(
-        c.effect_db,
+      IntegrationFixtures.mutate(
+        c.db,
         "UPDATE browser_sessions SET revoked=true WHERE id=$1",
         ["clinician_session"]
       )
@@ -315,49 +328,8 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
     end)
   end
 
-  defp with_saturated_control(c, run) do
-    permits =
-      for {ids, class} <- [{["a"], :ordinary}, {["b"], :ordinary}, {["a"], :urgent}] do
-        {:ok, token} = DeviceRootLock.acquire_control(c.root_owner, ids, class)
-        token
-      end
-
-    parent = self()
-
-    holders = for _ <- 1..4, do: spawn_control_holder(c.db, parent)
-
-    try do
-      for task <- holders,
-          do: assert_receive({:control_connection_held, pid} when pid == task.pid, 3_000)
-
-      before = :sys.get_state(c.root_owner).permits
-      assert map_size(before) == 3
-      result = run.()
-      assert :sys.get_state(c.root_owner).permits == before
-      result
-    after
-      for task <- holders, do: send(task.pid, :release_control_connection)
-      for task <- holders, do: assert({:ok, :released} == Task.await(task, 5_000))
-      for token <- permits, do: assert(:ok == DeviceRootLock.return_control(c.root_owner, token))
-    end
-  end
-
-  defp spawn_control_holder(db, parent) do
-    Task.async(fn ->
-      Postgrex.transaction(
-        Postgres.pool(db),
-        fn _tx ->
-          send(parent, {:control_connection_held, self()})
-
-          receive do
-            :release_control_connection -> :released
-          after
-            30_000 -> raise "holder not released"
-          end
-        end,
-        timeout: 35_000
-      )
-    end)
+  defp with_saturated_other_lanes(c, run) do
+    IntegrationFixtures.with_held_connections([{c.urgent_db, 2}, {c.effect_db, 8}], run)
   end
 
   defp traced(pids, run) do
@@ -415,18 +387,15 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
       )
 
   defp assert_read_trace(events, phase, c) do
-    assert calls(events, DeviceRootLock, :acquire_control) == [],
-           "read attempted a control permit"
-
-    managed = calls(events, Postgres, :transaction)
+    managed = calls(events, Postgres, :read) ++ calls(events, Postgres, :write)
 
     for [db, _, _] <- managed,
-        do: assert(match?(%Postgres{pool: Exam.EffectDatabase, lane: :ordinary}, db))
+        do: assert(match?(%Postgres{pool: Exam.Database, lane: :ordinary}, db))
 
     checkouts = calls(events, Postgrex, :transaction)
 
     for [pool, _, _] <- checkouts,
-        do: assert(pool == Exam.EffectDatabase or pool == Postgres.pool(c.effect_db))
+        do: assert(pool == Exam.Database or pool == Postgres.pool(c.db))
 
     direct =
       for [pool, _, _, _] <- calls(events, Postgrex, :query!),
@@ -434,7 +403,7 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
           do: pool
 
     for pool <- direct,
-        do: assert(pool == Exam.EffectDatabase or pool == Postgres.pool(c.effect_db))
+        do: assert(pool == Exam.Database or pool == Postgres.pool(c.db))
 
     assert managed != [] or direct != [], "no real SQL route was traced"
 
@@ -443,11 +412,10 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
         JSON.encode!(%{
           phase: phase,
           managed_read_transactions: length(managed),
-          effect_checkouts: length(checkouts),
-          direct_effect_queries: length(direct),
-          control_permit_attempts: 0,
-          held_control_permits: 3,
-          held_control_connections: 4,
+          ordinary_checkouts: length(checkouts),
+          direct_ordinary_queries: length(direct),
+          held_urgent_connections: 2,
+          held_effect_connections: 8,
           trace_classification: "actual_unmodified_callbacks_and_channel_processes"
         })
     )

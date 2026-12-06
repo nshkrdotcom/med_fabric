@@ -32,7 +32,7 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     db =
       start_supervised!(
         Supervisor.child_spec(
-          {Postgres, url: url, parameters: [search_path: schema], pool_size: 4},
+          {Postgres, url: url, parameters: [search_path: schema], pool_size: 2},
           id: :fixture_database
         )
       )
@@ -49,6 +49,7 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     start_supervised!({Registry, keys: :unique, name: __MODULE__.Registry})
     start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: __MODULE__.Writers})
     start_supervised!({Phoenix.PubSub, name: __MODULE__.PubSub})
+    start_supervised!({Task.Supervisor, name: __MODULE__.SettlementTasks})
     ClockObservations.initialize_host_generation()
 
     effect_db =
@@ -77,6 +78,7 @@ defmodule MedFabric.Exam.IntegrationFixtures do
       root_owner: owner,
       registry: __MODULE__.Registry,
       writers: __MODULE__.Writers,
+      settlement_tasks: __MODULE__.SettlementTasks,
       pubsub: __MODULE__.PubSub
     }
 
@@ -88,6 +90,83 @@ defmodule MedFabric.Exam.IntegrationFixtures do
       })
 
     context
+  end
+
+  # Fault injection is scoped to the disposable fixture schema. Runtime reads
+  # deliberately reject DML; these statements use an explicit write transaction.
+  def mutate(db, sql, args) do
+    {:ok, rows} = Postgres.write(db, fn tx -> AcquisitionSessions.rows(tx, sql, args) end)
+    rows
+  end
+
+  # Hold actual checked-out connections, not the retired root permit mechanism.
+  def with_held_connections(lanes, run) do
+    parent = self()
+    holders =
+      for {db, count} <- lanes, _ <- 1..count do
+        Task.async(fn ->
+          Postgres.write(db, fn tx ->
+            [[1]] = AcquisitionSessions.rows(tx, "SELECT 1", [])
+            send(parent, {:fixture_checkout, self()})
+            receive do
+              :release_fixture_checkout -> :released
+            after
+              30_000 -> raise "fixture checkout not released"
+            end
+          end, timeout: 35_000)
+        end)
+      end
+
+    try do
+      for task <- holders do
+        pid = task.pid
+        receive do
+          {:fixture_checkout, ^pid} -> :ok
+        after
+          5_000 -> raise "fixture checkout was not acquired"
+        end
+      end
+      run.()
+    after
+      for task <- holders, do: send(task.pid, :release_fixture_checkout)
+      for task <- holders, do: {:ok, :released} = Task.await(task, 5_000)
+    end
+  end
+
+  def arm(context, acquisition) do
+    token = AcquisitionSessions.nonce()
+    {:ok, ^token} = AcquisitionSessions.begin_settlement_work(context.effect_db, acquisition, token)
+    token
+  end
+
+  # Fixtures that intentionally begin at a frozen boundary still pass through
+  # the durable arm and retire it before admitting a new run.
+  def freeze_fixture(context, acquisition) do
+    alias MedFabric.Store.AcquisitionSessions, as: S
+    token = arm(context, acquisition)
+
+    {:ok, frozen} =
+      S.settlement(context.effect_db, acquisition, fn tx, session ->
+        S.assert_run!(tx, acquisition, token)
+        S.freeze(tx, session)
+      end)
+
+    {:ok, :ok} =
+      S.finish_settlement_work(context.effect_db, acquisition, token,
+        {:error, :verification_deadline})
+
+    :ok = make_due(context, acquisition)
+    {:ok, frozen}
+  end
+
+  # Move the test DB clock eligibility, not the production scheduler policy.
+  # A retry may only be forced after a positively retired run.
+  def make_due(context, acquisition) do
+    [[^acquisition]] = mutate(context.db,
+      "UPDATE acquisitions SET settlement_next_due_at=clock_timestamp() " <>
+        "WHERE id=$1 AND settlement_run_id IS NULL AND settlement_next_due_at IS NOT NULL RETURNING id",
+      [acquisition])
+    :ok
   end
 
   def device(context, profile \\ "paired_exam") do
@@ -216,8 +295,9 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     with {:ok, ^token} <- S.begin_settlement_work(context.effect_db, acquisition, token) do
       result = run_owned(fn -> AcquisitionManifest.run(context, acquisition, token, deadline) end)
 
-      if AcquisitionManifest.known_quiescent?(result),
-        do: S.finish_settlement_work(context.effect_db, acquisition, token, result)
+      if AcquisitionManifest.known_quiescent?(result) do
+        {:ok, :ok} = S.finish_settlement_work(context.effect_db, acquisition, token, result)
+      end
 
       result
     end

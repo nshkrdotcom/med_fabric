@@ -218,7 +218,7 @@ if settings do
 
   config :mf_exam, :lab, %{
     deployment_uuid: deployment_uuid,
-    verification_workers: budget.("verification_workers", 2, 1, 8),
+    verification_workers: budget.("verification_workers", 1, 1, 1),
     capture_memory_bytes:
       budget.(
         "capture_memory_bytes",

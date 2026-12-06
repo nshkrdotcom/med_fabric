@@ -10,8 +10,8 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     do: GenServer.start_link(__MODULE__, context, name: Map.get(context, :finalizer, __MODULE__))
 
   def init(context) do
-    limit = Map.get(context, :verification_workers, 2)
-    unless limit in 1..8, do: raise(ArgumentError, "invalid verification concurrency")
+    limit = Map.get(context, :verification_workers, 1)
+    unless limit == 1, do: raise(ArgumentError, "invalid verification concurrency")
     {:ok, %{context: context, jobs: %{}, limit: limit, verified_clean: false}, {:continue, :scan}}
   end
 

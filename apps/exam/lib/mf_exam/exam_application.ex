@@ -43,7 +43,7 @@ defmodule MedFabric.Exam.Application do
              name: MedFabric.Exam.RootOwner,
              root: lab.artifact_dir,
              deployment_uuid: lab.deployment_uuid,
-             verification_workers: Map.get(lab, :verification_workers, 2),
+             verification_workers: Map.get(lab, :verification_workers, 1),
              memory_bytes: Map.get(lab, :capture_memory_bytes, 2_147_483_648),
              disk_bytes: Map.get(lab, :capture_disk_bytes, 17_179_869_184),
              disk_entries: Map.get(lab, :capture_disk_entries, 4_000_000)

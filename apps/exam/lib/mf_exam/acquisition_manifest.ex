@@ -57,16 +57,29 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   @doc "Executed only by an admitted root worker with its original absolute deadline."
   def run(context, id, run_id, deadline) do
     with :ok <- before_deadline(deadline),
-         {:ok, :ok} <-
-           S.settlement(Context.effects(context), id, fn tx, _ ->
-             S.assert_run!(tx, id, run_id)
-           end),
+         :ok <- confirm_armed_run(context, id, run_id),
          :ok <- DeviceRootLock.verification_slot(context.root_owner, id) do
       result = evaluate_verification(fn -> run_admitted(context, id, run_id, deadline) end)
       finish_verification_slot(context, id, result)
     end
   catch
     :exit, _ -> {:error, :verification_unknown}
+  end
+
+  # This transaction asserts the durable token and has no application writes.
+  # An unavailable or rolled-back readback cannot admit physical work; it can
+  # retire as a capacity refusal. Token mismatch and policy violations remain
+  # unclassified, and therefore cannot clear a different run.
+  defp confirm_armed_run(context, id, run_id) do
+    case S.settlement(Context.effects(context), id, fn tx, _ ->
+           S.assert_run!(tx, id, run_id)
+         end) do
+      {:ok, :ok} -> :ok
+      {:error, {:not_submitted, _}} -> {:error, :settlement_reservation_unconfirmed}
+      {:error, {:rollback, _, _}} -> {:error, :settlement_reservation_unconfirmed}
+      {:error, :commit_unknown} -> {:error, :settlement_reservation_unconfirmed}
+      error -> error
+    end
   end
 
   defp finish_verification_slot(context, id, result) do
@@ -309,7 +322,9 @@ defmodule MedFabric.Exam.AcquisitionManifest do
            deadline!(tx, deadline)
            S.reserve_settlement_attempt(tx, s, name)
          end) do
-      {:error, {:rollback, :contention, _}} -> {:error, :settlement_reservation_unconfirmed}
+      {:error, {:rollback, _, _}} -> {:error, :settlement_reservation_unconfirmed}
+      {:error, {:not_submitted, _}} -> {:error, :settlement_reservation_unconfirmed}
+      {:error, :commit_unknown} -> {:error, :settlement_reservation_unconfirmed}
       result -> result
     end
   rescue

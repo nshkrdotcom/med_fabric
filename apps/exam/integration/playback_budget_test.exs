@@ -9,7 +9,6 @@ defmodule MedFabric.Exam.PlaybackBudgetTest do
     AcquisitionManifest,
     AcquisitionWorkflow,
     Context,
-    DeviceRootLock,
     IntegrationFixtures
   }
 
@@ -136,8 +135,7 @@ defmodule MedFabric.Exam.PlaybackBudgetTest do
     assert {:error, :playback_busy} =
              read(c, bind.id, digest, segment, fn _, _, _ -> flunk("unadmitted read") end)
 
-    assert {:ok, urgent} = DeviceRootLock.acquire_control(c.root_owner, [bind.id], :urgent)
-    assert :ok = DeviceRootLock.return_control(c.root_owner, urgent)
+    assert {:ok, [[1]]} = Postgres.read(c.urgent_db, fn tx -> Postgrex.query!(tx, "SELECT 1", []).rows end)
     send(first_pid, :handoff)
     send(second_pid, :handoff)
     assert {:ok, {_, _, ^raw}} = Task.await(first)
@@ -159,46 +157,30 @@ defmodule MedFabric.Exam.PlaybackBudgetTest do
     refute :sys.get_state(c.root_owner).unsafe_consumer
   end
 
-  test "read models and default membership work with all control permits occupied and no lab config",
+  test "read models and default membership work with urgent and effect pools occupied and no lab config",
        %{tmp_dir: root} do
     c = IntegrationFixtures.context(root)
     {_bind, _, _, _} = IntegrationFixtures.browser(c)
 
-    permits =
-      for {id, class} <- [{"a", :ordinary}, {"b", :ordinary}, {"a", :urgent}] do
-        {:ok, token} = DeviceRootLock.acquire_control(c.root_owner, [id], class)
-        token
+    IntegrationFixtures.with_held_connections([{c.urgent_db, 2}, {c.effect_db, 8}], fn ->
+      reads = Context.reads(c)
+      assert Records.member?(reads, "encounter", "clinician", :clinician)
+      assert {:ok, _} = Records.list(reads, "encounter", "clinician")
+      assert is_list(DeviceSessions.list(reads))
+      assert {:ok, remaining} = Encounters.authority_remaining(reads,
+        "patient_session", "encounter", "patient", :patient)
+      assert remaining > 0
+      old_lab = Application.get_env(:mf_exam, :lab)
+      Application.delete_env(:mf_exam, :lab)
+      true = Process.register(Postgres.pool(c.db), MedFabric.Exam.Database)
+      try do
+        assert MedFabric.Exam.member?("encounter", "clinician", :clinician)
+        refute MedFabric.Exam.member?("encounter", "patient", :clinician)
+      after
+        Process.unregister(MedFabric.Exam.Database)
+        if old_lab, do: Application.put_env(:mf_exam, :lab, old_lab)
       end
-
-    before = :sys.get_state(c.root_owner).permits
-    reads = Context.reads(c)
-    assert Records.member?(reads, "encounter", "clinician", :clinician)
-    assert {:ok, _} = Records.list(reads, "encounter", "clinician")
-    assert is_list(DeviceSessions.list(reads))
-
-    assert {:ok, remaining} =
-             Encounters.authority_remaining(
-               reads,
-               "patient_session",
-               "encounter",
-               "patient",
-               :patient
-             )
-
-    assert remaining > 0
-    assert :sys.get_state(c.root_owner).permits == before
-    old_lab = Application.get_env(:mf_exam, :lab)
-    Application.delete_env(:mf_exam, :lab)
-    true = Process.register(Postgres.pool(c.effect_db), MedFabric.Exam.EffectDatabase)
-
-    try do
-      assert MedFabric.Exam.member?("encounter", "clinician", :clinician)
-      refute MedFabric.Exam.member?("encounter", "patient", :clinician)
-    after
-      Process.unregister(MedFabric.Exam.EffectDatabase)
-      if old_lab, do: Application.put_env(:mf_exam, :lab, old_lab)
-      for token <- permits, do: DeviceRootLock.return_control(c.root_owner, token)
-    end
+    end)
   end
 
   defp recorded(root) do

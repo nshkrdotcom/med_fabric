@@ -137,12 +137,12 @@ defmodule MedFabric.Exam.DeviceRootLock.Ledger do
     quotas = %{
       bytes: Keyword.get(opts, :disk_bytes, 17_179_869_184),
       entries: Keyword.get(opts, :disk_entries, 4_000_000),
-      workers: Keyword.get(opts, :verification_workers, 2),
+      workers: Keyword.get(opts, :verification_workers, 1),
       memory_bytes: Keyword.get(opts, :memory_bytes, 2_147_483_648)
     }
 
     if is_integer(quotas.bytes) and quotas.bytes > 0 and is_integer(quotas.entries) and
-         quotas.entries > 0 and quotas.workers in 1..8 and is_integer(quotas.memory_bytes) and
+         quotas.entries > 0 and quotas.workers == 1 and is_integer(quotas.memory_bytes) and
          quotas.memory_bytes >= 536_870_912,
        do: {:ok, quotas},
        else: {:error, :invalid_root_admission_budgets}

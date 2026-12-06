@@ -96,14 +96,14 @@ defmodule MedFabric.Exam.EffectIsolationTest do
         try do
           case unquote(ending) do
             :revoked_browser ->
-              S.rows(
+              IntegrationFixtures.mutate(
                 c.db,
                 "UPDATE browser_sessions SET revoked=true WHERE id=$1",
                 [principal.session]
               )
 
             :expired_connection ->
-              S.rows(
+              IntegrationFixtures.mutate(
                 c.db,
                 "UPDATE acquisition_sessions " <>
                   "SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",

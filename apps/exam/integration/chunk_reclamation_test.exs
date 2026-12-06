@@ -29,6 +29,7 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     epoch = :sys.get_state(c.root_owner).allocation_epoch
     assert File.exists?(Path.join(dir, "00000001.mec4"))
     assert :ok = IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)
+    assert :ok = IntegrationFixtures.run_owned(fn -> DeviceRootLock.maintain(c) end)
     refute File.exists?(dir)
     assert :sys.get_state(c.root_owner).allocation_epoch > epoch
     assert :sys.get_state(c.root_owner).resources == %{}
@@ -99,7 +100,7 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
                receipt = durable(c, bind, spec, 0)
                path = chunk(c, bind.id, receipt.fence)
                before = File.read!(path)
-               old_context = %{c | db: snapshot, effect_db: snapshot}
+               old_context = %{c | db: snapshot}
 
                assert {:error, :unaccounted_stream_artifacts} =
                         AcquisitionRecovery.startup(old_context)
@@ -202,9 +203,15 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
       parameters: [search_path: #{inspect(schema)}], pool_size: 4)
     {:ok, owner} = MedFabric.Exam.DeviceRootLock.start_link(name: nil,
       root: #{inspect(root)}, deployment_uuid: "00000000-0000-4000-8000-000000000002")
-    context = %MedFabric.Exam.Context{db: db, effect_db: db, root_owner: owner,
+    ordinary = %MedFabric.Store.Postgres{pool: db, lane: :ordinary,
+      durability_policy: %{commit: :local_durable, schema: #{inspect(schema)}}}
+    effects = %{ordinary | lane: :effects}
+    context = %MedFabric.Exam.Context{db: ordinary, effect_db: effects, root_owner: owner,
       artifact_dir: #{inspect(root)}, registry: nil, writers: nil, pubsub: nil}
-    run = fn -> :ok = MedFabric.Exam.AcquisitionRecovery.startup(context) end
+    run = fn ->
+      :ok = MedFabric.Exam.AcquisitionRecovery.startup(context)
+      :ok = MedFabric.Exam.DeviceRootLock.maintain(context)
+    end
     if #{inspect(crash?)} do
       needle = "case File.rm(Path.join(dir, name)) do\\n        :ok -> {:cont, :ok}"
       patched = "case File.rm(Path.join(dir, name)) do\\n" <>

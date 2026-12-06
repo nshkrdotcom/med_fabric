@@ -21,7 +21,9 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     assert {:error, :verification_deadline} =
              IntegrationFixtures.run_finalization(c, id, expired)
 
-    assert {:error, :verification_deadline} = S.begin_verification(c.db, id, expired)
+    IntegrationFixtures.make_due(c, id)
+    run_id = IntegrationFixtures.arm(c, id)
+    assert {:error, :verification_deadline} = S.begin_verification(c.db, id, run_id, expired)
 
     assert [["finalizing", 0]] =
              S.rows(c.db, "SELECT state,verification_attempts FROM acquisitions WHERE id=$1", [id])
@@ -31,7 +33,8 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
 
   test "expiry at the locked begin-verification gate cannot charge an attempt", %{tmp_dir: root} do
     {c, id, _} = frozen(root)
-    anchor = "      verification_deadline!(tx, deadline)\n\n      case S.rows("
+    run_id = IntegrationFixtures.arm(c, id)
+    anchor = "      verification_deadline!(tx, deadline)\n\n      [[freeze_id, digest, bytes, attempts]] ="
 
     SourceBarrier.with_source(
       Settlement,
@@ -46,7 +49,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
               :run -> :ok
             end
 
-            send(parent, {:attempt, self(), S.begin_verification(c.db, id, deadline)})
+            send(parent, {:attempt, self(), S.begin_verification(c.db, id, run_id, deadline)})
           end)
 
         SourceBarrier.arm(:begin_attempt, worker)
@@ -71,52 +74,29 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
       assert {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
 
       if unquote(freeze?),
-        do: S.settlement(Context.effects(c), bind.id, fn tx, s -> S.freeze(tx, s) end)
+        do: IntegrationFixtures.freeze_fixture(c, bind.id)
 
-      ref = make_ref()
-      timer = Process.send_after(self(), :unused_deadline, 30_000)
-
-      worker =
-        spawn(fn ->
-          receive do
-            :stop -> :ok
-          end
-        end)
-
-      job = %{
-        id: bind.id,
-        pid: worker,
-        deadline: now() - 1,
-        timer: timer,
-        retiring: false,
-        result: nil,
-        down: false,
-        phase_confirmed: false,
-        needs_reconcile: false
-      }
-
-      state = %{context: c, jobs: %{ref => job}, limit: 1}
-      result = {:verification_result, worker, bind.id, {:error, :verification_deadline}}
-      timeout = {:verification_deadline, ref}
-
-      {first, second} =
-        if unquote(order) == :worker_first, do: {result, timeout}, else: {timeout, result}
-
+      run_id = IntegrationFixtures.arm(c, bind.id)
+      {worker, ref} = spawn_monitor(fn -> receive do :stop -> :ok end end)
+      on_exit(fn -> send(worker, :stop) end)
+      job = %{id: bind.id, token: run_id, pid: worker, result: nil, down: false,
+              retire_by: now() + 30_000}
+      state = %{context: c, jobs: %{ref => job}, limit: 1, verified_clean: true}
+      result = {:settlement_result, worker, bind.id, run_id, {:error, :verification_deadline}}
+      {first, second} = if unquote(order) == :worker_first, do: {result, :scan}, else: {:scan, result}
       assert {:noreply, state} = AcquisitionFinalizer.handle_info(first, state)
       assert {:noreply, state} = AcquisitionFinalizer.handle_info(second, state)
-      assert state.jobs[ref].phase_confirmed
       assert map_size(state.jobs) == 1
-      phase = if unquote(freeze?), do: "verification_blocked", else: "integrity_blocked"
-      assert {:ok, ^phase} = S.phase(c.db, bind.id)
-
-      assert [[0, 0]] =
-               S.rows(
-                 c.db,
-                 "SELECT verification_attempts,(SELECT count(*) FROM acquisition_manifests WHERE acquisition_id=$1) FROM acquisitions WHERE id=$1",
-                 [bind.id]
-               )
-
+      assert [[^run_id]] = S.rows(c.db, "SELECT settlement_run_id FROM acquisitions WHERE id=$1", [bind.id])
       send(worker, :stop)
+      assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
+      assert {:noreply, state} = AcquisitionFinalizer.handle_info({:DOWN, ref, :process, worker, :normal}, state)
+      assert {:noreply, state} = AcquisitionFinalizer.handle_info(:scan, state)
+      assert state.jobs == %{}
+      phase = if unquote(freeze?), do: "finalizing", else: "settlement_pending"
+      assert {:ok, ^phase} = S.phase(c.db, bind.id)
+      assert [[nil, 0, "capacity", 0]] = S.rows(c.db,
+        "SELECT settlement_run_id,verification_attempts,settlement_failure_class,(SELECT count(*) FROM acquisition_manifests WHERE acquisition_id=$1) FROM acquisitions WHERE id=$1", [bind.id])
     end
   end
 
@@ -170,13 +150,13 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     {c, id, frozen} = frozen(root)
     proof = proof(c, id, frozen)
     # A real SQL trigger holds the transaction after promotion's admission test.
-    S.rows(
+    IntegrationFixtures.mutate(
       c.db,
       "CREATE FUNCTION delay_manifest_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(63060501); RETURN NEW; END $$",
       []
     )
 
-    S.rows(
+    IntegrationFixtures.mutate(
       c.db,
       "CREATE TRIGGER delay_manifest BEFORE INSERT ON acquisition_manifests FOR EACH ROW EXECUTE FUNCTION delay_manifest_insert()",
       []
@@ -223,143 +203,70 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     tmp_dir: root
   } do
     {c, id, _} = frozen(root)
-    dead = spawn(fn -> :ok end)
-    monitor = Process.monitor(dead)
-    assert_receive {:DOWN, ^monitor, :process, ^dead, _}
-    c = %{c | db: dead}
-    ref = make_ref()
-    timer = Process.send_after(self(), :unused, 30_000)
-
-    job = %{
-      id: id,
-      pid: dead,
-      deadline: now() - 1,
-      timer: timer,
-      retiring: false,
-      result: nil,
-      down: false,
-      phase_confirmed: false,
-      needs_reconcile: false
-    }
-
-    s = %{context: c, jobs: %{ref => job}, limit: 1}
-    assert {:noreply, s} = AcquisitionFinalizer.handle_info({:verification_deadline, ref}, s)
-    assert s.jobs[ref].needs_reconcile
-
-    assert {:noreply, s} =
-             AcquisitionFinalizer.handle_info({:DOWN, ref, :process, dead, :normal}, s)
-
-    assert s.jobs[ref].down and s.jobs[ref].needs_reconcile
-
-    assert {:noreply, ^s} =
-             AcquisitionFinalizer.handle_info(
-               {:verification_result, self(), id, {:ok, "stale"}},
-               s
-             )
-
-    assert {:noreply, ^s} =
-             AcquisitionFinalizer.handle_info({:DOWN, make_ref(), :process, dead, :normal}, s)
+    run_id = IntegrationFixtures.arm(c, id)
+    {dead, ref} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^ref, :process, ^dead, :normal}
+    job = %{id: id, token: run_id, pid: dead, result: {:error, :verification_deadline},
+            down: true, retire_by: now() + 30_000}
+    state = %{context: c, jobs: %{ref => job}, limit: 1, verified_clean: true}
+    IntegrationFixtures.with_held_connections([{c.effect_db, 8}], fn ->
+      assert {:noreply, ^state} = AcquisitionFinalizer.handle_info(:scan, state)
+      assert {:noreply, ^state} = AcquisitionFinalizer.handle_info(
+        {:settlement_result, dead, id, S.nonce(), {:ok, "stale"}}, state)
+      assert {:noreply, ^state} = AcquisitionFinalizer.handle_info(
+        {:DOWN, make_ref(), :process, dead, :normal}, state)
+    end)
+    assert {:noreply, retired} = AcquisitionFinalizer.handle_info(:scan, state)
+    assert retired.jobs == %{}
   end
 
-  test "a reconciled DOWN job at the limit frees a slot for a different ID in the same scan", %{
-    tmp_dir: root
-  } do
+  test "a reconciled DOWN job at the limit frees a slot for a different ID in the same scan", %{tmp_dir: root} do
     {c, expired_id, _} = frozen(root)
+    run_id = IntegrationFixtures.arm(c, expired_id)
     {next, _hello} = IntegrationFixtures.device(c, "plx_spot_check")
     {:ok, _} = S.stop(c.db, "encounter", next.id, "clinician")
-    {dead, dead_monitor} = spawn_monitor(fn -> :ok end)
-    assert_receive {:DOWN, ^dead_monitor, :process, ^dead, :normal}
-
-    live =
-      spawn(fn ->
-        receive do
-          :stop -> :ok
-        end
-      end)
-
-    on_exit(fn -> send(live, :stop) end)
-    retired_ref = make_ref()
-    live_ref = make_ref()
-
-    expired = %{
-      id: expired_id,
-      pid: dead,
-      deadline: now() - 1,
-      timer: nil,
-      retiring: true,
-      result: {:error, :verification_deadline},
-      down: true,
-      phase_confirmed: false,
-      needs_reconcile: true
-    }
-
-    retained = %{
-      expired
-      | id: "other_retained_job",
-        pid: live,
-        down: false,
-        phase_confirmed: true,
-        needs_reconcile: false
-    }
-
-    state = %{
-      context: c,
-      jobs: %{retired_ref => expired, live_ref => retained},
-      limit: 2
-    }
-
-    anchor =
-      "    with :ok <- before_deadline(deadline),\n         :ok <- DeviceRootLock.verification_slot(context.root_owner, id) do"
-
-    SourceBarrier.with_source(
-      AcquisitionManifest,
-      [{anchor, "    MedFabric.SourceBarrier.pause(:refill_started, id)\n" <> anchor}],
-      fn ->
-        SourceBarrier.arm(:refill_started, :any)
-        assert {:noreply, state} = AcquisitionFinalizer.handle_info(:scan, state)
-        assert map_size(state.jobs) == 2
-        refute Map.has_key?(state.jobs, retired_ref)
-        assert state.jobs[live_ref].pid == live
-        next_id = next.id
-        assert_receive {:fabric_barrier, new_worker, :refill_started, token, ^next_id}, 1_000
-
-        assert {:noreply, ^state} =
-                 AcquisitionFinalizer.handle_info({:verification_deadline, retired_ref}, state)
-
-        assert {:noreply, ^state} =
-                 AcquisitionFinalizer.handle_info(
-                   {:verification_result, dead, expired_id, {:ok, "stale"}},
-                   state
-                 )
-
-        assert {:noreply, ^state} =
-                 AcquisitionFinalizer.handle_info(
-                   {:DOWN, retired_ref, :process, dead, :normal},
-                   state
-                 )
-
-        # No production hook or mocked retirement result: the dead worker has no
-        # root job, consumer, permit, gate or resource, and the locked phase write
-        # was acknowledged before the actual scan could admit this worker.
-        send(new_worker, {:fabric_continue, token})
-        assert_receive {:verification_result, ^new_worker, ^next_id, {:ok, _}}, 5_000
-        assert_receive {:DOWN, new_ref, :process, ^new_worker, :normal}, 1_000
-        Process.cancel_timer(state.jobs[new_ref].timer)
-      end
-    )
+    {dead, ref} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^ref, :process, ^dead, :normal}
+    expired = %{id: expired_id, token: run_id, pid: dead, result: {:error, :verification_deadline},
+                down: true, retire_by: now() + 30_000}
+    state = %{context: c, jobs: %{ref => expired}, limit: 1, verified_clean: true}
+    anchor = "    with :ok <- before_deadline(deadline),\n         :ok <- confirm_armed_run(context, id, run_id),"
+    SourceBarrier.with_source(AcquisitionManifest,
+      [{anchor, "    MedFabric.SourceBarrier.pause(:refill_started, id)\n" <> anchor}], fn ->
+      SourceBarrier.arm(:refill_started, :any)
+      assert {:noreply, state} = AcquisitionFinalizer.handle_info(:scan, state)
+      assert map_size(state.jobs) == 1
+      refute Map.has_key?(state.jobs, ref)
+      next_id = next.id
+      assert_receive {:fabric_barrier, worker, :refill_started, barrier, ^next_id}, 2_000
+      [{new_ref, new_job}] = Map.to_list(state.jobs)
+      assert new_job.pid == worker
+      assert {:noreply, ^state} = AcquisitionFinalizer.handle_info(
+        {:settlement_result, dead, expired_id, run_id, {:ok, "stale"}}, state)
+      assert {:noreply, ^state} = AcquisitionFinalizer.handle_info({:DOWN, ref, :process, dead, :normal}, state)
+      send(worker, {:fabric_continue, barrier})
+      token = new_job.token
+      assert_receive {:settlement_result, ^worker, ^next_id, ^token, {:ok, _}} = result, 5_000
+      assert_receive {:DOWN, ^new_ref, :process, ^worker, :normal} = down, 2_000
+      assert {:noreply, state} = AcquisitionFinalizer.handle_info(result, state)
+      assert {:noreply, state} = AcquisitionFinalizer.handle_info(down, state)
+      assert {:noreply, state} = AcquisitionFinalizer.handle_info(:scan, state)
+      assert state.jobs == %{}
+    end)
   end
 
   defp frozen(root) do
     c = IntegrationFixtures.context(root)
     {bind, _, _, _} = IntegrationFixtures.browser(c)
     {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
-    {:ok, frozen} = S.settlement(Context.effects(c), bind.id, fn tx, s -> S.freeze(tx, s) end)
+    {:ok, frozen} = IntegrationFixtures.freeze_fixture(c, bind.id)
     {c, bind.id, frozen}
   end
 
   defp proof(c, id, frozen) do
     deadline = now() + 30_000
-    {:ok, _} = S.begin_verification(c.db, id, deadline)
+    run_id = IntegrationFixtures.arm(c, id)
+    {:ok, _} = S.begin_verification(c.db, id, run_id, deadline)
 
     {:ok, verified} =
       IntegrationFixtures.run_owned(fn ->
@@ -375,6 +282,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
 
     %{
       root_owner: c.root_owner,
+      run_id: run_id,
       root: root.root,
       root_token: root.token,
       freeze_id: frozen.freeze_id,

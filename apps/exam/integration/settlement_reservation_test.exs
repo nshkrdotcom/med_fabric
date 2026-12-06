@@ -72,6 +72,7 @@ defmodule MedFabric.Exam.SettlementReservationTest do
       assert {:error, :verification_busy} = IntegrationFixtures.run_finalization(c, bind.id)
       assert accounting(c, bind.id) == before
       assert :sys.get_state(c.root_owner).jobs == %{}
+      :ok = IntegrationFixtures.make_due(c, bind.id)
     end
 
     release(first)
@@ -86,20 +87,21 @@ defmodule MedFabric.Exam.SettlementReservationTest do
 
     SourceBarrier.with_source(AcquisitionManifest, [reservation_barrier()], fn ->
       {worker, monitor} = job(c, bind.id)
-      SourceBarrier.arm(:reservation_committed, worker)
+      SourceBarrier.arm(:reservation_committed, :any)
       send(worker, :run)
 
-      assert_receive {:fabric_barrier, ^worker, :reservation_committed, token,
+      assert_receive {:fabric_barrier, physical_worker, :reservation_committed, token,
                       {:ok, {:new, row}}},
                      3_000
 
       first = playback(c.root_owner)
       second = playback(c.root_owner)
       before = accounting(c, bind.id)
-      send(worker, {:fabric_continue, token})
+      send(physical_worker, {:fabric_continue, token})
       assert_receive {:job_result, ^worker, {:error, :verification_busy}}, 3_000
       assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}
       SourceBarrier.disarm()
+      :ok = IntegrationFixtures.make_due(c, bind.id)
 
       for _ <- 1..3 do
         assert {:error, :verification_busy} = IntegrationFixtures.run_finalization(c, bind.id)
@@ -108,12 +110,13 @@ defmodule MedFabric.Exam.SettlementReservationTest do
 
         assert File.lstat(AcquisitionManifest.attempt_dir(c, bind.id, "audio", row.fence)) ==
                  {:error, :enoent}
+        :ok = IntegrationFixtures.make_due(c, bind.id)
       end
 
       release(first)
       release(second)
       assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
-      assert [[2, _, _, 1]] = accounting(c, bind.id)
+      assert [[2, _, _, 0]] = accounting(c, bind.id)
     end)
   end
 
@@ -124,24 +127,25 @@ defmodule MedFabric.Exam.SettlementReservationTest do
 
     SourceBarrier.with_source(AcquisitionManifest, [reservation_barrier()], fn ->
       {worker, monitor} = job(c, bind.id)
-      SourceBarrier.arm(:reservation_committed, worker)
+      SourceBarrier.arm(:reservation_committed, :any)
       send(worker, :run)
 
-      assert_receive {:fabric_barrier, ^worker, :reservation_committed, token,
+      assert_receive {:fabric_barrier, physical_worker, :reservation_committed, token,
                       {:ok, {:new, row}}},
                      3_000
 
       before = accounting(c, bind.id)
-      send(worker, {:fabric_exit, token, :lost_commit_acknowledgement})
+      send(physical_worker, {:fabric_exit, token, :lost_commit_acknowledgement})
       assert_receive {:job_result, ^worker, {:error, :settlement_reservation_unconfirmed}}, 3_000
       assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}
       assert :sys.get_state(c.root_owner).jobs == %{}
       assert :sys.get_state(c.root_owner).resources == %{}
       assert {:ok, "settlement_pending"} = S.phase(c.db, bind.id)
       SourceBarrier.disarm()
+      :ok = IntegrationFixtures.make_due(c, bind.id)
       assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
       [[rows, generation, charge, _]] = before
-      assert [[^rows, ^generation, ^charge, 1]] = accounting(c, bind.id)
+      assert [[^rows, ^generation, ^charge, 0]] = accounting(c, bind.id)
 
       assert [["terminal"]] =
                S.rows(c.db, "SELECT attempt_state FROM stream_attempts WHERE fence=$1", [
@@ -153,13 +157,13 @@ defmodule MedFabric.Exam.SettlementReservationTest do
   test "a rolled-back reservation starts no physical work and remains retryable", %{tmp_dir: root} do
     {c, bind} = interrupted_prefix(root)
 
-    S.rows(
+    IntegrationFixtures.mutate(
       c.db,
       "CREATE FUNCTION reject_settlement_reservation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic reservation rollback'; END $$",
       []
     )
 
-    S.rows(
+    IntegrationFixtures.mutate(
       c.db,
       "CREATE TRIGGER reject_settlement BEFORE INSERT ON stream_attempts FOR EACH ROW EXECUTE FUNCTION reject_settlement_reservation()",
       []
@@ -174,9 +178,10 @@ defmodule MedFabric.Exam.SettlementReservationTest do
       assert accounting(c, bind.id) == before
       assert :sys.get_state(c.root_owner).resources == %{}
       assert :sys.get_state(c.root_owner).jobs == %{}
+      :ok = IntegrationFixtures.make_due(c, bind.id)
     end
 
-    S.rows(c.db, "DROP TRIGGER reject_settlement ON stream_attempts", [])
+    IntegrationFixtures.mutate(c.db, "DROP TRIGGER reject_settlement ON stream_attempts", [])
     assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
   end
 

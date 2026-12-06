@@ -56,7 +56,7 @@ defmodule MedFabric.Exam.ExplicitRootExpiryTest do
     assert Map.has_key?(:sys.get_state(c.root_owner).latest, current_key)
     assert [{^default_key, _, _, _}] = :ets.lookup(:mf_live_ecg, default_key)
 
-    S.rows(
+    IntegrationFixtures.mutate(
       c.db,
       "UPDATE acquisition_sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
       [bind.id]

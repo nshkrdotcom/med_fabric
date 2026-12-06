@@ -52,7 +52,7 @@ supporting a FHIR header is not proof of atomic safe repetition.
 | `device_tls_certfile`, `device_tls_keyfile`, `device_tls_port`, `device_bind_ip` | Dedicated authenticated device WSS listener |
 | `preview_url`, `preview_credential_file` | Same-host isolated Preview feed and shared private signing credential, at least 32 bytes |
 | `turn_urls`, `turn_secret_file`, `relay_only` | Direct browser talkback ICE configuration |
-| `verification_workers` | Finalization workers: default 2, allowed 1–8; at most 1 during capture |
+| `verification_workers` | Finalization workers: exactly 1, including retirement |
 | `capture_memory_bytes` | Root memory admission: default 2 GiB, allowed 512 MiB–64 GiB |
 | `capture_disk_bytes` | Allocated blocks plus reservations: default 16 GiB, allowed 512 MiB–1 TiB |
 | `capture_disk_entries` | Retained entries plus reservations: default 4,000,000, allowed 120,000–4,000,000 |

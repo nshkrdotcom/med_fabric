@@ -12,7 +12,7 @@ defmodule MedFabric.Exam do
     %Context{
       db: %MedFabric.Store.Postgres{pool: MedFabric.Exam.Database, lane: :ordinary},
       urgent_db: %MedFabric.Store.Postgres{pool: MedFabric.Exam.UrgentDatabase, lane: :urgent},
-      verification_workers: Map.get(lab, :verification_workers, 2),
+      verification_workers: Map.get(lab, :verification_workers, 1),
       effect_db: %MedFabric.Store.Postgres{pool: MedFabric.Exam.EffectDatabase, lane: :effects},
       artifact_dir: lab.artifact_dir,
       root_owner: owner,
@@ -22,7 +22,7 @@ defmodule MedFabric.Exam do
     }
   end
 
-  def member?(enc, actor, role, db \\ context().db)
+  def member?(enc, actor, role, db \\ %MedFabric.Store.Postgres{pool: MedFabric.Exam.Database, lane: :ordinary})
 
   def member?(enc, actor, role, db) when role in [:patient, "patient"],
     do: Records.member?(db, enc, actor, :patient)
