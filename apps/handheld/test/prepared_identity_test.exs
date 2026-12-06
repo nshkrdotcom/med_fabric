@@ -6,8 +6,13 @@ defmodule MedFabric.Handheld.PreparedIdentityTest do
   @source_root Path.expand("../../..", __DIR__)
 
   setup do
-    root = Path.join(System.tmp_dir!(), "mf-prepared-" <>
-      Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false))
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "mf-prepared-" <>
+          Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+      )
+
     File.mkdir!(root)
     File.chmod!(root, 0o700)
     on_exit(fn -> File.rm_rf!(root) end)
@@ -15,9 +20,17 @@ defmodule MedFabric.Handheld.PreparedIdentityTest do
     File.write!(credential, String.duplicate("x", 32))
     File.chmod!(credential, 0o600)
 
-    config = %{"server" => "wss://127.0.0.1:1", "credential_file" => credential,
-      "spool_root" => root, "acquisition" => "acq", "encounter" => "enc",
-      "device" => "device", "seed" => 1, "seconds" => 1}
+    config = %{
+      "server" => "wss://127.0.0.1:1",
+      "credential_file" => credential,
+      "spool_root" => root,
+      "acquisition" => "acq",
+      "encounter" => "enc",
+      "device" => "device",
+      "seed" => 1,
+      "seconds" => 1
+    }
+
     %{config: config, spool: Path.join(root, "acq")}
   end
 
@@ -61,6 +74,7 @@ defmodule MedFabric.Handheld.PreparedIdentityTest do
   defp launch(config, point) do
     executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
     paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
+
     anchors = [
       {"    install_source_identity(owner, identity, marker)",
        "    MedFabric.SourceBarrier.before(:before_prepare, fn -> install_source_identity(owner, identity, marker) end)"},
@@ -90,8 +104,13 @@ defmodule MedFabric.Handheld.PreparedIdentityTest do
     end)
     """
 
-    Port.open({:spawn_executable, executable}, [:binary, :exit_status, :stderr_to_stdout,
-      {:line, 4096}, {:args, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script]}])
+    Port.open({:spawn_executable, executable}, [
+      :binary,
+      :exit_status,
+      :stderr_to_stdout,
+      {:line, 4096},
+      {:args, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script]}
+    ])
   end
 
   defp await_cut(port, cut) do
@@ -125,7 +144,9 @@ defmodule MedFabric.Handheld.PreparedIdentityTest do
 
   defp await_flock(path, deadline) do
     case System.cmd("flock", ["-n", path, "true"]) do
-      {_, 0} -> :ok
+      {_, 0} ->
+        :ok
+
       _ ->
         assert System.monotonic_time(:millisecond) < deadline
         Process.sleep(20)

@@ -40,8 +40,13 @@ defmodule MedFabric.Exam.DeviceRootLockTest do
   end
 
   test "offline custody never adopts an unmarked root or creates a missing lock", %{tmp_dir: root} do
-    opts = [name: __MODULE__.Offline, root: root,
-            deployment_uuid: "00000000-0000-4000-8000-000000000002", existing_only: true]
+    opts = [
+      name: __MODULE__.Offline,
+      root: root,
+      deployment_uuid: "00000000-0000-4000-8000-000000000002",
+      existing_only: true
+    ]
+
     assert {:error, :artifact_identity_mismatch} = DeviceRootLock.start_link(opts)
     assert File.ls!(root) == []
 

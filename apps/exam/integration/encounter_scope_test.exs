@@ -64,17 +64,36 @@ defmodule MedFabric.Exam.NativeScopeTest do
 
     assert ^first = Records.accept_plan(c.db, other)
     assert {:ok, %{status: "blocked"}} = Deliveries.get(c.db, id)
+
     assert {:ok, %{observations: [^id], actor: "clinician", choice: _}} =
-             Records.review_for_source(c.db, "encounter", "clinician", :manual,
-               "manual_one", source.digest)
+             Records.review_for_source(
+               c.db,
+               "encounter",
+               "clinician",
+               :manual,
+               "manual_one",
+               source.digest
+             )
 
     assert {:ok, :missing} =
-             Records.review_for_source(c.db, "encounter", "clinician", :manual,
-               "manual_one", MedEx.Serialization.sha256("other source"))
+             Records.review_for_source(
+               c.db,
+               "encounter",
+               "clinician",
+               :manual,
+               "manual_one",
+               MedEx.Serialization.sha256("other source")
+             )
 
     assert {:error, :unauthorized} =
-             Records.review_for_source(c.db, "encounter", "patient", :manual,
-               "manual_one", source.digest)
+             Records.review_for_source(
+               c.db,
+               "encounter",
+               "patient",
+               :manual,
+               "manual_one",
+               source.digest
+             )
   end
 
   test "pulse retries retain the first time and reject changed intent", %{tmp_dir: root} do
@@ -105,21 +124,35 @@ defmodule MedFabric.Exam.NativeScopeTest do
 
     assert [[1]] = AcquisitionSessions.rows(c.db, "SELECT count(*) FROM manual_evidence", [])
 
-    for {enc, clinician} <- [{"another_encounter", "clinician"}, {"third_encounter", "other_clinician"}] do
-      assert {:ok, :ok} = Encounters.open(c.db, %{
-        "exam" => enc, "patient_actor" => "patient", "clinician_actor" => clinician
-      })
+    for {enc, clinician} <- [
+          {"another_encounter", "clinician"},
+          {"third_encounter", "other_clinician"}
+        ] do
+      assert {:ok, :ok} =
+               Encounters.open(c.db, %{
+                 "exam" => enc,
+                 "patient_actor" => "patient",
+                 "clinician_actor" => clinician
+               })
+
       assert {:ok, scoped_id} = Records.put_pulse(c.db, enc, clinician, "pulse_request", 76)
       refute scoped_id == id
+
       assert {:ok, %{id: ^scoped_id, evidence: scoped_body}} =
                Records.pulse_status(c.db, enc, clinician, "pulse_request")
+
       assert {:ok, ^scoped_id} = Records.put_pulse(c.db, enc, clinician, "pulse_request", 76)
+
       assert {:ok, %{id: ^scoped_id, evidence: ^scoped_body}} =
                Records.pulse_status(c.db, enc, clinician, "pulse_request")
     end
 
-    assert [[3, 3]] = AcquisitionSessions.rows(c.db,
-      "SELECT count(*),count(DISTINCT id) FROM manual_evidence", [])
+    assert [[3, 3]] =
+             AcquisitionSessions.rows(
+               c.db,
+               "SELECT count(*),count(DISTINCT id) FROM manual_evidence",
+               []
+             )
   end
 
   test "lost browser creation has own-scope status without page or secret authority", %{

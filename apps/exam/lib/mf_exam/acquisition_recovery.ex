@@ -88,8 +88,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   defp startup_page(context, key, catalog, names, :verify) do
     with :ok <- startup_page(context, key, catalog, names, :namespace),
          {:ok, installed} <- manifests(context, catalog.manifests),
-         :ok <- verify_frozen(context, catalog, installed),
-         do: :ok
+         do: verify_frozen(context, catalog, installed)
   end
 
   defp reconcile_startup_attempts(context, catalog) do
@@ -263,7 +262,9 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   @doc "Compare the legacy aggregate diagnostic under root and stream gates; never resume service."
   def verify_aggregate(context, bytes, digest) do
     with {:ok, _} <- Recovery.inspect_inventory(bytes, digest) do
-      with_catalog(context, fn proof -> Recovery.verify_aggregate(context.db, bytes, digest, proof) end)
+      with_catalog(context, fn proof ->
+        Recovery.verify_aggregate(context.db, bytes, digest, proof)
+      end)
     end
   end
 

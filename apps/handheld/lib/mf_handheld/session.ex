@@ -239,10 +239,14 @@ defmodule MedFabric.Handheld.Session do
 
   defp install_prepared(owner, name, value) do
     case Spool.install_metadata(owner, name, MedEx.CanonicalJSON.encode(value)) do
-      :ok -> :ok
+      :ok ->
+        :ok
+
       {:error, :immutable_conflict} ->
         raise Diagnostics.PermanentError, "prepared metadata bytes conflict"
-      {:error, reason} -> exit(reason)
+
+      {:error, reason} ->
+        exit(reason)
     end
   end
 

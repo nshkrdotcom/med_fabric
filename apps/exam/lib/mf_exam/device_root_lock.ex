@@ -184,6 +184,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
          :ok <- Filesystem.trusted_path(root, uid),
          {:ok, ^lock_identity} <- Filesystem.secure_file_identity(path, uid) do
       :ok = RootLock.activate(guardian, guardian_ref, guardian_token)
+
       marker_identity =
         initialize_marker(root, uuid, uid, guardian, guardian_ref, guardian_token, existing_only)
 

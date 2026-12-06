@@ -236,9 +236,12 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
       manifests: %{}
     }
 
-    assert {:ok, ^digest} = F.run_owned(fn -> Recovery.verify_aggregate(c.db, bytes, digest, proof) end)
+    assert {:ok, ^digest} =
+             F.run_owned(fn -> Recovery.verify_aggregate(c.db, bytes, digest, proof) end)
+
     {:ok, body} = Evidence.pulse_rate(76, DateTime.utc_now(), "clinician")
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
+
     assert {:error, :restore_reconciliation_required} =
              Records.put_manual(c.db, "encounter", "post_cutpoint", "clinician", body)
 
