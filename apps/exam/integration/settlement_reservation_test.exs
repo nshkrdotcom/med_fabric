@@ -222,8 +222,7 @@ defmodule MedFabric.Exam.SettlementReservationTest do
 
       send(
         parent,
-        {:job_result, self(),
-         MedFabric.Exam.IntegrationFixtures.run_finalization(c, id, now() + 30_000)}
+        {:job_result, self(), IntegrationFixtures.run_finalization(c, id, now() + 30_000)}
       )
     end)
   end

@@ -12,7 +12,7 @@ children = [
 ]
 
 case Supervisor.start_link(children, strategy: :rest_for_one) do
-  {:error, {:shutdown, {:failed_to_start_child, DeviceRootLock, :artifact_root_in_use}}} ->
+  {:error, {:shutdown, {:failed_to_start_child, DeviceRootLock, :root_in_use}}} ->
     IO.puts("refused")
     System.halt(78)
 

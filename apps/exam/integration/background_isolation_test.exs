@@ -59,7 +59,8 @@ defmodule MedFabric.Exam.BackgroundIsolationTest do
 
     {:ok, _} = Application.ensure_all_started(:mf_exam)
     context = MedFabric.Exam.context()
-    background = child(MedFabric.Exam.Supervisor, :background)
+    runtime = child(MedFabric.Exam.Supervisor, :runtime)
+    background = child(runtime, :background)
     %{context: context, background: background}
   end
 
@@ -152,26 +153,28 @@ defmodule MedFabric.Exam.BackgroundIsolationTest do
     :ok = :sys.suspend(worker)
     healthy = native_intent(c.context, "healthy")
 
+    pool = Postgres.pool(c.context.db)
+
     for n <- 1..5 do
       id = native_intent(c.context, "bad_#{n}")
       # A deterministic database failure during preparation must leave the
       # pending row and its absent effect history intact while later rows run.
-      AcquisitionSessions.rows(
-        c.context.db,
+      Postgrex.query!(
+        pool,
         "UPDATE outbox_deliveries SET next_due_at=clock_timestamp()-interval '1 minute' WHERE id=$1",
         [id]
       )
 
-      AcquisitionSessions.rows(
-        c.context.db,
+      Postgrex.query!(
+        pool,
         "CREATE OR REPLACE FUNCTION reject_pending_#{n}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id='" <>
           id <>
           "' AND NEW.status='blocked' THEN RAISE EXCEPTION 'synthetic_private_row_#{n}'; END IF; RETURN NEW; END $$",
         []
       )
 
-      AcquisitionSessions.rows(
-        c.context.db,
+      Postgrex.query!(
+        pool,
         "CREATE TRIGGER reject_pending_#{n} BEFORE UPDATE ON outbox_deliveries FOR EACH ROW EXECUTE FUNCTION reject_pending_#{n}()",
         []
       )
@@ -180,7 +183,7 @@ defmodule MedFabric.Exam.BackgroundIsolationTest do
     dead = spawn(fn -> :ok end)
     monitor = Process.monitor(dead)
     assert_receive {:DOWN, ^monitor, :process, ^dead, _}
-    :sys.replace_state(worker, fn context -> %{context | db: dead} end)
+    :sys.replace_state(worker, fn context -> %{context | db: %{context.db | pool: dead}} end)
 
     log =
       capture_log(fn ->

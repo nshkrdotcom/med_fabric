@@ -19,7 +19,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     expired = now() - 1
 
     assert {:error, :verification_deadline} =
-             MedFabric.Exam.IntegrationFixtures.run_finalization(c, id, expired)
+             IntegrationFixtures.run_finalization(c, id, expired)
 
     assert {:error, :verification_deadline} = S.begin_verification(c.db, id, expired)
 

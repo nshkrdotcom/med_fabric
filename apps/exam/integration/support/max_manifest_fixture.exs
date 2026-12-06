@@ -12,6 +12,8 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
   alias MedEx.Storage.File, as: Storage
   alias MedEx.Wire.FrameV1
 
+  alias MedFabric.Exam.IntegrationFixtures
+
   alias MedFabric.Exam.{
     AcquisitionFinalizer,
     AcquisitionIngress,
@@ -128,7 +130,7 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
     prepared = prepare(c, variant)
     id = prepared.acquisition
     indices = prepared.indices
-    {:ok, digest} = MedFabric.Exam.IntegrationFixtures.run_finalization(c, id, now() + 300_000)
+    {:ok, digest} = IntegrationFixtures.run_finalization(c, id, now() + 300_000)
 
     {:ok, manifest} =
       AcquisitionManifest.promoted(
@@ -795,7 +797,7 @@ defmodule MedFabric.Exam.MaximumManifestFixture do
       spawn_monitor(fn ->
         {elapsed, result} =
           :timer.tc(fn ->
-            MedFabric.Exam.IntegrationFixtures.run_finalization(c, acquisition, deadline)
+            IntegrationFixtures.run_finalization(c, acquisition, deadline)
           end)
 
         send(parent, {:fixture_verification_result, self(), result, elapsed})

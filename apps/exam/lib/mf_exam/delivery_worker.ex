@@ -68,11 +68,7 @@ defmodule MedFabric.Exam.DeliveryWorker do
             Deliveries.expire_claim(context.db, id)
 
           "unresolved" ->
-            with {:ok, snapshot} <- Deliveries.reconciliation_snapshot(context.db, id) do
-              observed = snapshot.intent
-              Deliveries.reconcile(context.db, snapshot,
-                FhirClient.reconcile(observed.resource, base_url: observed.destination))
-            end
+            reconcile(context, id)
 
           _ ->
             :idle
@@ -87,6 +83,18 @@ defmodule MedFabric.Exam.DeliveryWorker do
   catch
     :exit, {_, {module, _, _}} when module in [GenServer, DBConnection.Holder] ->
       {:error, :worker_outcome_unknown}
+  end
+
+  defp reconcile(context, id) do
+    with {:ok, snapshot} <- Deliveries.reconciliation_snapshot(context.db, id) do
+      observed = snapshot.intent
+
+      Deliveries.reconcile(
+        context.db,
+        snapshot,
+        FhirClient.reconcile(observed.resource, base_url: observed.destination)
+      )
+    end
   end
 
   defp prepare(context, intent) do

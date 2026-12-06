@@ -85,8 +85,8 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     assert afterward.identifier_value == pinned.identifier_value
 
     assert_raise Postgrex.Error, fn ->
-      AcquisitionSessions.rows(
-        c.db,
+      Postgrex.query!(
+        Postgres.pool(c.db),
         "UPDATE outbox_deliveries SET destination='http://elsewhere.invalid/fhir' WHERE id=$1",
         [id]
       )
@@ -98,13 +98,20 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     id = intent(c, true)
     {:ok, first} = Deliveries.claim_delivery(c.db, id)
     {:ok, _} = Deliveries.before_dispatch(c.db, first)
-    assert {:ok, "retryable"} = Deliveries.record_attempt_outcome(c.db, first, {:unknown, :timeout})
+
+    assert {:ok, "retryable"} =
+             Deliveries.record_attempt_outcome(c.db, first, {:unknown, :timeout})
+
     {:ok, snapshot} = Deliveries.reconciliation_snapshot(c.db, id)
     {:ok, second} = Deliveries.claim_delivery(c.db, id)
     {:ok, _} = Deliveries.before_dispatch(c.db, second)
-    assert {:ok, "retryable"} = Deliveries.record_attempt_outcome(c.db, second, {:unknown, :timeout})
+
+    assert {:ok, "retryable"} =
+             Deliveries.record_attempt_outcome(c.db, second, {:unknown, :timeout})
+
     assert {:error, :stale_reconciliation} =
-      Deliveries.reconcile(c.db, snapshot, {:matched, "Observation/stale"})
+             Deliveries.reconcile(c.db, snapshot, {:matched, "Observation/stale"})
+
     assert {:ok, %{status: "retryable", remote_ref: nil}} = Deliveries.get(c.db, id)
   end
 
@@ -114,8 +121,8 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     {:ok, claim} = Deliveries.claim_delivery(c.db, id)
     {:ok, %{remaining_ms: _}} = Deliveries.before_dispatch(c.db, claim)
 
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "UPDATE outbox_deliveries SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
       [id]
     )
@@ -195,8 +202,8 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
     {:ok, claim} = Deliveries.claim_delivery(c.db, id)
 
     for field <- ["attempt_id", "claim_token"] do
-      AcquisitionSessions.rows(
-        c.db,
+      Postgrex.query!(
+        Postgres.pool(c.db),
         "UPDATE outbox_deliveries SET " <> field <> "=$2 WHERE id=$1",
         [
           id,
@@ -209,15 +216,15 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
       assert length(history(c, id)) == 1
       assert {:error, :stale_attempt} = Deliveries.before_dispatch(c.db, claim)
 
-      AcquisitionSessions.rows(
-        c.db,
+      Postgrex.query!(
+        Postgres.pool(c.db),
         "UPDATE outbox_deliveries SET attempt_id=$2,claim_token=$3 WHERE id=$1",
         [id, claim.attempt_id, claim.token]
       )
     end
 
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "INSERT INTO delivery_attempts(delivery_id,attempt_id,token,stage,outcome,conditional_protected) VALUES($1,$2,$3,'result','unknown',false)",
       [id, claim.attempt_id, claim.token]
     )
@@ -238,14 +245,14 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
 
     # This state cannot be admitted by claim_delivery/2: model an externally
     # corrupted current claim without rewriting the retained old history.
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "UPDATE outbox_deliveries SET status='dispatching',attempt_id='corrupt_current',claim_token='corrupt_token',lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
       [id]
     )
 
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "INSERT INTO delivery_attempts(delivery_id,attempt_id,token,stage,outcome,conditional_protected) VALUES($1,'corrupt_current','corrupt_token','claim','admitted',false)",
       [id]
     )
@@ -344,8 +351,8 @@ defmodule MedFabric.Exam.OutboxIntegrationTest do
   end
 
   defp expire(c, id) do
-    AcquisitionSessions.rows(
-      c.db,
+    Postgrex.query!(
+      Postgres.pool(c.db),
       "UPDATE outbox_deliveries SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
       [id]
     )

@@ -72,6 +72,8 @@ defmodule MedFabric.Exam.RootPolicyTest do
       last_maintenance: nil,
       maintenance: nil,
       unsafe_consumer: false,
+      sessions: %{},
+      consumers: %{},
       gates: %{},
       openings: %{},
       resources: %{},
@@ -86,7 +88,7 @@ defmodule MedFabric.Exam.RootPolicyTest do
     refute Ledger.maintenance_eligible?(%{quiet | last_maintenance: 0}, 29_999)
     assert Ledger.maintenance_eligible?(%{quiet | last_maintenance: 0}, 30_000)
 
-    for key <- [:gates, :openings, :resources, :playbacks, :jobs] do
+    for key <- [:sessions, :consumers, :gates, :openings, :resources, :playbacks, :jobs] do
       refute Ledger.maintenance_eligible?(Map.put(quiet, key, %{pin: %{}}), 0)
     end
   end

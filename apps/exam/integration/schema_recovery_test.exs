@@ -14,6 +14,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
   alias MedFabric.Interop.FhirClient
   alias MedFabric.Store.AcquisitionSessions
   alias MedFabric.Store.Deliveries
+  alias MedFabric.Store.DeviceSessions
   alias MedFabric.Store.Encounters
   alias MedFabric.Store.Postgres
   alias MedFabric.Store.Records
@@ -22,38 +23,63 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
   setup context, do: F.trusted_tmp(context)
   @uuid "00000000-0000-4000-8000-000000000002"
 
-  test "blocked inventory binds credential and browser authority and sequence state", %{tmp_dir: root} do
+  test "blocked inventory binds credential and browser authority and sequence state", %{
+    tmp_dir: root
+  } do
     c = F.context(root)
-    assert MedFabric.Store.DeviceSessions.enroll(c.db, "restore_device", String.duplicate("secret", 8))
-    assert {:ok, :ok} = Encounters.browser_session(c.db, "restore_browser", "encounter", "patient", :patient)
+    assert DeviceSessions.enroll(c.db, "restore_device", String.duplicate("secret", 8))
+
+    assert {:ok, :ok} =
+             Encounters.browser_session(c.db, "restore_browser", "encounter", "patient", :patient)
+
     [[cut]] = AcquisitionSessions.rows(c.db, "SELECT pg_current_wal_lsn()::text", [])
     assert {:ok, :ok} = Recovery.block(c.db, cut)
     assert {:ok, inventory} = Recovery.inventory(c.db)
+
     assert {:ok, %{"catalog" => %{"tables" => tables, "sequences" => sequences}}} =
              Recovery.inspect_inventory(inventory.bytes, inventory.digest)
+
     assert map_size(tables) == 20
     assert map_size(sequences) == 2
     assert [%{"key_sha256" => _, "row_sha256" => _}] = tables["device_credentials"]
     refute String.contains?(inventory.bytes, "restore_device")
     refute String.contains?(inventory.bytes, "restore_browser")
 
-    {:ok, %{root: owned_root, token: token}} = F.run_owned(fn -> RootAuthority.request(c.root_owner, c.artifact_dir) end)
-    proof = %{root: owned_root, root_owner: c.root_owner, root_token: token, prefixes: [], manifests: %{}}
+    {:ok, %{root: owned_root, token: token}} =
+      F.run_owned(fn -> RootAuthority.request(c.root_owner, c.artifact_dir) end)
+
+    proof = %{
+      root: owned_root,
+      root_owner: c.root_owner,
+      root_token: token,
+      prefixes: [],
+      manifests: %{}
+    }
 
     # Offline fault injection deliberately bypasses ordinary Store mutations.
     for {change, restore} <- [
-      {"UPDATE device_credentials SET revoked=true WHERE device_id='restore_device'", "UPDATE device_credentials SET revoked=false WHERE device_id='restore_device'"},
-      {"UPDATE browser_sessions SET revoked=true WHERE id='restore_browser'", "UPDATE browser_sessions SET revoked=false WHERE id='restore_browser'"}
-    ] do
+          {"UPDATE device_credentials SET revoked=true WHERE device_id='restore_device'",
+           "UPDATE device_credentials SET revoked=false WHERE device_id='restore_device'"},
+          {"UPDATE browser_sessions SET revoked=true WHERE id='restore_browser'",
+           "UPDATE browser_sessions SET revoked=false WHERE id='restore_browser'"}
+        ] do
       Postgrex.query!(Postgres.pool(c.db), change, [])
+
       assert {:error, :missing_or_changed_post_cut_point_facts} =
-               F.run_owned(fn -> Recovery.reconcile(c.db, inventory.bytes, inventory.digest, proof) end)
+               F.run_owned(fn ->
+                 Recovery.reconcile(c.db, inventory.bytes, inventory.digest, proof)
+               end)
+
       Postgrex.query!(Postgres.pool(c.db), restore, [])
     end
 
     Postgrex.query!(Postgres.pool(c.db), "SELECT nextval('acquisition_facts_ordinal_seq')", [])
+
     assert {:error, :missing_or_changed_post_cut_point_facts} =
-             F.run_owned(fn -> Recovery.reconcile(c.db, inventory.bytes, inventory.digest, proof) end)
+             F.run_owned(fn ->
+               Recovery.reconcile(c.db, inventory.bytes, inventory.digest, proof)
+             end)
+
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
   end
 
@@ -63,19 +89,19 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     c = F.context(root)
     assert {:ok, :ok} = Postgres.migrate(c.db, @uuid)
 
-    assert {:error, :incompatible_deployment} =
+    assert {:error, {:rejected, :incompatible_deployment}} =
              Postgres.migrate(c.db, "00000000-0000-4000-8000-000000000003")
 
     assert_raise Postgrex.Error, fn ->
-      AcquisitionSessions.rows(
-        c.db,
+      Postgrex.query!(
+        Postgres.pool(c.db),
         "UPDATE deployment_identity SET deployment_uuid='00000000-0000-4000-8000-000000000003'",
         []
       )
     end
 
-    AcquisitionSessions.rows(c.db, "DROP INDEX one_active_profile", [])
-    assert {:error, :schema_drift} = Postgres.migrate(c.db, @uuid)
+    Postgrex.query!(Postgres.pool(c.db), "DROP INDEX one_active_profile", [])
+    assert {:error, {:rejected, :schema_drift}} = Postgres.migrate(c.db, @uuid)
   end
 
   test "unexpected existing tables are refused without changing retained rows", %{tmp_dir: root} do
@@ -100,7 +126,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
 
     expected = Postgrex.query!(Postgres.pool(c.db), tables, []).rows
 
-    assert {:error, :incompatible_schema} = Postgres.migrate(c.db, @uuid)
+    assert {:error, {:rejected, :incompatible_schema}} = Postgres.migrate(c.db, @uuid)
     assert Postgrex.query!(Postgres.pool(c.db), tables, []).rows == expected
 
     assert Postgrex.query!(
@@ -126,22 +152,26 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
       )
 
     assert_raise Postgrex.Error, fn ->
-      AcquisitionSessions.rows(
-        c.db,
+      Postgrex.query!(
+        Postgres.pool(c.db),
         "UPDATE stream_attempts SET receipt='{}'::jsonb WHERE fence=$1",
         [attempt.fence]
       )
     end
 
     assert_raise Postgrex.Error, fn ->
-      AcquisitionSessions.rows(c.db, "UPDATE acquisition_sessions SET boot='other' WHERE id=$1", [
-        bind.id
-      ])
+      Postgrex.query!(
+        Postgres.pool(c.db),
+        "UPDATE acquisition_sessions SET boot='other' WHERE id=$1",
+        [
+          bind.id
+        ]
+      )
     end
 
     assert_raise Postgrex.Error, fn ->
-      AcquisitionSessions.rows(
-        c.db,
+      Postgrex.query!(
+        Postgres.pool(c.db),
         "UPDATE acquisitions SET profile='paired_exam',source_kind='device' WHERE id=$1",
         [bind.id]
       )
@@ -350,11 +380,11 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
     {:ok, later} = inventory(c)
 
     schema = "older_test_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-    AcquisitionSessions.rows(c.db, "CREATE SCHEMA " <> schema, [])
+    Postgrex.query!(Postgres.pool(c.db), "CREATE SCHEMA " <> schema, [])
 
     on_exit(fn ->
       {:ok, cleanup} = Postgres.start_link(url: System.fetch_env!("DATABASE_URL"))
-      Postgrex.query!(Postgres.pool(cleanup), "DROP SCHEMA " <> schema <> " CASCADE", [])
+      Postgrex.query!(cleanup, "DROP SCHEMA " <> schema <> " CASCADE", [])
       GenServer.stop(cleanup)
     end)
 
@@ -366,6 +396,7 @@ defmodule MedFabric.Exam.SchemaRecoveryIntegrationTest do
         )
       )
 
+    old = Postgres.bootstrap(old, schema)
     {:ok, :ok} = Postgres.migrate(old, @uuid)
 
     {:ok, :ok} =

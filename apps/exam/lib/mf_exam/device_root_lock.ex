@@ -106,55 +106,78 @@ defmodule MedFabric.Exam.DeviceRootLock do
          path = Path.join(root, "capture-service.lock"),
          {:ok, guardian, guardian_ref, port, guardian_token} <-
            RootLock.prepare(path) do
-      with true <- EffectiveUID.resolve() == {:ok, uid},
-           true <- Filesystem.root_identity(root) == {:ok, root_identity},
-           :ok <- Filesystem.trusted_path(root, uid),
-           {:ok, ^lock_identity} <- Filesystem.secure_file_identity(path, uid),
-           :ok <- Filesystem.identity(root, uuid, uid),
-           {:ok, marker_identity} <- Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) do
-        :ok = RootLock.activate(guardian, guardian_ref, guardian_token)
-
-        {:ok,
-         %{
-           guardian: guardian,
-           guardian_ref: guardian_ref,
-           guardian_token: guardian_token,
-           consumers: %{},
-           unsafe_consumer: false,
-           root: root,
-           uuid: uuid,
-           uid: uid,
-           root_identity: root_identity,
-           lock_identity: lock_identity,
-           marker_identity: marker_identity,
-           port: port,
-           token: make_ref(),
-           gates: %{},
-           openings: %{},
-           handoffs: %{},
-           maintenance: nil,
-           reconciled: false,
-           last_maintenance: nil,
-           connections: %{},
-           sessions: %{},
-           latest: %{},
-           allocation_epoch: 0,
-           resources: %{},
-           jobs: %{},
-           playbacks: %{},
-           quotas: budgets
-         }}
-      else
-        error ->
-          RootLock.cancel(guardian, guardian_token)
-          case error do
-            {:error, reason} -> {:stop, reason}
-            _ -> {:stop, :untrusted_artifact_root}
-          end
-      end
+      initialize_owned_root(
+        root,
+        uuid,
+        uid,
+        root_identity,
+        lock_identity,
+        budgets,
+        {guardian, guardian_ref, port, guardian_token}
+      )
     else
       {:error, reason} -> {:stop, reason}
-      _ -> {:stop, :root_lock_unavailable}
+    end
+  end
+
+  defp initialize_owned_root(
+         root,
+         uuid,
+         uid,
+         root_identity,
+         lock_identity,
+         budgets,
+         {guardian, guardian_ref, port, guardian_token}
+       ) do
+    path = Path.join(root, "capture-service.lock")
+
+    with true <- EffectiveUID.resolve() == {:ok, uid},
+         true <- Filesystem.root_identity(root) == {:ok, root_identity},
+         :ok <- Filesystem.trusted_path(root, uid),
+         {:ok, ^lock_identity} <- Filesystem.secure_file_identity(path, uid),
+         :ok <- Filesystem.identity(root, uuid, uid),
+         {:ok, marker_identity} <-
+           Filesystem.secure_file_identity(Path.join(root, "deployment-v4.json"), uid) do
+      :ok = RootLock.activate(guardian, guardian_ref, guardian_token)
+
+      {:ok,
+       %{
+         guardian: guardian,
+         guardian_ref: guardian_ref,
+         guardian_token: guardian_token,
+         consumers: %{},
+         unsafe_consumer: false,
+         root: root,
+         uuid: uuid,
+         uid: uid,
+         root_identity: root_identity,
+         lock_identity: lock_identity,
+         marker_identity: marker_identity,
+         port: port,
+         token: make_ref(),
+         gates: %{},
+         openings: %{},
+         handoffs: %{},
+         maintenance: nil,
+         reconciled: false,
+         last_maintenance: nil,
+         connections: %{},
+         sessions: %{},
+         latest: %{},
+         allocation_epoch: 0,
+         resources: %{},
+         jobs: %{},
+         playbacks: %{},
+         quotas: budgets
+       }}
+    else
+      error ->
+        RootLock.cancel(guardian, guardian_token)
+
+        case error do
+          {:error, reason} -> {:stop, reason}
+          _ -> {:stop, :untrusted_artifact_root}
+        end
     end
   end
 

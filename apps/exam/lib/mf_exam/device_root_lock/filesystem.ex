@@ -49,25 +49,40 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
   def ensure_lock_file(root, uid) do
     path = Path.join(root, "capture-service.lock")
 
-    result = case File.lstat(path) do
-      {:error, :enoent} ->
-        case :file.open(path, [:write, :raw, :binary, :exclusive]) do
-          {:ok, fd} ->
-            result = with :ok <- File.chmod(path, 0o600), do: :file.sync(fd)
-            case :file.close(fd) do
-              :ok -> result
-              _ -> System.halt(1)
-            end
-          {:error, :eexist} -> :ok
-          {:error, _} = error -> error
-        end
-      {:ok, _} -> :ok
-      _ -> {:error, :untrusted_lock_file}
-    end
+    result =
+      case File.lstat(path) do
+        {:error, :enoent} ->
+          create_lock_file(path)
+
+        {:ok, _} ->
+          :ok
+
+        _ ->
+          {:error, :untrusted_lock_file}
+      end
 
     with :ok <- result,
          {:ok, identity} <- secure_file_identity(path, uid),
-         :ok <- MedEx.Storage.File.sync_directory(root), do: {:ok, identity}
+         :ok <- MedEx.Storage.File.sync_directory(root),
+         do: {:ok, identity}
+  end
+
+  defp create_lock_file(path) do
+    case :file.open(path, [:write, :raw, :binary, :exclusive]) do
+      {:ok, fd} ->
+        result = with :ok <- File.chmod(path, 0o600), do: :file.sync(fd)
+
+        case :file.close(fd) do
+          :ok -> result
+          _ -> System.halt(1)
+        end
+
+      {:error, :eexist} ->
+        :ok
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   def secure_file_identity(path, uid) do
@@ -123,16 +138,23 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
       {:error, :enoent} ->
         if File.ls(root) == {:ok, ["capture-service.lock"]} do
           MedEx.Storage.File.install_immutable(root, Path.basename(path), bytes,
-            namespace: :manifest, max_bytes: 1024)
+            namespace: :manifest,
+            max_bytes: 1024
+          )
         else
           {:error, :unmarked_artifact_namespace}
         end
+
       {:ok, _} ->
         with :ok <- verify_identity(root, uuid, uid) do
           MedEx.Storage.File.install_immutable(root, Path.basename(path), bytes,
-            namespace: :manifest, max_bytes: 1024)
+            namespace: :manifest,
+            max_bytes: 1024
+          )
         end
-      _ -> {:error, :artifact_identity_mismatch}
+
+      _ ->
+        {:error, :artifact_identity_mismatch}
     end
   end
 
