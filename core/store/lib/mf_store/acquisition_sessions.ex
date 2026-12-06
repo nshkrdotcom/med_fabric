@@ -58,12 +58,19 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defdelegate accept_final(db, bind, final, clock), to: Settlement
   @doc "Freeze the bounded finalization input inside the settlement transaction."
   defdelegate freeze(tx, s), to: Settlement
+  @doc "Arm the exact due settlement run before starting work."
   defdelegate begin_settlement_work(db, id, run_id), to: Settlement
+  @doc "Read back the current exact work token under writable policy."
   defdelegate confirm_settlement_work(db, id, run_id), to: Settlement
+  @doc "Assert that the locked acquisition still has the expected work token."
   defdelegate assert_run!(tx, id, run_id), to: Settlement
+  @doc "Read the exact frozen input for this armed run before its deadline."
   defdelegate begin_verification(db, id, run_id, deadline), to: Settlement
+  @doc "Complete a positively retired run under its exact work token."
   defdelegate finish_settlement_work(db, id, run_id, result), to: Settlement
+  @doc "Check for armed runs that require cold reconciliation."
   defdelegate stranded_runs?(db), to: Settlement
+  @doc "Normalize interrupted runs after cold physical reconciliation."
   defdelegate recover_interrupted_runs(db), to: Settlement
   @doc "Request verification again for the expected frozen digest."
   defdelegate retry_verification(db, enc, id, actor, expected_digest), to: Settlement
@@ -123,25 +130,42 @@ defmodule MedFabric.Store.AcquisitionSessions do
     write(db, fn tx ->
       authorize_browser!(tx, session, enc, actor, :patient, :read, :share)
 
-      case rows(tx, """
-        SELECT a.id,a.state,a.disposition,m.digest,
-               COALESCE((SELECT jsonb_agg(jsonb_build_object(
-                 'attempt', t.number, 'durable_sample', t.receipt->>'durable_sample',
-                 'durable_sequence', t.receipt->>'durable_sequence') ORDER BY t.number)
-                 FROM stream_attempts t WHERE t.acquisition_id=a.id AND t.receipt IS NOT NULL), '[]'::jsonb)
-        FROM acquisitions a
-        LEFT JOIN acquisition_manifests m ON m.acquisition_id=a.id
-        WHERE a.encounter_id=$1 AND a.principal=$2 AND a.source_kind='browser'
-        ORDER BY (a.state IN ('reserved','capturing','settlement_pending','finalizing','verification_blocked')) DESC,
-                 a.created_at DESC,a.id DESC LIMIT 1
-        """, [enc, actor]) do
-        [] -> %{acquisition: nil, active: false}
+      case rows(
+             tx,
+             """
+             SELECT a.id,a.state,a.disposition,m.digest,
+                    COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                      'attempt', t.number, 'durable_sample', t.receipt->>'durable_sample',
+                      'durable_sequence', t.receipt->>'durable_sequence') ORDER BY t.number)
+                      FROM stream_attempts t WHERE t.acquisition_id=a.id AND t.receipt IS NOT NULL), '[]'::jsonb)
+             FROM acquisitions a
+             LEFT JOIN acquisition_manifests m ON m.acquisition_id=a.id
+             WHERE a.encounter_id=$1 AND a.principal=$2 AND a.source_kind='browser'
+             ORDER BY (a.state IN ('reserved','capturing','settlement_pending','finalizing','verification_blocked')) DESC,
+                      a.created_at DESC,a.id DESC LIMIT 1
+             """,
+             [enc, actor]
+           ) do
+        [] ->
+          %{acquisition: nil, active: false}
+
         [[id, state, disposition, digest, prefixes]] ->
           %{
-            acquisition: id, state: state, disposition: disposition,
-            active: state in ["reserved", "capturing", "settlement_pending", "finalizing", "verification_blocked"],
-            digest: digest, committed_prefixes: prefixes,
-            unsent_tail: if(disposition in ["finished", "no_evidence"], do: "none", else: "unknown")
+            acquisition: id,
+            state: state,
+            disposition: disposition,
+            active:
+              state in [
+                "reserved",
+                "capturing",
+                "settlement_pending",
+                "finalizing",
+                "verification_blocked"
+              ],
+            digest: digest,
+            committed_prefixes: prefixes,
+            unsent_tail:
+              if(disposition in ["finished", "no_evidence"], do: "none", else: "unknown")
           }
       end
     end)
@@ -673,7 +697,11 @@ defmodule MedFabric.Store.AcquisitionSessions do
   end
 
   def writable!(tx) do
-    unless rows(tx, "SELECT recovery_state FROM deployment_identity WHERE singleton FOR SHARE", []) == [
+    unless rows(
+             tx,
+             "SELECT recovery_state FROM deployment_identity WHERE singleton FOR SHARE",
+             []
+           ) == [
              ["current"]
            ],
            do: abort(tx, :restore_reconciliation_required)

@@ -589,11 +589,13 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
   test "concurrent identical command keys return one authorized command", c do
     {:ok, bind} = AcquisitionSessions.admit(c.db, c.principal, F.hello())
     key = AcquisitionSessions.nonce()
+
     request = fn actor, request_id, gain ->
       DeviceCommands.request(c.db, "encounter", bind.id, actor, request_id, gain)
     end
 
     tasks = for _ <- 1..2, do: Task.async(fn -> request.("clinician", key, "half") end)
+
     assert [{:ok, %{id: id, state: "requested"}}, {:ok, %{id: id, state: "requested"}}] =
              Enum.map(tasks, &Task.await(&1, 10_000))
 

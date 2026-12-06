@@ -76,23 +76,34 @@ defmodule MedFabric.ExamWeb.ExamLive do
        ), do: event(event, params, socket), else: {:noreply, redirect(socket, to: "/")}
   end
 
-  defp event("pulse", %{"value" => value, "request_id" => request}, %{assigns: %{role: :clinician} = a} = socket)
+  defp event(
+         "pulse",
+         %{"value" => value, "request_id" => request},
+         %{assigns: %{role: :clinician} = a} = socket
+       )
        when is_binary(value) and byte_size(value) <= 20 do
-    result = case Integer.parse(value) do
-      {n, ""} -> Exam.pulse(a.encounter, a.actor, request, n)
-      _ -> {:error, :invalid_value}
-    end
+    result =
+      case Integer.parse(value) do
+        {n, ""} -> Exam.pulse(a.encounter, a.actor, request, n)
+        _ -> {:error, :invalid_value}
+      end
 
     status = if match?({:ok, _}, result), do: "saved", else: "unknown"
     {:reply, %{status: status}, refresh(socket)}
   end
 
-  defp event("pulse_status", %{"request_id" => request}, %{assigns: %{role: :clinician} = a} = socket) do
-    status = case Records.pulse_status(Context.reads(Exam.context()), a.encounter, a.actor, request) do
-      {:ok, :missing} -> "missing"
-      {:ok, %{id: _}} -> "saved"
-      _ -> "unknown"
-    end
+  defp event(
+         "pulse_status",
+         %{"request_id" => request},
+         %{assigns: %{role: :clinician} = a} = socket
+       ) do
+    status =
+      case Records.pulse_status(Context.reads(Exam.context()), a.encounter, a.actor, request) do
+        {:ok, :missing} -> "missing"
+        {:ok, %{id: _}} -> "saved"
+        _ -> "unknown"
+      end
+
     {:reply, %{status: status}, refresh(socket)}
   end
 

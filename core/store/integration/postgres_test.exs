@@ -4,7 +4,8 @@ defmodule MedFabric.Store.PostgresTest do
   # Each fixture owns its schema, deployment UUID and unnamed database pool.
   use ExUnit.Case, async: true
   alias MedFabric.Domain.{Evidence, Review}
-  alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres, Records}
+  alias MedFabric.Store.{AcquisitionSessions, Encounters, Postgres, Records, Recovery}
+  alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedFabric.Store.IntegrationFixture, as: F
 
   setup do
@@ -486,13 +487,14 @@ defmodule MedFabric.Store.PostgresTest do
       start_supervised!(
         {Postgres,
          url: proxy_url,
-         pool_size: 1,
+         pool_size: 2,
          parameters: [search_path: c.schema],
          after_connect_timeout: 5_000},
         id: :commit_drop_pool
       )
 
     db = Postgres.bootstrap(pool, c.schema)
+    assert_proxy_spare_connection(db)
     :atomics.put(drop_flag, 1, 1)
 
     assert {:error, :commit_unknown} =
@@ -510,6 +512,114 @@ defmodule MedFabric.Store.PostgresTest do
              Postgres.read(c.db, fn tx ->
                Postgrex.query!(tx, "SELECT id FROM commit_drop_probe", []).rows
              end)
+
+    assert_proxy_spare_connection(db)
+    assert_settlement_commit_drop(c, db, drop_flag)
+    assert_inhibit_commit_drop(c, db, drop_flag)
+  end
+
+  # Readback has no queue budget. Prove a second physical connection is
+  # available before dropping replies on the connection executing COMMIT.
+  defp assert_proxy_spare_connection(db) do
+    assert {:ok, :ok} =
+             Postgres.write(db, fn tx ->
+               first = Postgrex.query!(tx, "SELECT pg_backend_pid()", []).rows
+               assert {:ok, [[second, _, _, _]]} = await_reconnect(db, 40)
+               refute first == [[second]]
+               :ok
+             end)
+  end
+
+  defp assert_settlement_commit_drop(c, proxy_db, drop_flag) do
+    assert {:ok, bind} = S.admit(c.db, F.device(c.db), F.hello("plx_spot_check"))
+    id = bind.id
+    assert {:ok, _} = S.stop(c.db, "encounter", id, "clinician")
+    token = S.nonce()
+
+    add_check(c, "acquisitions", "test_no_arm", "settlement_run_id IS NULL")
+
+    assert {:error, {:rollback, :constraint, "23514"}} =
+             S.begin_settlement_work(proxy_db, id, token)
+
+    assert [["settlement_pending", nil, nil, 0, 0, true, nil, nil]] = settlement_image(c.db, id)
+    drop_check(c, "acquisitions", "test_no_arm")
+
+    :atomics.put(drop_flag, 1, 1)
+    assert {:error, :commit_unknown} = S.begin_settlement_work(proxy_db, id, token)
+    assert_receive :proxy_dropped_commit_reply, 3_000
+    assert {:ok, ^token} = S.confirm_settlement_work(c.db, id, token)
+    armed = ["settlement_pending", token, "work_started", 1, 0, true, nil, nil]
+    assert [^armed] = settlement_image(c.db, id)
+    assert_proxy_spare_connection(proxy_db)
+
+    add_check(c, "acquisitions", "test_no_capacity", "settlement_failure_class <> 'capacity'")
+    result = {:error, :verification_deadline}
+
+    assert {:error, {:rollback, :constraint, "23514"}} =
+             S.finish_settlement_work(proxy_db, id, token, result)
+
+    assert [^armed] = settlement_image(c.db, id)
+    drop_check(c, "acquisitions", "test_no_capacity")
+
+    :atomics.put(drop_flag, 1, 1)
+    # No worker was started. Exact readback proves the invocation-local
+    # postimage survived the actual driver's lost COMMIT reply in the caller.
+    assert {:ok, :retired_no_claim} = S.finish_settlement_work(proxy_db, id, token, result)
+    assert_receive :proxy_dropped_commit_reply, 3_000
+
+    assert [["settlement_pending", nil, "capacity", 0, 0, true, nil, nil]] =
+             settlement_image(c.db, id)
+
+    assert {:error, :settlement_run_changed} = S.finish_settlement_work(c.db, id, token, result)
+  end
+
+  defp settlement_image(db, id) do
+    S.rows(
+      db,
+      """
+      SELECT a.state, a.settlement_run_id, a.settlement_failure_class,
+             a.settlement_failures, a.verification_attempts, a.settlement_next_due_at IS NOT NULL,
+             f.freeze_id, m.digest
+      FROM acquisitions a
+      LEFT JOIN acquisition_frozen_inputs f ON f.acquisition_id = a.id
+      LEFT JOIN acquisition_manifests m ON m.acquisition_id = a.id
+      WHERE a.id = $1
+      """,
+      [id]
+    )
+  end
+
+  defp assert_inhibit_commit_drop(c, proxy_db, drop_flag) do
+    assert_proxy_spare_connection(proxy_db)
+    wrong_uuid = "00000000-0000-4000-8000-000000000000"
+    assert {:error, :restore_identity_conflict} = Recovery.block_integrity(proxy_db, wrong_uuid)
+    add_check(c, "deployment_identity", "test_no_inhibit", "recovery_state <> 'blocked'")
+
+    assert {:error, {:rollback, :constraint, "23514"}} =
+             Recovery.block_integrity(proxy_db, c.uuid)
+
+    assert {:error, :restore_identity_conflict} = Recovery.confirm_integrity_blocked(c.db, c.uuid)
+    drop_check(c, "deployment_identity", "test_no_inhibit")
+
+    :atomics.put(drop_flag, 1, 1)
+    assert {:error, :commit_unknown} = Recovery.block_integrity(proxy_db, c.uuid)
+    assert_receive :proxy_dropped_commit_reply, 3_000
+    assert {:ok, :ok} = Recovery.confirm_integrity_blocked(c.db, c.uuid)
+
+    assert {:error, :restore_identity_conflict} =
+             Recovery.confirm_integrity_blocked(c.db, wrong_uuid)
+  end
+
+  defp add_check(c, table, name, check) do
+    Postgrex.query!(
+      Postgres.pool(c.db),
+      "ALTER TABLE #{table} ADD CONSTRAINT #{name} CHECK (#{check})",
+      []
+    )
+  end
+
+  defp drop_check(c, table, name) do
+    Postgrex.query!(Postgres.pool(c.db), "ALTER TABLE #{table} DROP CONSTRAINT #{name}", [])
   end
 
   test "concurrent DML and FK operations across encounter-first lock graph never deadlock", c do
@@ -571,12 +681,11 @@ defmodule MedFabric.Store.PostgresTest do
   defp proxy_c2s(client, server, drop_flag, parent) do
     case :gen_tcp.recv(client, 0) do
       {:ok, data} ->
-        :ok = :gen_tcp.send(server, data)
-
         if :atomics.get(drop_flag, 1) == 1 and :binary.match(data, "COMMIT") != :nomatch do
           :atomics.put(drop_flag, 1, 2)
         end
 
+        :ok = :gen_tcp.send(server, data)
         proxy_c2s(client, server, drop_flag, parent)
 
       _ ->

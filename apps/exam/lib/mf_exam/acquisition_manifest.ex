@@ -72,12 +72,20 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   # unclassified, and therefore cannot clear a different run.
   defp confirm_armed_run(context, id, run_id) do
     case S.confirm_settlement_work(Context.effects(context), id, run_id) do
-      {:ok, ^run_id} -> :ok
-      {:error, {:not_submitted, :unavailable}} -> {:error, :settlement_reservation_unconfirmed}
+      {:ok, ^run_id} ->
+        :ok
+
+      {:error, {:not_submitted, :unavailable}} ->
+        {:error, :settlement_reservation_unconfirmed}
+
       {:error, {:rollback, kind, _}} when kind in [:contention, :cancelled] ->
         {:error, :settlement_reservation_unconfirmed}
-      {:error, :commit_unknown} -> {:error, :settlement_reservation_unconfirmed}
-      error -> error
+
+      {:error, :commit_unknown} ->
+        {:error, :settlement_reservation_unconfirmed}
+
+      error ->
+        error
     end
   end
 

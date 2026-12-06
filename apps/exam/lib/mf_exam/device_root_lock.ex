@@ -420,14 +420,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call({:verification_retired, id, owner}, _, s) do
-    tracked =
-      Map.has_key?(s.consumers, owner) or
-        Enum.any?(s.scopes, fn {_, v} -> v.owner == owner end) or
-        Enum.any?(s.gates, fn {_, v} -> v.owner == owner end) or
-        Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
-        Enum.any?(s.openings, fn {_, v} -> v.owner == owner or v.caller == owner end)
+    retired =
+      is_nil(s.jobs[id]) and not Map.has_key?(s.consumers, owner) and
+        not verification_obligations?(s, owner) and not Process.alive?(owner)
 
-    {:reply, is_nil(s.jobs[id]) and not tracked and not Process.alive?(owner), s}
+    {:reply, retired, s}
   end
 
   def handle_call({:acquire_playback, token, deadline}, {owner, _}, s) do
@@ -448,26 +445,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def handle_call({:verification_done, id}, {owner, _}, s) do
     case s.jobs[id] do
       %{owner: ^owner, ref: ref} ->
-        obligations =
-          Enum.any?(s.scopes, fn {_, v} -> v.owner == owner end) or
-            Enum.any?(s.gates, fn {_, v} -> v.owner == owner end) or
-            Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
-            Enum.any?(s.openings, fn {_, v} -> v.owner == owner or v.caller == owner end)
-
-        if obligations do
-          {:reply, {:error, :verification_cleanup_unknown}, s}
-        else
-          Process.demonitor(ref, [:flush])
-          if consumer_ref = s.consumers[owner], do: Process.demonitor(consumer_ref, [:flush])
-
-          {:reply, :ok,
-           %{
-             s
-             | jobs: Map.delete(s.jobs, id),
-               consumers: Map.delete(s.consumers, owner),
-               allocation_epoch: s.allocation_epoch + 1
-           }}
-        end
+        retire_verification_slot(s, id, owner, ref)
 
       _ ->
         {:reply, {:error, :verification_owner_required}, s}
@@ -1291,6 +1269,30 @@ defmodule MedFabric.Exam.DeviceRootLock do
       Filesystem.secure_file_identity(Path.join(s.root, "deployment-v4.json"), s.uid) ==
         {:ok, s.marker_identity} and
       Filesystem.verify_identity(s.root, s.uuid, s.uid) == :ok
+  end
+
+  defp verification_obligations?(s, owner) do
+    Enum.any?(s.scopes, fn {_, v} -> v.owner == owner end) or
+      Enum.any?(s.gates, fn {_, v} -> v.owner == owner end) or
+      Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
+      Enum.any?(s.openings, fn {_, v} -> v.owner == owner or v.caller == owner end)
+  end
+
+  defp retire_verification_slot(s, id, owner, ref) do
+    if verification_obligations?(s, owner) do
+      {:reply, {:error, :verification_cleanup_unknown}, s}
+    else
+      Process.demonitor(ref, [:flush])
+      if consumer_ref = s.consumers[owner], do: Process.demonitor(consumer_ref, [:flush])
+
+      {:reply, :ok,
+       %{
+         s
+         | jobs: Map.delete(s.jobs, id),
+           consumers: Map.delete(s.consumers, owner),
+           allocation_epoch: s.allocation_epoch + 1
+       }}
+    end
   end
 
   # A live BEAM caller can be waiting for at most its latest synchronous

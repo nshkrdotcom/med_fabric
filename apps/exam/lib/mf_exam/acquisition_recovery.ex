@@ -335,6 +335,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
       try do
         with {:ok, uuid} <- GenServer.call(context.root_owner, :deployment_identity, 1_000) do
           db = Context.urgent(context)
+
           case Recovery.block_integrity(db, uuid) do
             {:ok, %{deployment_uuid: ^uuid}} -> Recovery.confirm_integrity_blocked(db, uuid)
             {:error, :commit_unknown} -> Recovery.confirm_integrity_blocked(db, uuid)

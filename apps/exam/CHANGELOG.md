@@ -2,8 +2,8 @@
 
 ## [0.6.1] - 2026-12-06
 
-- Preserve retired finalizer state across failed due-row polling; require exact
-  work-arm readback before launching after an unknown commit outcome.
+- Preserve retired finalizer state across failed due-row polling; stop for
+  cold recovery when the work-arm commit outcome is unknown.
 - Qualification of this candidate is pending; prior results do not qualify it.
 
 ## [0.6.0] - 2026-12-05

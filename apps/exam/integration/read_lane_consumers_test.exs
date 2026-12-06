@@ -87,6 +87,7 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
     # Suspend the actual autonomous workers, not their supervisor. Resume
     # them before the registered application cleanup stops the runtime.
     for pid <- workers, do: :ok = :sys.suspend(pid)
+
     on_exit(fn ->
       for pid <- workers, Process.alive?(pid), do: :ok = :sys.resume(pid)
     end)
@@ -133,9 +134,10 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
     assert closed.assigns.opened_evidence == %{}
   end
 
-  test "real LiveView callbacks, proxy membership and PubSub refresh use the ordinary pool despite urgent/effect pressure", %{
-    context: c
-  } do
+  test "real LiveView callbacks, proxy membership and PubSub refresh use the ordinary pool despite urgent/effect pressure",
+       %{
+         context: c
+       } do
     with_saturated_other_lanes(c, fn ->
       {_sockets, events} =
         traced([], fn ->
@@ -190,14 +192,15 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
     end)
 
     # A clinical mutation still enters the original managed control lane.
-    {result, events} = traced([], fn -> Exam.pulse("encounter", "clinician", "pulse_77", 77, c) end)
+    {result, events} =
+      traced([], fn -> Exam.pulse("encounter", "clinician", "pulse_77", 77, c) end)
+
     assert {:ok, _} = result
 
     assert Enum.any?(
              calls(events, Postgres, :write),
              fn [db, _, _] -> match?(%Postgres{lane: :ordinary, pool: Exam.Database}, db) end
            )
-
   end
 
   test "actual Talkback join renewal peer signaling and revocation retain read routing", %{

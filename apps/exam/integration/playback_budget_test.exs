@@ -135,7 +135,9 @@ defmodule MedFabric.Exam.PlaybackBudgetTest do
     assert {:error, :playback_busy} =
              read(c, bind.id, digest, segment, fn _, _, _ -> flunk("unadmitted read") end)
 
-    assert {:ok, [[1]]} = Postgres.read(c.urgent_db, fn tx -> Postgrex.query!(tx, "SELECT 1", []).rows end)
+    assert {:ok, [[1]]} =
+             Postgres.read(c.urgent_db, fn tx -> Postgrex.query!(tx, "SELECT 1", []).rows end)
+
     send(first_pid, :handoff)
     send(second_pid, :handoff)
     assert {:ok, {_, _, ^raw}} = Task.await(first)
@@ -167,12 +169,21 @@ defmodule MedFabric.Exam.PlaybackBudgetTest do
       assert Records.member?(reads, "encounter", "clinician", :clinician)
       assert {:ok, _} = Records.list(reads, "encounter", "clinician")
       assert is_list(DeviceSessions.list(reads))
-      assert {:ok, remaining} = Encounters.authority_remaining(reads,
-        "patient_session", "encounter", "patient", :patient)
+
+      assert {:ok, remaining} =
+               Encounters.authority_remaining(
+                 reads,
+                 "patient_session",
+                 "encounter",
+                 "patient",
+                 :patient
+               )
+
       assert remaining > 0
       old_lab = Application.get_env(:mf_exam, :lab)
       Application.delete_env(:mf_exam, :lab)
       true = Process.register(Postgres.pool(c.db), MedFabric.Exam.Database)
+
       try do
         assert MedFabric.Exam.member?("encounter", "clinician", :clinician)
         refute MedFabric.Exam.member?("encounter", "patient", :clinician)

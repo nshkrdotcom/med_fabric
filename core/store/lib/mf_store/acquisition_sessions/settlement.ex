@@ -310,6 +310,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   def confirm_settlement_work(db, id, run_id) do
     S.settlement(db, id, fn tx, s ->
       S.writable!(tx)
+
       unless s.state in ["settlement_pending", "finalizing"],
         do: S.abort(tx, :settlement_not_pending)
 
@@ -451,8 +452,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   defp confirm_retired(db, id, [[_, nil | _]] = expected) do
     case S.settlement(db, id, fn tx, _ ->
            S.writable!(tx)
-           unless retirement_postimage(tx, id) == expected, do: S.abort(tx, :commit_unknown)
-           :retired_no_claim
+           confirm_retirement_postimage!(tx, id, expected)
          end) do
       {:ok, :retired_no_claim} = outcome -> outcome
       {:error, :durability_policy_violation} = error -> error
@@ -461,6 +461,11 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   end
 
   defp confirm_retired(_db, _id, _expected), do: {:error, :commit_unknown}
+
+  defp confirm_retirement_postimage!(tx, id, expected) do
+    unless retirement_postimage(tx, id) == expected, do: S.abort(tx, :commit_unknown)
+    :retired_no_claim
+  end
 
   # Promotion clears the token in its own transaction. Confirm the exact
   # accepted candidate, not the historical identity of the promoting run.
@@ -475,6 +480,14 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   defp finish_retired_run!(tx, %{state: "sealed"}, _run_id, _result),
     do: S.abort(tx, :unconfirmed_settlement_result)
 
+  defp finish_retired_run!(tx, s, run_id, result) do
+    assert_run!(tx, s.id, run_id)
+
+    if failed_terminal?(tx, s.id),
+      do: block_failed_terminal!(tx, s.id, run_id),
+      else: finish_run!(tx, s, run_id, result)
+  end
+
   defp sealed_candidate?(tx, id, digest) do
     S.rows(
       tx,
@@ -486,14 +499,6 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
         "AND m.body->>'frozen_digest'=f.digest",
       [id]
     ) == [[digest]]
-  end
-
-  defp finish_retired_run!(tx, s, run_id, result) do
-    assert_run!(tx, s.id, run_id)
-
-    if failed_terminal?(tx, s.id),
-      do: block_failed_terminal!(tx, s.id, run_id),
-      else: finish_run!(tx, s, run_id, result)
   end
 
   defp finish_run!(tx, s, run_id, {:error, reason})
@@ -508,11 +513,11 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
               :database_unavailable
             ] do
     unless S.rows(
-      tx,
-      "UPDATE acquisitions SET settlement_run_id=NULL,settlement_failures=0," <>
-        "settlement_failure_class='capacity',settlement_next_due_at=clock_timestamp()+interval '15 seconds' WHERE id=$1 AND settlement_run_id=$2 RETURNING id",
-      [s.id, run_id]
-    ) == [[s.id]], do: S.abort(tx, :settlement_run_changed)
+             tx,
+             "UPDATE acquisitions SET settlement_run_id=NULL,settlement_failures=0," <>
+               "settlement_failure_class='capacity',settlement_next_due_at=clock_timestamp()+interval '15 seconds' WHERE id=$1 AND settlement_run_id=$2 RETURNING id",
+             [s.id, run_id]
+           ) == [[s.id]], do: S.abort(tx, :settlement_run_changed)
 
     :ok
   end
@@ -520,14 +525,14 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   defp finish_run!(tx, %{state: "finalizing"} = s, run_id, {:error, reason})
        when reason in [:manifest_capacity, :snapshot_capacity] do
     unless S.rows(
-      tx,
-      "UPDATE acquisitions SET settlement_run_id=NULL,settlement_failures=0," <>
-        "verification_attempts=LEAST(2,verification_attempts+1)," <>
-        "state=CASE WHEN verification_attempts>=1 THEN 'verification_blocked' ELSE state END," <>
-        "settlement_failure_class='repairable',blocked_reason=$2," <>
-        "settlement_next_due_at=CASE WHEN verification_attempts>=1 THEN NULL ELSE clock_timestamp()+interval '60 seconds' END WHERE id=$1 AND settlement_run_id=$3 RETURNING id",
-      [s.id, bounded_reason(reason), run_id]
-    ) == [[s.id]], do: S.abort(tx, :settlement_run_changed)
+             tx,
+             "UPDATE acquisitions SET settlement_run_id=NULL,settlement_failures=0," <>
+               "verification_attempts=LEAST(2,verification_attempts+1)," <>
+               "state=CASE WHEN verification_attempts>=1 THEN 'verification_blocked' ELSE state END," <>
+               "settlement_failure_class='repairable',blocked_reason=$2," <>
+               "settlement_next_due_at=CASE WHEN verification_attempts>=1 THEN NULL ELSE clock_timestamp()+interval '60 seconds' END WHERE id=$1 AND settlement_run_id=$3 RETURNING id",
+             [s.id, bounded_reason(reason), run_id]
+           ) == [[s.id]], do: S.abort(tx, :settlement_run_changed)
 
     :ok
   end
@@ -552,11 +557,11 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
 
   defp finish_run!(tx, s, run_id, {:error, reason}) do
     unless S.rows(
-      tx,
-      "UPDATE acquisitions SET state='integrity_blocked',blocked_reason=$2," <>
-        "settlement_run_id=NULL,settlement_next_due_at=NULL,settlement_failure_class='integrity' WHERE id=$1 AND settlement_run_id=$3 RETURNING id",
-      [s.id, bounded_reason(reason), run_id]
-    ) == [[s.id]], do: S.abort(tx, :settlement_run_changed)
+             tx,
+             "UPDATE acquisitions SET state='integrity_blocked',blocked_reason=$2," <>
+               "settlement_run_id=NULL,settlement_next_due_at=NULL,settlement_failure_class='integrity' WHERE id=$1 AND settlement_run_id=$3 RETURNING id",
+             [s.id, bounded_reason(reason), run_id]
+           ) == [[s.id]], do: S.abort(tx, :settlement_run_changed)
 
     :ok
   end
@@ -594,12 +599,12 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
       block_failed_terminal!(tx, id, token)
     else
       unless S.rows(
-        tx,
-        "UPDATE acquisitions SET settlement_run_id=NULL," <>
-          "settlement_failure_class=CASE WHEN settlement_failures>=3 THEN 'operator_retry_required' ELSE 'interrupted_worker' END," <>
-          "settlement_next_due_at=CASE WHEN settlement_failures>=3 THEN NULL WHEN settlement_failures=1 THEN clock_timestamp()+interval '15 seconds' ELSE clock_timestamp()+interval '60 seconds' END WHERE id=$1 AND settlement_run_id=$2 RETURNING id",
-        [id, token]
-      ) == [[id]], do: S.abort(tx, :settlement_run_changed)
+               tx,
+               "UPDATE acquisitions SET settlement_run_id=NULL," <>
+                 "settlement_failure_class=CASE WHEN settlement_failures>=3 THEN 'operator_retry_required' ELSE 'interrupted_worker' END," <>
+                 "settlement_next_due_at=CASE WHEN settlement_failures>=3 THEN NULL WHEN settlement_failures=1 THEN clock_timestamp()+interval '15 seconds' ELSE clock_timestamp()+interval '60 seconds' END WHERE id=$1 AND settlement_run_id=$2 RETURNING id",
+               [id, token]
+             ) == [[id]], do: S.abort(tx, :settlement_run_changed)
     end
 
     :ok
@@ -649,8 +654,11 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   defp retry_locked!(tx, %{state: "verification_blocked"} = s, digest)
        when is_binary(digest) do
     unless not is_nil(s.frozen_at) and
-             S.rows(tx, "SELECT digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [s.id]) ==
-               [[digest]], do: S.abort(tx, :retry_denied)
+             S.rows(tx, "SELECT digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [
+               s.id
+             ]) ==
+               [[digest]],
+           do: S.abort(tx, :retry_denied)
 
     unless S.rows(
              tx,
@@ -666,14 +674,24 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
 
   defp retry_locked!(tx, %{state: phase} = s, {:parked, phase, freeze})
        when phase in ["settlement_pending", "finalizing"] do
-    frozen = S.rows(tx, "SELECT freeze_id,digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [s.id])
+    frozen =
+      S.rows(
+        tx,
+        "SELECT freeze_id,digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
+        [s.id]
+      )
 
     exact =
       case {phase, freeze, frozen, s.frozen_at} do
-        {"settlement_pending", :no_frozen_input, [], nil} -> true
+        {"settlement_pending", :no_frozen_input, [], nil} ->
+          true
+
         {"finalizing", {freeze_id, digest}, [[freeze_id, digest]], at}
-        when is_binary(freeze_id) and is_binary(digest) and not is_nil(at) -> true
-        _ -> false
+        when is_binary(freeze_id) and is_binary(digest) and not is_nil(at) ->
+          true
+
+        _ ->
+          false
       end
 
     unless exact, do: S.abort(tx, :retry_denied)
@@ -700,38 +718,26 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
     # These immutable terms need no database lock. Keep their potentially
     # large canonical encodings outside the bounded control transaction.
     with :ok <- validate_promotion_digests(proof) do
-      case S.settlement(db, id, fn tx, s ->
-             promote_locked(tx, s, id, proof, deadline)
-           end) do
-        {:error, :commit_unknown} -> confirm_promoted(db, id, proof)
-        result -> result
-      end
+      submit_promotion(db, id, proof, deadline)
     end
   end
 
-  # Readback only: never run promote_locked again after an unknown commit,
-  # and never extend the original admission deadline to submit another effect.
+  defp submit_promotion(db, id, proof, deadline) do
+    case S.settlement(db, id, fn tx, s -> promote_locked(tx, s, id, proof, deadline) end) do
+      {:error, :commit_unknown} -> confirm_promoted(db, id, proof)
+      result -> result
+    end
+  end
+
+  # Readback only: never submit another effect after an unknown commit.
   defp confirm_promoted(db, id, proof) do
     result =
       S.settlement(db, id, fn tx, s ->
         S.writable!(tx)
+        assert_promotion_root!(tx, proof)
 
-        case RootAuthority.check(proof.root_owner, proof.root, %{
-               root: proof.root,
-               token: proof.root_token
-             }) do
-          :ok -> :ok
-          _ -> S.abort(tx, :root_ownership_lost)
-        end
-
-        unless s.state == "sealed" and sealed_candidate?(tx, id, proof.digest) and
-                 S.rows(
-                   tx,
-                   "SELECT digest FROM acquisition_manifests WHERE acquisition_id=$1 " <>
-                     "AND freeze_id=$2 AND frozen_digest=$3 AND body=$4::jsonb",
-                   [id, proof.freeze_id, proof.frozen_digest, proof.manifest]
-                 ) == [[proof.digest]] and
-                 not failed_terminal?(tx, id), do: S.abort(tx, :commit_unknown)
+        unless s.state == "sealed" and exact_sealed_manifest?(tx, id, proof),
+          do: S.abort(tx, :commit_unknown)
 
         proof.digest
       end)
@@ -741,6 +747,16 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
       {:error, :durability_policy_violation} = error -> error
       _ -> {:error, :commit_unknown}
     end
+  end
+
+  defp exact_sealed_manifest?(tx, id, proof) do
+    sealed_candidate?(tx, id, proof.digest) and not failed_terminal?(tx, id) and
+      S.rows(
+        tx,
+        "SELECT digest FROM acquisition_manifests WHERE acquisition_id=$1 " <>
+          "AND freeze_id=$2 AND frozen_digest=$3 AND body=$4::jsonb",
+        [id, proof.freeze_id, proof.frozen_digest, proof.manifest]
+      ) == [[proof.digest]]
   end
 
   defp validate_promotion_digests(proof) do
@@ -761,11 +777,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   defp promote_locked(tx, session, id, proof, deadline) do
     S.writable!(tx)
 
-    unless RootAuthority.check(proof.root_owner, proof.root, %{
-             root: proof.root,
-             token: proof.root_token
-           }) == :ok,
-           do: S.abort(tx, :root_ownership_lost)
+    assert_promotion_root!(tx, proof)
 
     unless S.rows(
              tx,
@@ -776,14 +788,9 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
     case S.rows(tx, "SELECT digest FROM acquisition_manifests WHERE acquisition_id=$1", [id]) do
       [[digest]] ->
         if digest == proof.digest and session.state == "sealed" and
-             sealed_candidate?(tx, id, digest) and not failed_terminal?(tx, id) and
-             S.rows(
-               tx,
-               "SELECT digest FROM acquisition_manifests WHERE acquisition_id=$1 AND body=$2::jsonb",
-               [id, proof.manifest]
-             ) == [[proof.digest]],
-          do: digest,
-          else: S.abort(tx, :manifest_conflict)
+             exact_sealed_manifest?(tx, id, proof),
+           do: digest,
+           else: S.abort(tx, :manifest_conflict)
 
       [] ->
         assert_run!(tx, id, proof.run_id)
@@ -791,6 +798,14 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
         verification_deadline!(tx, deadline)
         promote_manifest!(tx, session, id, proof, deadline)
     end
+  end
+
+  defp assert_promotion_root!(tx, proof) do
+    unless RootAuthority.check(proof.root_owner, proof.root, %{
+             root: proof.root,
+             token: proof.root_token
+           }) == :ok,
+           do: S.abort(tx, :root_ownership_lost)
   end
 
   defp promote_manifest!(tx, s, id, proof, deadline) do

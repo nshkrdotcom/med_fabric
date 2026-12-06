@@ -212,18 +212,27 @@ if settings do
   # to establish final effect, exact content, uniqueness and no late commit.
   if audit = settings["destination_audit_file"] do
     value = read_json.(audit, "Invalid destination audit configuration")
+
     unless is_map(value) and is_map(value["authorities"]) and is_list(value["operators"]),
       do: raise("Invalid destination audit configuration")
 
     operators = value["operators"]
-    unless operators != [] and length(operators) <= 64 and length(Enum.uniq(operators)) == length(operators) and
-             Enum.all?(operators, &(is_binary(&1) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,96}\z/, &1))),
-      do: raise("Invalid destination audit operators")
+
+    unless operators != [] and length(operators) <= 64 and
+             length(Enum.uniq(operators)) == length(operators) and
+             Enum.all?(
+               operators,
+               &(is_binary(&1) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,96}\z/, &1))
+             ),
+           do: raise("Invalid destination audit operators")
 
     authorities =
       Map.new(value["authorities"], fn {destination, authority} ->
         uri = parse_uri.(destination, "Invalid audit destination")
-        with true <- uri.scheme == "https" and is_binary(uri.host) and is_nil(uri.userinfo) and is_nil(uri.fragment),
+
+        with true <-
+               uri.scheme == "https" and is_binary(uri.host) and is_nil(uri.userinfo) and
+                 is_nil(uri.fragment),
              %{"public_key" => encoded, "qualification_ref" => ref} <- authority,
              true <- is_binary(encoded) and is_binary(ref) and byte_size(ref) in 1..256,
              {:ok, key} <- Base.decode64(encoded),

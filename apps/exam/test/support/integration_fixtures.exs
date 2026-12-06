@@ -138,7 +138,9 @@ defmodule MedFabric.Exam.IntegrationFixtures do
         after
           30_000 -> raise "fixture checkout not released"
         end
-      end, timeout: 35_000)
+      end,
+      timeout: 35_000
+    )
   end
 
   def arm(context, acquisition) do

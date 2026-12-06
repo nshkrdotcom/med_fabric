@@ -22,7 +22,12 @@ defmodule MedFabric.Exam do
     }
   end
 
-  def member?(enc, actor, role, db \\ %MedFabric.Store.Postgres{pool: MedFabric.Exam.Database, lane: :ordinary})
+  def member?(
+        enc,
+        actor,
+        role,
+        db \\ %MedFabric.Store.Postgres{pool: MedFabric.Exam.Database, lane: :ordinary}
+      )
 
   def member?(enc, actor, role, db) when role in [:patient, "patient"],
     do: Records.member?(db, enc, actor, :patient)
@@ -75,5 +80,4 @@ defmodule MedFabric.Exam do
       {:ok, status}
     end
   end
-
 end

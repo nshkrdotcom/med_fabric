@@ -110,6 +110,7 @@ defmodule MedFabric.Exam.SettlementReservationTest do
 
         assert File.lstat(AcquisitionManifest.attempt_dir(c, bind.id, "audio", row.fence)) ==
                  {:error, :enoent}
+
         :ok = IntegrationFixtures.make_due(c, bind.id)
       end
 

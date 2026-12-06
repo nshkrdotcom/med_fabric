@@ -152,7 +152,12 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
                [bind.id]
              )
 
-    IntegrationFixtures.mutate(c.db, "DROP TRIGGER refuse_receipt_projection ON stream_attempts", [])
+    IntegrationFixtures.mutate(
+      c.db,
+      "DROP TRIGGER refuse_receipt_projection ON stream_attempts",
+      []
+    )
+
     {:ok, fresh} = S.admit(c.db, principal, hello)
 
     assert {:ok, successor, %{receipt: recovered, handoff: handoff}} =
@@ -281,24 +286,48 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
 
     for _ <- 1..2 do
       token = IntegrationFixtures.arm(c, bind.id)
-      assert {:ok, :ok} = S.finish_settlement_work(c.effect_db, bind.id, token,
-               {:error, :verification_resource_capacity})
+
+      assert {:ok, :ok} =
+               S.finish_settlement_work(
+                 c.effect_db,
+                 bind.id,
+                 token,
+                 {:error, :verification_resource_capacity}
+               )
+
       assert [["settlement_pending", "capacity", 0, 0, nil, true]] =
-        S.rows(c.db, "SELECT state,settlement_failure_class,verification_attempts,settlement_failures," <>
-          "settlement_run_id,settlement_next_due_at>clock_timestamp() FROM acquisitions WHERE id=$1", [bind.id])
+               S.rows(
+                 c.db,
+                 "SELECT state,settlement_failure_class,verification_attempts,settlement_failures," <>
+                   "settlement_run_id,settlement_next_due_at>clock_timestamp() FROM acquisitions WHERE id=$1",
+                 [bind.id]
+               )
+
       refute bind.id in S.recovery_ids(c.db)
-      assert {:error, :settlement_not_due} = S.begin_settlement_work(c.effect_db, bind.id, S.nonce())
+
+      assert {:error, :settlement_not_due} =
+               S.begin_settlement_work(c.effect_db, bind.id, S.nonce())
+
       :ok = IntegrationFixtures.make_due(c, bind.id)
     end
 
-    assert [[0]] = S.rows(c.db, "SELECT count(*) FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [bind.id])
-    assert {:error, :retry_denied} = S.retry_verification(c.db, "encounter", bind.id, "clinician", nil)
+    assert [[0]] =
+             S.rows(
+               c.db,
+               "SELECT count(*) FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
+               [bind.id]
+             )
+
+    assert {:error, :retry_denied} =
+             S.retry_verification(c.db, "encounter", bind.id, "clinician", nil)
+
     assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
   end
 
-  test "frozen repair failures consume only the confirmed repair budget; retry binds frozen digest", %{
-    tmp_dir: root
-  } do
+  test "frozen repair failures consume only the confirmed repair budget; retry binds frozen digest",
+       %{
+         tmp_dir: root
+       } do
     c = IntegrationFixtures.context(root)
     {bind, _} = IntegrationFixtures.device(c, "plx_spot_check")
     final = %{"count" => "0", "digest" => AcquisitionManifest.inventory_digest([])}
@@ -307,33 +336,72 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     {:ok, frozen} = S.settlement(Context.effects(c), bind.id, fn tx, s -> S.freeze(tx, s) end)
     deadline = System.monotonic_time(:millisecond) + 300_000
     assert {:ok, %{attempt: 0}} = S.begin_verification(c.effect_db, bind.id, token, deadline)
-    assert {:ok, :ok} = S.finish_settlement_work(c.effect_db, bind.id, token,
-             {:error, :verification_resource_capacity})
+
+    assert {:ok, :ok} =
+             S.finish_settlement_work(
+               c.effect_db,
+               bind.id,
+               token,
+               {:error, :verification_resource_capacity}
+             )
+
     :ok = IntegrationFixtures.make_due(c, bind.id)
 
     for attempt <- 0..1 do
       token = IntegrationFixtures.arm(c, bind.id)
-      assert {:ok, %{attempt: ^attempt}} = S.begin_verification(c.effect_db, bind.id, token, deadline)
-      assert {:ok, :ok} = S.finish_settlement_work(c.effect_db, bind.id, token,
-               {:error, :manifest_capacity})
+
+      assert {:ok, %{attempt: ^attempt}} =
+               S.begin_verification(c.effect_db, bind.id, token, deadline)
+
+      assert {:ok, :ok} =
+               S.finish_settlement_work(c.effect_db, bind.id, token, {:error, :manifest_capacity})
+
       if attempt == 0, do: IntegrationFixtures.make_due(c, bind.id)
     end
+
     assert {:ok, "verification_blocked"} = S.phase(c.db, bind.id)
-    assert [[2, nil, nil]] = S.rows(c.db,
-      "SELECT verification_attempts,settlement_run_id,settlement_next_due_at FROM acquisitions WHERE id=$1", [bind.id])
-    assert {:error, :retry_denied} = S.retry_verification(c.db, "encounter", bind.id, "clinician", nil)
-    assert {:error, :retry_denied} = S.retry_verification(c.db, "encounter", bind.id, "clinician", String.duplicate("0", 64))
-    assert {:ok, :ok} = S.retry_verification(c.db, "encounter", bind.id, "clinician", frozen.digest)
+
+    assert [[2, nil, nil]] =
+             S.rows(
+               c.db,
+               "SELECT verification_attempts,settlement_run_id,settlement_next_due_at FROM acquisitions WHERE id=$1",
+               [bind.id]
+             )
+
+    assert {:error, :retry_denied} =
+             S.retry_verification(c.db, "encounter", bind.id, "clinician", nil)
+
+    assert {:error, :retry_denied} =
+             S.retry_verification(
+               c.db,
+               "encounter",
+               bind.id,
+               "clinician",
+               String.duplicate("0", 64)
+             )
+
+    assert {:ok, :ok} =
+             S.retry_verification(c.db, "encounter", bind.id, "clinician", frozen.digest)
+
     assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
-    assert [[frozen.digest]] == S.rows(c.db, "SELECT digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [bind.id])
+
+    assert [[frozen.digest]] ==
+             S.rows(
+               c.db,
+               "SELECT digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
+               [bind.id]
+             )
   end
 
   for frozen? <- [false, true] do
-    test "parked settlement requires exact authorized identity (frozen=#{frozen?})", %{tmp_dir: root} do
+    test "parked settlement requires exact authorized identity (frozen=#{frozen?})", %{
+      tmp_dir: root
+    } do
       c = IntegrationFixtures.context(root)
       {bind, _} = IntegrationFixtures.device(c, "plx_spot_check")
       final = %{"count" => "0", "digest" => AcquisitionManifest.inventory_digest([])}
       assert {:ok, _} = AcquisitionManifest.finish(c, bind, final)
+
       {phase, identity} =
         if unquote(frozen?) do
           {:ok, frozen} = IntegrationFixtures.freeze_fixture(c, bind.id)
@@ -350,16 +418,42 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
         if n < 3, do: IntegrationFixtures.make_due(c, bind.id)
       end
 
-      assert [[^phase, "operator_retry_required", 3, 0, nil, nil]] = S.rows(c.db,
-        "SELECT state,settlement_failure_class,settlement_failures,verification_attempts,settlement_run_id,settlement_next_due_at FROM acquisitions WHERE id=$1", [bind.id])
+      assert [[^phase, "operator_retry_required", 3, 0, nil, nil]] =
+               S.rows(
+                 c.db,
+                 "SELECT state,settlement_failure_class,settlement_failures,verification_attempts,settlement_run_id,settlement_next_due_at FROM acquisitions WHERE id=$1",
+                 [bind.id]
+               )
+
       exact = {:parked, phase, identity}
-      assert {:error, :unauthorized} = S.retry_verification(c.db, "encounter", bind.id, "patient", exact)
-      assert {:error, :retry_denied} = S.retry_verification(c.db, "encounter", bind.id, "clinician", nil)
-      assert {:error, :retry_denied} = S.retry_verification(c.db, "encounter", bind.id, "clinician", {:parked, phase, :wrong})
+
+      assert {:error, :unauthorized} =
+               S.retry_verification(c.db, "encounter", bind.id, "patient", exact)
+
+      assert {:error, :retry_denied} =
+               S.retry_verification(c.db, "encounter", bind.id, "clinician", nil)
+
+      assert {:error, :retry_denied} =
+               S.retry_verification(
+                 c.db,
+                 "encounter",
+                 bind.id,
+                 "clinician",
+                 {:parked, phase, :wrong}
+               )
+
       assert {:ok, :ok} = S.retry_verification(c.db, "encounter", bind.id, "clinician", exact)
-      assert {:error, :retry_denied} = S.retry_verification(c.db, "encounter", bind.id, "clinician", exact)
-      assert [[^phase, nil, 0, 0, nil, true]] = S.rows(c.db,
-        "SELECT state,settlement_failure_class,settlement_failures,verification_attempts,settlement_run_id,settlement_next_due_at<=clock_timestamp() FROM acquisitions WHERE id=$1", [bind.id])
+
+      assert {:error, :retry_denied} =
+               S.retry_verification(c.db, "encounter", bind.id, "clinician", exact)
+
+      assert [[^phase, nil, 0, 0, nil, true]] =
+               S.rows(
+                 c.db,
+                 "SELECT state,settlement_failure_class,settlement_failures,verification_attempts,settlement_run_id,settlement_next_due_at<=clock_timestamp() FROM acquisitions WHERE id=$1",
+                 [bind.id]
+               )
+
       assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
     end
   end

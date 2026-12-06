@@ -116,6 +116,8 @@ defmodule MedFabric.Exam.BackgroundWorkersTest do
     assert first_state.context == context
     assert second_state.context == context
     assert first_state.jobs == %{} and second_state.jobs == %{}
+    refute first_state.verified_clean
+    refute second_state.verified_clean
 
     for worker <- [first, second], do: :erlang.trace(worker, true, [:receive])
 

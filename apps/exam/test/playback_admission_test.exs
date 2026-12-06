@@ -85,7 +85,10 @@ defmodule MedFabric.Exam.PlaybackAdmissionTest do
     assert :ok = DeviceRootLock.verification_slot(owner, "job")
     assert {:ok, proof} = RootAuthority.request(owner, root)
     assert {:ok, scope} = RootAuthority.begin_consumer(owner, root, proof, :write)
-    assert {:error, :verification_cleanup_unknown} = DeviceRootLock.verification_done(owner, "job")
+
+    assert {:error, :verification_cleanup_unknown} =
+             DeviceRootLock.verification_done(owner, "job")
+
     assert %{owner: pid} = :sys.get_state(owner).jobs["job"]
     assert pid == self()
     assert Map.has_key?(:sys.get_state(owner).scopes, scope)

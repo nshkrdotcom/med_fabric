@@ -195,8 +195,10 @@ defmodule MedFabric.Exam.OfflineInventoryIntegrationTest do
     # Durable inhibit persists recovery_state='blocked' so restart cannot re-admit under S1.
     assert {:error, :restore_identity_conflict} =
              Recovery.block_integrity(c.urgent_db, "00000000-0000-0000-0000-000000000000")
+
     assert {:error, :restore_identity_conflict} =
              Recovery.confirm_integrity_blocked(c.urgent_db, @uuid)
+
     assert {:ok, %{deployment_uuid: @uuid}} = Recovery.block_integrity(c.urgent_db, @uuid)
     assert {:ok, :ok} = Recovery.confirm_integrity_blocked(c.urgent_db, @uuid)
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)

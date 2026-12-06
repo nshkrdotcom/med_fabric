@@ -43,7 +43,14 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   def handle_info(_, s), do: {:noreply, s}
 
   defp scan(s) do
-    s = ensure_clean!(s)
+    s = s |> verify_clean() |> scan_verified()
+    Process.send_after(self(), :scan, 1_000)
+    {:noreply, s}
+  end
+
+  defp scan_verified(%{verified_clean: false} = s), do: s
+
+  defp scan_verified(s) do
     now = System.monotonic_time(:millisecond)
 
     jobs =
@@ -55,9 +62,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     active = Enum.map(jobs, fn {_, j} -> j.id end)
     free = max(0, s.limit - map_size(jobs))
     ids = if free > 0, do: due_ids(s), else: []
-    s = Enum.reduce(Enum.take(ids -- active, free), s, &launch(&2, &1))
-    Process.send_after(self(), :scan, 1_000)
-    {:noreply, s}
+    Enum.reduce(Enum.take(ids -- active, free), s, &launch(&2, &1))
   end
 
   # Only the read-only poll can be retried without knowledge of a new effect.
@@ -75,11 +80,15 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
       unless AcquisitionManifest.known_quiescent?(job.result), do: System.halt(1)
 
       case S.finish_settlement_work(Context.effects(context), job.id, job.token, job.result) do
-        {:ok, :ok} -> acc
+        {:ok, :ok} ->
+          acc
+
         {:ok, :retired_no_claim} ->
           LogPrivacy.failure("settlement_retired_no_claim", :commit_unknown)
           acc
-        _ -> keep_job(ref, job, acc, now)
+
+        _ ->
+          keep_job(ref, job, acc, now)
       end
     else
       keep_job(ref, job, acc, now)
@@ -90,11 +99,15 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     if now >= job.retire_by, do: System.halt(1), else: Map.put(acc, ref, job)
   end
 
-  defp ensure_clean!(%{verified_clean: true} = s), do: s
+  defp verify_clean(%{verified_clean: true} = s), do: s
 
-  defp ensure_clean!(s) do
+  defp verify_clean(s) do
     if S.stranded_runs?(effects_db(s.context)), do: System.halt(1)
     %{s | verified_clean: true}
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      LogPrivacy.failure("settlement_startup_read", error, __STACKTRACE__)
+      s
   end
 
   defp effects_db(%Context{} = context), do: Context.effects(context)
@@ -108,10 +121,9 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
         launch_armed(s, id, token)
 
       {:error, :commit_unknown} ->
-        case S.confirm_settlement_work(Context.effects(s.context), id, token) do
-          {:ok, ^token} -> launch_armed(s, id, token)
-          _ -> System.halt(1)
-        end
+        # A durable token alone does not prove launch authority under this root.
+        LogPrivacy.failure("settlement_arm_unknown", :commit_unknown)
+        System.halt(1)
 
       {:error, :durability_policy_violation} ->
         System.halt(1)
@@ -144,7 +156,9 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
              after
                5_000 -> exit(:settlement_launch_unconfirmed)
              end
-           end, shutdown: 45_000) do
+           end,
+           shutdown: 45_000
+         ) do
       {:ok, pid} ->
         ref = Process.monitor(pid)
 

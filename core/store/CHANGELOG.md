@@ -4,7 +4,9 @@
 
 - Check sealed candidate identity and exact run-arm/promotion readback.
 - Guard parked rearm and retired settlement updates against stale run tokens.
-- Local source and installed qualification remain pending.
+- Exercise real PostgreSQL rollback and dropped COMMIT replies for arm,
+  finish and deployment inhibit.
+- Full source and installed qualification remain pending.
 
 ## [0.6.0] - 2026-12-05
 

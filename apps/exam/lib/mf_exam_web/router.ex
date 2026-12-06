@@ -31,7 +31,12 @@ defmodule MedFabric.ExamWeb.Router do
     pipe_through([:session, :browser])
     get("/encounters/:encounter_id/ice", __MODULE__.State, :ice)
     post("/encounters/:encounter_id/acquisitions/browser", __MODULE__.BrowserCreate, [])
-    get("/encounters/:encounter_id/acquisitions/browser/status", __MODULE__.BrowserCreate, :status)
+
+    get(
+      "/encounters/:encounter_id/acquisitions/browser/status",
+      __MODULE__.BrowserCreate,
+      :status
+    )
 
     get(
       "/encounters/:encounter_id/acquisitions/browser/stream",
@@ -94,9 +99,13 @@ defmodule MedFabric.ExamWeb.Router do
       conn = put_resp_header(conn, "cache-control", "no-store")
 
       with "patient" <- get_session(conn, :exam_role),
-           {:ok, status} <- AcquisitionSessions.browser_status(
-             Exam.context().db, conn.path_params["encounter_id"],
-             get_session(conn, :exam_actor), get_session(conn, :exam_session)) do
+           {:ok, status} <-
+             AcquisitionSessions.browser_status(
+               Exam.context().db,
+               conn.path_params["encounter_id"],
+               get_session(conn, :exam_actor),
+               get_session(conn, :exam_session)
+             ) do
         conn |> put_resp_content_type("application/json") |> send_resp(200, Jason.encode!(status))
       else
         _ -> send_resp(conn, 403, "Patient acquisition status unavailable")

@@ -34,7 +34,9 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
   test "expiry at the locked begin-verification gate cannot charge an attempt", %{tmp_dir: root} do
     {c, id, _} = frozen(root)
     run_id = IntegrationFixtures.arm(c, id)
-    anchor = "      verification_deadline!(tx, deadline)\n\n      [[freeze_id, digest, bytes, attempts]] ="
+
+    anchor =
+      "      verification_deadline!(tx, deadline)\n\n      [[freeze_id, digest, bytes, attempts]] ="
 
     SourceBarrier.with_source(
       Settlement,
@@ -77,26 +79,55 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
         do: IntegrationFixtures.freeze_fixture(c, bind.id)
 
       run_id = IntegrationFixtures.arm(c, bind.id)
-      {worker, ref} = spawn_monitor(fn -> receive do :stop -> :ok end end)
+
+      {worker, ref} =
+        spawn_monitor(fn ->
+          receive do
+            :stop -> :ok
+          end
+        end)
+
       on_exit(fn -> send(worker, :stop) end)
-      job = %{id: bind.id, token: run_id, pid: worker, result: nil, down: false,
-              retire_by: now() + 30_000}
+
+      job = %{
+        id: bind.id,
+        token: run_id,
+        pid: worker,
+        result: nil,
+        down: false,
+        retire_by: now() + 30_000
+      }
+
       state = %{context: c, jobs: %{ref => job}, limit: 1, verified_clean: true}
       result = {:settlement_result, worker, bind.id, run_id, {:error, :verification_deadline}}
-      {first, second} = if unquote(order) == :worker_first, do: {result, :scan}, else: {:scan, result}
+
+      {first, second} =
+        if unquote(order) == :worker_first, do: {result, :scan}, else: {:scan, result}
+
       assert {:noreply, state} = AcquisitionFinalizer.handle_info(first, state)
       assert {:noreply, state} = AcquisitionFinalizer.handle_info(second, state)
       assert map_size(state.jobs) == 1
-      assert [[^run_id]] = S.rows(c.db, "SELECT settlement_run_id FROM acquisitions WHERE id=$1", [bind.id])
+
+      assert [[^run_id]] =
+               S.rows(c.db, "SELECT settlement_run_id FROM acquisitions WHERE id=$1", [bind.id])
+
       send(worker, :stop)
       assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
-      assert {:noreply, state} = AcquisitionFinalizer.handle_info({:DOWN, ref, :process, worker, :normal}, state)
+
+      assert {:noreply, state} =
+               AcquisitionFinalizer.handle_info({:DOWN, ref, :process, worker, :normal}, state)
+
       assert {:noreply, state} = AcquisitionFinalizer.handle_info(:scan, state)
       assert state.jobs == %{}
       phase = if unquote(freeze?), do: "finalizing", else: "settlement_pending"
       assert {:ok, ^phase} = S.phase(c.db, bind.id)
-      assert [[nil, 0, "capacity", 0]] = S.rows(c.db,
-        "SELECT settlement_run_id,verification_attempts,settlement_failure_class,(SELECT count(*) FROM acquisition_manifests WHERE acquisition_id=$1) FROM acquisitions WHERE id=$1", [bind.id])
+
+      assert [[nil, 0, "capacity", 0]] =
+               S.rows(
+                 c.db,
+                 "SELECT settlement_run_id,verification_attempts,settlement_failure_class,(SELECT count(*) FROM acquisition_manifests WHERE acquisition_id=$1) FROM acquisitions WHERE id=$1",
+                 [bind.id]
+               )
     end
   end
 
@@ -189,10 +220,23 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     assert {:ok, :ok} = Task.await(locker, 2_000)
     assert {:ok, digest} = Task.await(worker, 2_000)
     assert digest == proof.digest
+
     assert {:error, :unconfirmed_settlement_result} =
-             S.finish_settlement_work(c.effect_db, id, proof.run_id, {:ok, String.duplicate("0", 64)})
+             S.finish_settlement_work(
+               c.effect_db,
+               id,
+               proof.run_id,
+               {:ok, String.duplicate("0", 64)}
+             )
+
     assert {:error, :unconfirmed_settlement_result} =
-             S.finish_settlement_work(c.effect_db, id, proof.run_id, {:error, :verification_deadline})
+             S.finish_settlement_work(
+               c.effect_db,
+               id,
+               proof.run_id,
+               {:error, :verification_deadline}
+             )
+
     assert {:ok, :ok} = S.finish_settlement_work(c.effect_db, id, proof.run_id, {:ok, digest})
 
     assert {:ok, ^digest} =
@@ -211,16 +255,34 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     run_id = IntegrationFixtures.arm(c, id)
     {dead, ref} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^ref, :process, ^dead, :normal}
-    job = %{id: id, token: run_id, pid: dead, result: {:error, :verification_deadline},
-            down: true, retire_by: now() + 30_000}
+
+    job = %{
+      id: id,
+      token: run_id,
+      pid: dead,
+      result: {:error, :verification_deadline},
+      down: true,
+      retire_by: now() + 30_000
+    }
+
     state = %{context: c, jobs: %{ref => job}, limit: 1, verified_clean: true}
+
     IntegrationFixtures.with_held_connections([{c.effect_db, 8}], fn ->
       assert {:noreply, ^state} = AcquisitionFinalizer.handle_info(:scan, state)
-      assert {:noreply, ^state} = AcquisitionFinalizer.handle_info(
-        {:settlement_result, dead, id, S.nonce(), {:ok, "stale"}}, state)
-      assert {:noreply, ^state} = AcquisitionFinalizer.handle_info(
-        {:DOWN, make_ref(), :process, dead, :normal}, state)
+
+      assert {:noreply, ^state} =
+               AcquisitionFinalizer.handle_info(
+                 {:settlement_result, dead, id, S.nonce(), {:ok, "stale"}},
+                 state
+               )
+
+      assert {:noreply, ^state} =
+               AcquisitionFinalizer.handle_info(
+                 {:DOWN, make_ref(), :process, dead, :normal},
+                 state
+               )
     end)
+
     assert {:noreply, retired} = AcquisitionFinalizer.handle_info(:scan, state)
     assert retired.jobs == %{}
   end
@@ -230,19 +292,39 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     token = IntegrationFixtures.arm(c, id)
     {dead, ref} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^ref, :process, ^dead, :normal}
-    job = %{id: id, token: token, pid: dead, result: {:error, :verification_deadline},
-            down: true, retire_by: now() + 30_000}
+
+    job = %{
+      id: id,
+      token: token,
+      pid: dead,
+      result: {:error, :verification_deadline},
+      down: true,
+      retire_by: now() + 30_000
+    }
+
     state = %{context: c, jobs: %{ref => job}, limit: 1, verified_clean: true}
     anchor = "  def recovery_ids(db) do\n"
 
-    SourceBarrier.with_source(S,
-      [{anchor, anchor <> "    MedFabric.Exam.FinalizationDeadlineTest.fail_due_poll!()\n"}], fn ->
-      assert {:noreply, retired} = AcquisitionFinalizer.handle_info(:scan, state)
-      assert retired.jobs == %{}
-      assert [[nil, "capacity", 0]] = S.rows(c.db,
-        "SELECT settlement_run_id,settlement_failure_class,verification_attempts FROM acquisitions WHERE id=$1", [id])
-      assert {:noreply, ^retired} = AcquisitionFinalizer.handle_info(:scan, retired)
-    end)
+    SourceBarrier.with_source(
+      S,
+      [{anchor, anchor <> "    MedFabric.Exam.FinalizationDeadlineTest.fail_due_poll!()\n"}],
+      fn ->
+        assert {:noreply, retired} = AcquisitionFinalizer.handle_info(:scan, state)
+        assert retired.jobs == %{}
+
+        readback = fn ->
+          S.rows(
+            c.db,
+            "SELECT settlement_run_id,settlement_failure_class,verification_attempts,settlement_next_due_at FROM acquisitions WHERE id=$1",
+            [id]
+          )
+        end
+
+        assert [[nil, "capacity", 0, %DateTime{}]] = postimage = readback.()
+        assert {:noreply, ^retired} = AcquisitionFinalizer.handle_info(:scan, retired)
+        assert readback.() == postimage
+      end
+    )
   end
 
   # Fault injection is confined to this test's separately identified module.
@@ -254,49 +336,87 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     wrong = S.nonce()
     assert {:ok, ^token} = S.confirm_settlement_work(c.effect_db, id, token)
     assert {:error, :settlement_run_changed} = S.confirm_settlement_work(c.effect_db, id, wrong)
+
     assert {:error, :settlement_run_changed} =
              S.finish_settlement_work(c.effect_db, id, wrong, {:error, :verification_deadline})
+
     assert {:error, :unconfirmed_settlement_result} =
-             S.finish_settlement_work(c.effect_db, id, token, {:error, {:rollback, :constraint, "23514"}})
-    assert [[^token, "work_started", 0]] = S.rows(c.db,
-      "SELECT settlement_run_id,settlement_failure_class,verification_attempts FROM acquisitions WHERE id=$1", [id])
-    assert {:ok, :ok} = S.finish_settlement_work(c.effect_db, id, token, {:error, :verification_deadline})
+             S.finish_settlement_work(
+               c.effect_db,
+               id,
+               token,
+               {:error, {:rollback, :constraint, "23514"}}
+             )
+
+    assert [[^token, "work_started", 0]] =
+             S.rows(
+               c.db,
+               "SELECT settlement_run_id,settlement_failure_class,verification_attempts FROM acquisitions WHERE id=$1",
+               [id]
+             )
+
+    assert {:ok, :ok} =
+             S.finish_settlement_work(c.effect_db, id, token, {:error, :verification_deadline})
+
     assert {:error, :settlement_run_changed} = S.confirm_settlement_work(c.effect_db, id, token)
   end
 
-  test "a reconciled DOWN job at the limit frees a slot for a different ID in the same scan", %{tmp_dir: root} do
+  test "a reconciled DOWN job at the limit frees a slot for a different ID in the same scan", %{
+    tmp_dir: root
+  } do
     {c, expired_id, _} = frozen(root)
     run_id = IntegrationFixtures.arm(c, expired_id)
     {next, _hello} = IntegrationFixtures.device(c, "plx_spot_check")
     {:ok, _} = S.stop(c.db, "encounter", next.id, "clinician")
     {dead, ref} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^ref, :process, ^dead, :normal}
-    expired = %{id: expired_id, token: run_id, pid: dead, result: {:error, :verification_deadline},
-                down: true, retire_by: now() + 30_000}
+
+    expired = %{
+      id: expired_id,
+      token: run_id,
+      pid: dead,
+      result: {:error, :verification_deadline},
+      down: true,
+      retire_by: now() + 30_000
+    }
+
     state = %{context: c, jobs: %{ref => expired}, limit: 1, verified_clean: true}
-    anchor = "    with :ok <- before_deadline(deadline),\n         :ok <- confirm_armed_run(context, id, run_id),"
-    SourceBarrier.with_source(AcquisitionManifest,
-      [{anchor, "    MedFabric.SourceBarrier.pause(:refill_started, id)\n" <> anchor}], fn ->
-      SourceBarrier.arm(:refill_started, :any)
-      assert {:noreply, state} = AcquisitionFinalizer.handle_info(:scan, state)
-      assert map_size(state.jobs) == 1
-      refute Map.has_key?(state.jobs, ref)
-      next_id = next.id
-      assert_receive {:fabric_barrier, worker, :refill_started, barrier, ^next_id}, 2_000
-      [{new_ref, new_job}] = Map.to_list(state.jobs)
-      assert new_job.pid == worker
-      assert {:noreply, ^state} = AcquisitionFinalizer.handle_info(
-        {:settlement_result, dead, expired_id, run_id, {:ok, "stale"}}, state)
-      assert {:noreply, ^state} = AcquisitionFinalizer.handle_info({:DOWN, ref, :process, dead, :normal}, state)
-      send(worker, {:fabric_continue, barrier})
-      token = new_job.token
-      assert_receive {:settlement_result, ^worker, ^next_id, ^token, {:ok, _}} = result, 5_000
-      assert_receive {:DOWN, ^new_ref, :process, ^worker, :normal} = down, 2_000
-      assert {:noreply, state} = AcquisitionFinalizer.handle_info(result, state)
-      assert {:noreply, state} = AcquisitionFinalizer.handle_info(down, state)
-      assert {:noreply, state} = AcquisitionFinalizer.handle_info(:scan, state)
-      assert state.jobs == %{}
-    end)
+
+    anchor =
+      "    with :ok <- before_deadline(deadline),\n         :ok <- confirm_armed_run(context, id, run_id),"
+
+    SourceBarrier.with_source(
+      AcquisitionManifest,
+      [{anchor, "    MedFabric.SourceBarrier.pause(:refill_started, id)\n" <> anchor}],
+      fn ->
+        SourceBarrier.arm(:refill_started, :any)
+        assert {:noreply, state} = AcquisitionFinalizer.handle_info(:scan, state)
+        assert map_size(state.jobs) == 1
+        refute Map.has_key?(state.jobs, ref)
+        next_id = next.id
+        assert_receive {:fabric_barrier, worker, :refill_started, barrier, ^next_id}, 2_000
+        [{new_ref, new_job}] = Map.to_list(state.jobs)
+        assert new_job.pid == worker
+
+        assert {:noreply, ^state} =
+                 AcquisitionFinalizer.handle_info(
+                   {:settlement_result, dead, expired_id, run_id, {:ok, "stale"}},
+                   state
+                 )
+
+        assert {:noreply, ^state} =
+                 AcquisitionFinalizer.handle_info({:DOWN, ref, :process, dead, :normal}, state)
+
+        send(worker, {:fabric_continue, barrier})
+        token = new_job.token
+        assert_receive {:settlement_result, ^worker, ^next_id, ^token, {:ok, _}} = result, 5_000
+        assert_receive {:DOWN, ^new_ref, :process, ^worker, :normal} = down, 2_000
+        assert {:noreply, state} = AcquisitionFinalizer.handle_info(result, state)
+        assert {:noreply, state} = AcquisitionFinalizer.handle_info(down, state)
+        assert {:noreply, state} = AcquisitionFinalizer.handle_info(:scan, state)
+        assert state.jobs == %{}
+      end
+    )
   end
 
   defp frozen(root) do
