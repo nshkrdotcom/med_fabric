@@ -1,9 +1,9 @@
 defmodule MedFabric.Exam.OfflineInventoryIntegrationTest do
   # Requires a disposable cluster with CREATEDB, not a schema-only fixture.
   use ExUnit.Case, async: false
-  alias MedFabric.Exam.{AcquisitionRecovery, Context, DeviceRootLock}
+  alias MedFabric.Exam.{AcquisitionIngress, AcquisitionRecovery, Context, DeviceRootLock}
   alias MedFabric.Exam.IntegrationFixtures, as: F
-  alias MedFabric.Store.{Postgres, Recovery}
+  alias MedFabric.Store.{Encounters, Postgres, Recovery}
 
   @uuid "00000000-0000-4000-8000-000000000002"
 
@@ -139,6 +139,62 @@ defmodule MedFabric.Exam.OfflineInventoryIntegrationTest do
 
     assert sys_id == identity["cluster_system_identifier"]
     assert {:ok, %{recovery_state: "current"}} = Postgres.identity(f.c.db)
+  end
+
+  test "S1 startup accepts sealed layout while async scrub catches latent interior flip and inhibits admissions",
+       f do
+    assert {:ok, :ok} =
+             Encounters.open(f.c.db, %{
+               "exam" => "encounter",
+               "patient_actor" => "patient",
+               "clinician_actor" => "clinician"
+             })
+
+    reg = :"scrub_reg_#{System.unique_integer([:positive])}"
+    writers = :"scrub_writers_#{System.unique_integer([:positive])}"
+    pubsub = :"scrub_pubsub_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :unique, name: reg}, id: :scrub_reg)
+    start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: writers}, id: :scrub_w)
+    start_supervised!({Phoenix.PubSub, name: pubsub}, id: :scrub_ps)
+
+    %Context{} = base_ctx = f.c
+
+    c = %Context{
+      base_ctx
+      | db: %Postgres{pool: Postgres.pool(base_ctx.db), lane: :ordinary},
+        urgent_db: %Postgres{pool: Postgres.pool(base_ctx.db), lane: :urgent},
+        effect_db: %Postgres{pool: Postgres.pool(base_ctx.db), lane: :effects},
+        registry: reg,
+        writers: writers,
+        pubsub: pubsub
+    }
+
+    {bind, spec, _, _} = F.browser(c)
+    {:ok, writer, _} = AcquisitionIngress.open(c, bind, "audio", spec.descriptor_ref)
+    {:ok, _} = AcquisitionIngress.call(writer, {:frame, F.frame()})
+    {:ok, _} = AcquisitionIngress.call(writer, :checkpoint)
+    {:ok, _} = AcquisitionIngress.call(writer, {:finish, "1", "2", nil})
+    assert {:ok, _digest} = F.finalize(c, bind)
+
+    # Flip 1 byte in the interior waveform payload of the sealed chunk using the index offset.
+    [chunk] = Path.wildcard(Path.join([c.artifact_dir, "acquisitions-v4", "**", "00000001.mec4"]))
+    [idx_path] = Path.wildcard(Path.join([Path.dirname(chunk), "*.index.mej1"]))
+    %{"segments" => [%{"payload_offset" => flip_str} | _]} = JSON.decode!(File.read!(idx_path))
+    flip_at = String.to_integer(flip_str)
+    bytes = File.read!(chunk)
+    <<head::binary-size(^flip_at), byte, tail::binary>> = bytes
+    File.write!(chunk, [head, <<Bitwise.bxor(byte, 1)>>, tail])
+
+    # S1 startup layout check passes structural proof without full interior fold.
+    assert :ok = F.run_owned(fn -> AcquisitionRecovery.startup(c) end)
+
+    # Post-readiness async read-only scrub performs full journal fold and catches the contradiction.
+    assert {:contradiction, :unaccounted_artifact_prefix} =
+             F.run_owned(fn -> AcquisitionRecovery.scrub_next(c, "") end)
+
+    # Durable inhibit persists recovery_state='blocked' so restart cannot re-admit under S1.
+    assert {:ok, %{deployment_uuid: @uuid}} = Recovery.block_integrity(c.urgent_db)
+    assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
   end
 
   defp admission(f) do

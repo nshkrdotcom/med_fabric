@@ -171,12 +171,12 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
            ),
          {:ok, known} <- Receipt.parse(attempt.receipt),
          expected = %{
-           stream: spec,
+           stream_id: spec.stream_id,
+           source_epoch: spec.source_epoch,
+           descriptor_ref: spec.descriptor_ref,
            fence: attempt.fence,
            journal_id: known.journal_id,
            index_digest: digest,
-           durable_sequence: known.durable_sequence,
-           durable_sample: known.durable_sample,
            root_owner: context.root_owner
          },
          {:ok, verified_index} <-

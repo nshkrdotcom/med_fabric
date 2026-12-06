@@ -143,7 +143,9 @@ defmodule MedFabric.Store.PostgresTest do
             after
               5_000 -> flunk("backend termination barrier not released")
             end
-          end, timeout: 10_000)
+          end,
+          timeout: 10_000
+        )
       end)
 
     try do
@@ -447,6 +449,155 @@ defmodule MedFabric.Store.PostgresTest do
 
     assert {:ok, %{deployment_uuid: uuid}} = Postgres.identity(second.db)
     assert uuid == second.uuid
+  end
+
+  test "TCP socket drop after server COMMIT returns commit_unknown while durable readback confirms commit",
+       c do
+    Postgrex.query!(
+      Postgres.pool(c.db),
+      "CREATE TABLE commit_drop_probe (id text PRIMARY KEY)",
+      []
+    )
+
+    uri = URI.parse(System.fetch_env!("DATABASE_URL"))
+    pg_host = String.to_charlist(uri.host || "127.0.0.1")
+    pg_port = uri.port || 5432
+
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, proxy_port} = :inet.port(listen)
+    drop_flag = :atomics.new(1, [])
+    parent = self()
+
+    proxy =
+      spawn_link(fn ->
+        proxy_accept_loop(listen, pg_host, pg_port, drop_flag, parent)
+      end)
+
+    on_exit(fn ->
+      :gen_tcp.close(listen)
+      if Process.alive?(proxy), do: Process.exit(proxy, :kill)
+    end)
+
+    proxy_url = URI.to_string(%{uri | host: "127.0.0.1", port: proxy_port})
+
+    pool =
+      start_supervised!(
+        {Postgres,
+         url: proxy_url,
+         pool_size: 1,
+         parameters: [search_path: c.schema],
+         after_connect_timeout: 5_000},
+        id: :commit_drop_pool
+      )
+
+    db = Postgres.bootstrap(pool, c.schema)
+    :atomics.put(drop_flag, 1, 1)
+
+    assert {:error, :commit_unknown} =
+             Postgres.write(db, fn tx ->
+               Postgrex.query!(
+                 tx,
+                 "INSERT INTO commit_drop_probe (id) VALUES ('committed-row')",
+                 []
+               )
+             end)
+
+    assert_receive :proxy_dropped_commit_reply, 3_000
+
+    assert {:ok, [["committed-row"]]} =
+             Postgres.read(c.db, fn tx ->
+               Postgrex.query!(tx, "SELECT id FROM commit_drop_probe", []).rows
+             end)
+  end
+
+  test "concurrent DML and FK operations across encounter-first lock graph never deadlock", c do
+    assert {:ok, :ok} =
+             Encounters.browser_session(c.db, "lock_patient", "encounter", "patient", :patient)
+
+    tasks =
+      for i <- 1..6 do
+        Task.async(fn ->
+          {:ok, body} =
+            MedFabric.Domain.Evidence.pulse_rate(70 + i, DateTime.utc_now(), "clinician")
+
+          r1 = Records.put_manual(c.db, "encounter", "lock_m_#{i}", "clinician", body)
+
+          r2 =
+            AcquisitionSessions.create_browser(
+              c.db,
+              "encounter",
+              "patient",
+              "lock_patient",
+              "page_#{i}",
+              "req_#{i}"
+            )
+
+          {r1, r2}
+        end)
+      end
+
+    results = Task.await_many(tasks, 10_000)
+
+    for {r1, r2} <- results do
+      refute match?({:error, {:rollback, :contention, "40P01"}}, r1)
+      refute match?({:error, {:rollback, :contention, "40P01"}}, r2)
+      assert match?({:ok, _}, r1)
+    end
+  end
+
+  defp proxy_accept_loop(listen, pg_host, pg_port, drop_flag, parent) do
+    case :gen_tcp.accept(listen, 5_000) do
+      {:ok, client} ->
+        case :gen_tcp.connect(pg_host, pg_port, [:binary, active: false], 2_000) do
+          {:ok, server} ->
+            spawn_link(fn -> proxy_c2s(client, server, drop_flag, parent) end)
+            spawn_link(fn -> proxy_s2c(server, client, drop_flag, parent) end)
+
+          _ ->
+            :gen_tcp.close(client)
+        end
+
+        proxy_accept_loop(listen, pg_host, pg_port, drop_flag, parent)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp proxy_c2s(client, server, drop_flag, parent) do
+    case :gen_tcp.recv(client, 0) do
+      {:ok, data} ->
+        :ok = :gen_tcp.send(server, data)
+
+        if :atomics.get(drop_flag, 1) == 1 and :binary.match(data, "COMMIT") != :nomatch do
+          :atomics.put(drop_flag, 1, 2)
+        end
+
+        proxy_c2s(client, server, drop_flag, parent)
+
+      _ ->
+        :gen_tcp.close(server)
+    end
+  end
+
+  defp proxy_s2c(server, client, drop_flag, parent) do
+    case :gen_tcp.recv(server, 0) do
+      {:ok, data} ->
+        if :atomics.get(drop_flag, 1) == 2 and :binary.match(data, "COMMIT") != :nomatch do
+          :atomics.put(drop_flag, 1, 0)
+          :gen_tcp.close(client)
+          :gen_tcp.close(server)
+          send(parent, :proxy_dropped_commit_reply)
+        else
+          :ok = :gen_tcp.send(client, data)
+          proxy_s2c(server, client, drop_flag, parent)
+        end
+
+      _ ->
+        :gen_tcp.close(client)
+    end
   end
 
   defp await_reconnect(db, attempts) do
