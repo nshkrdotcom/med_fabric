@@ -1,9 +1,12 @@
 # Interop changelog
 
-## 0.6.0 - 2026-12-05 (incomplete candidate)
+## [0.6.0] - 2026-12-05
 
-- Align candidate versions and dependencies; see the root reliability ledger for actual changes.
-- Release blocked; no BEAM or installed qualification evidence.
+- Align private source component with `mf_exam` 0.6.0 and `med_ex ~> 0.7.0`.
+- Enforce one monotonic absolute `cutoff_ms` across pinned Req 0.7.5 / Finch
+  0.25.0 (`pool_timeout`, connect timeout, `receive_timeout`, bounded body
+  streaming, and monitored process cancellation), with loopback TCP
+  characterization tests for `before_http`, stalled headers, and trickle bodies.
 
 ## 0.5.0 - 2026-12-03
 

@@ -1,9 +1,23 @@
 # Changelog
 
-## 0.6.0 - 2026-12-05 (incomplete candidate)
+## [0.6.0] - 2026-12-05
 
-- Align candidate versions and dependencies; see the root reliability ledger for actual changes.
-- Release blocked; no BEAM or installed qualification evidence.
+- Require `med_ex ~> 0.7.0` and compose updated Domain, Store, and Interop
+  components.
+- Restructure OTP supervision into a two-level tree with `DeviceRootLock`
+  runtime epoch binding, isolated background workers, and Endpoint last.
+- Add S1 sealed-layout startup eligibility for eligible single-fence terminal
+  streams, bounded post-readiness async read-only scrub in
+  `ChunkReclamationWorker`, and durable `recovery_state='blocked'` inhibit
+  (exit 78) on confirmed historical integrity contradiction.
+- Wire offline `AcquisitionRecovery.block_inventory/3`,
+  `verify_inventory_file/2`, `reconcile_file/3`, and `ops/recovery.exs` for
+  streaming `MFRI4` inventory and native cluster/timeline/LSN backup-cut
+  restore authorization; remove legacy in-memory `inventory/1` and
+  `verify_aggregate/3`.
+- Harden `DeviceRootLock`, `AcquisitionIngress`, `AcquisitionSocket`, and
+  `AcquisitionFinalizer` against opening/connection races and ordinary-pool
+  starvation, and add browser lost-create reload and crash-recovery coverage.
 
 ## [0.5.0] - 2026-12-03
 

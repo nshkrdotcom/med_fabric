@@ -1,10 +1,27 @@
 # Changelog
 
-## 0.6.0 - 2026-12-05 (incomplete candidate)
+## [0.6.0] - 2026-12-05
 
-- Adopt the bounded MedEx decoder and shared immutable publication API.
-- Correct receipt-watermark and review counter handling and stop reserve charging.
-- Release blocked; no BEAM or installed qualification evidence.
+- Require `med_ex ~> 0.7.0`; adopt bounded `CanonicalJSON.decode/2`, shared
+  `RootLock` custody, checked `install_immutable/4`, and S1
+  `inspect_sealed_layout/4`.
+- Store: enforce PostgreSQL durability policy in `after_connect`, typed
+  ordinary/urgent/effects lanes, typed `Postgres.write/3` rollback/unknown
+  taxonomy, stored `artifact_key`, atomic SQL-only settlement expiry and
+  durable run arming, streaming 20-table `MFRI4` recovery inventory, native
+  cluster/timeline/LSN backup-cut `Recovery.reconcile_offline/3`, and
+  `DeviceCommands.request/6` idempotency with exhausted-readback persistence.
+  Remove legacy in-memory `Recovery.inventory/1` and `verify_aggregate/4`.
+- Exam: two-level OTP supervision with root-bound runtime epoch, S1 sealed-layout
+  startup eligibility, bounded post-readiness async read-only scrub with durable
+  `recovery_state='blocked'` inhibit (exit 78), and non-listening offline
+  `ops/recovery.exs` CLI (`status`, `block`, `inventory`, `verify`, `reconcile`).
+- Handheld: exclusive `Spool` `flock` before immutable `identity.json` and
+  separate `source_started.json` producer witness, frozen continuation without
+  producer startup, and permanent exit status `78` on integrity/config refusal.
+- Interop & Preview: pinned Req/Finch monotonic cutoff transport and Ed25519
+  `DestinationAudit` settlement transitions; remove Preview `preview_slot` and
+  fail-stop the disposable Preview OS domain on unproved native owner loss.
 
 ## 0.5.0 - 2026-12-03
 

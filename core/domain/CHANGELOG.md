@@ -1,9 +1,10 @@
 # Domain changelog
 
-## 0.6.0 - 2026-12-05 (incomplete candidate)
+## [0.6.0] - 2026-12-05
 
-- Align candidate versions and dependencies; see the root reliability ledger for actual changes.
-- Release blocked; no BEAM or installed qualification evidence.
+- Align private source component with `mf_exam` 0.6.0 and `med_ex ~> 0.7.0`.
+- Preserve pure clinical review eligibility, uint64 counter validation, and
+  atomic multi-metric decision semantics with zero runtime I/O.
 
 ## 0.5.0 - 2026-12-03
 

@@ -1,9 +1,12 @@
 # Changelog
 
-## 0.6.0 - 2026-12-05 (incomplete candidate)
+## [0.6.0] - 2026-12-05
 
-- Align candidate versions and dependencies; see the root reliability ledger for actual changes.
-- Release blocked; no BEAM or installed qualification evidence.
+- Require `med_ex ~> 0.7.0`; retain `med_ex_opus ~> 0.4.0` and
+  `med_ex_rtc ~> 0.3.2`.
+- Remove growing per-entry media quarantine and fail-stop the disposable
+  Preview OS domain on active-media owner death, `Feed` crash with active
+  peers, or unproved native teardown.
 
 ## [0.5.0] - 2026-12-03
 

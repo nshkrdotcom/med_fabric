@@ -1,9 +1,18 @@
 # Store changelog
 
-## 0.6.0 - 2026-12-05 (incomplete candidate)
+## [0.6.0] - 2026-12-05
 
-- Align candidate versions and dependencies; see the root reliability ledger for actual changes.
-- Release blocked; no BEAM or installed qualification evidence.
+- Align private source component with `mf_exam` 0.6.0 and `med_ex ~> 0.7.0`.
+- Enforce PostgreSQL durability policy on every physical connection via
+  `after_connect`, typed `ordinary`/`urgent`/`effects`/`offline` lanes, and
+  typed `Postgres.write/3` rollback/unknown taxonomy (verified with live TCP
+  commit-reply drop and DML/FK overlap tests).
+- Add stored `artifact_key`, SQL-only atomic settlement expiry, durable
+  finalizer run arming/backoff, `DeviceCommands.request/6` idempotency with
+  persisted `readback_exhausted` result, and Ed25519 `Deliveries.settle_attempt/5`.
+- Add streaming 20-table `MFRI4` recovery inventory, `Recovery.block_integrity/1`,
+  and native cluster/timeline/LSN backup-cut `Recovery.reconcile_offline/3`;
+  remove legacy in-memory `Recovery.inventory/1` and `verify_aggregate/4`.
 
 ## 0.5.0 - 2026-12-03
 

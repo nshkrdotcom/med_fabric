@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.6.0 - 2026-12-05 (incomplete candidate)
+## [0.6.0] - 2026-12-05
 
-- Align candidate versions and dependencies; see the root reliability ledger for actual changes.
-- Release blocked; no BEAM or installed qualification evidence.
+- Require `med_ex ~> 0.7.0` and adopt shared `MedEx.Storage.RootLock` custody.
+- Acquire exclusive spool `flock` and write canonical immutable `identity.json`
+  (binding source descriptor/config fingerprint and boot) before network hello.
+- Write separate immutable `source_started.json` (`origin_us` and producer
+  witness) before producer dispatch; frozen-phase continuation never starts a
+  producer, and config/integrity contradictions exit permanently with code `78`.
 
 ## [0.5.0] - 2026-12-03
 
