@@ -131,17 +131,29 @@ defmodule MedFabric.Handheld.Session do
 
     try do
       root_owner =
-        case Supervisor.start_child(resources,
-               Supervisor.child_spec({Spool, root: root, queue: "root", limit: 67_108_864}, id: :session_root)) do
-          {:ok, owner} -> owner
-          {:error, {:shutdown, reason}} when reason in [:corrupt_spool, :incompatible_spool, :unsafe_spool_root] ->
+        case Supervisor.start_child(
+               resources,
+               Supervisor.child_spec({Spool, root: root, queue: "root", limit: 67_108_864},
+                 id: :session_root
+               )
+             ) do
+          {:ok, owner} ->
+            owner
+
+          {:error, {reason, _child}}
+          when reason in [:corrupt_spool, :incompatible_spool, :unsafe_spool_root] ->
             raise ArgumentError, "invalid spool namespace"
-          {:error, reason} -> exit(reason)
+
+          {:error, reason} ->
+            exit(reason)
         end
 
       {identity, sources} = prepare_identity(config, profile, root, root_owner)
       initial = initial_admission(identity, sources)
-      identity = identity |> Map.put("initial_admission", initial) |> Map.put("spool_owner", root_owner)
+
+      identity =
+        identity |> Map.put("initial_admission", initial) |> Map.put("spool_owner", root_owner)
+
       execute(identity, sources, resources, hub)
     after
       stop_resources(resources)
@@ -185,7 +197,8 @@ defmodule MedFabric.Handheld.Session do
   # This runs only under the invocation's exclusive spool guardian. The stable
   # identity is published before any authenticated hello, and never replaced.
   defp prepare_identity(config, profile, root, owner) do
-    config = config |> Map.put("seed", config["seed"] || 1) |> Map.put("seconds", config["seconds"] || 60)
+    config = source_defaults(config)
+
     saved = read_prepared(Path.join(root, "identity.json"))
     marker = read_prepared(Path.join(root, "source_started.json"))
     existing = File.ls!(root) -- ["spool.lock", "namespace.json"]
@@ -199,59 +212,98 @@ defmodule MedFabric.Handheld.Session do
     sources = if profile == "paired_exam", do: Paired.sources(invocation), else: %{}
     :ok = preflight(invocation, sources)
 
-    source_config = %{
-      "producer" => if(profile == "paired_exam", do: "reference_rdp1_v3", else: "reference_plx_v3"),
-      "seed" => config["seed"], "seconds" => config["seconds"],
-      "variant" => config["variant"] == true, "reset" => config["reset"] == true,
-      "gap" => config["gap"] || false, "preview" => config["preview"] == true,
-      "spool_limits" => config["spool_limits"] || %{},
-      "max_credit_frames" => config["max_credit_frames"] || 32,
-      "max_credit_bytes" => config["max_credit_bytes"] || 262_144
-    } |> Serialization.to_map()
-
-    descriptors = Map.new(sources, fn {name, {_, spec}} -> {name, Serialization.to_map(spec)} end)
-    identity = Map.take(invocation, ~w(encounter device acquisition profile boot)) |> Map.merge(%{
-      "api_revision" => "3", "source_config" => source_config,
-      "descriptor_digest" => Serialization.digest(descriptors)
-    })
+    identity = source_identity(invocation, sources)
     digest = Serialization.digest(identity)
 
-    if saved != :missing and saved !== identity, do: raise(ArgumentError, "spool identity mismatch")
+    if saved != :missing and saved !== identity,
+      do: raise(ArgumentError, "spool identity mismatch")
 
-    origin = case marker do
-      :missing ->
-        if existing -- ["identity.json", "result.json"] != [],
-          do: raise(ArgumentError, "source artifacts without start witness")
-        nil
-
-      %{"boot" => ^boot, "identity_digest" => ^digest, "origin_us" => origin} when map_size(marker) == 3 ->
-        case Serialization.parse_uint64(origin) do
-          {:ok, at} when at > 0 -> at
-          _ -> raise ArgumentError, "invalid source origin"
-        end
-
-      _ -> raise ArgumentError, "spool source marker mismatch"
-    end
+    origin = source_origin(marker, boot, digest, existing)
 
     # Reconfirm exact installed bytes and directory durability on restart too.
     :ok = Spool.install_metadata(owner, "identity.json", MedEx.CanonicalJSON.encode(identity))
-    if marker != :missing,
-      do: :ok = Spool.install_metadata(owner, "source_started.json", MedEx.CanonicalJSON.encode(marker))
 
-    {invocation |> Map.put("identity_digest", digest) |> Map.put("origin_us", origin) |> Map.put("resuming_source", not is_nil(origin)), sources}
+    if marker != :missing,
+      do:
+        :ok =
+          Spool.install_metadata(owner, "source_started.json", MedEx.CanonicalJSON.encode(marker))
+
+    {invocation
+     |> Map.put("identity_digest", digest)
+     |> Map.put("origin_us", origin)
+     |> Map.put("resuming_source", not is_nil(origin)), sources}
   end
+
+  defp source_defaults(config) do
+    config |> Map.put("seed", config["seed"] || 1) |> Map.put("seconds", config["seconds"] || 60)
+  end
+
+  defp source_identity(invocation, sources) do
+    descriptors = Map.new(sources, fn {name, {_, spec}} -> {name, Serialization.to_map(spec)} end)
+
+    Map.take(invocation, ~w(encounter device acquisition profile boot))
+    |> Map.merge(%{
+      "api_revision" => "3",
+      "source_config" => source_config(invocation),
+      "descriptor_digest" => Serialization.digest(descriptors)
+    })
+  end
+
+  defp source_config(config) do
+    %{
+      "producer" =>
+        if(config["profile"] == "paired_exam", do: "reference_rdp1_v3", else: "reference_plx_v3"),
+      "seed" => config["seed"],
+      "seconds" => config["seconds"],
+      "variant" => config["variant"] == true,
+      "reset" => config["reset"] == true,
+      "gap" => config["gap"] || false,
+      "preview" => config["preview"] == true,
+      "spool_limits" => config["spool_limits"] || %{},
+      "max_credit_frames" => config["max_credit_frames"] || 32,
+      "max_credit_bytes" => config["max_credit_bytes"] || 262_144
+    }
+    |> Serialization.to_map()
+  end
+
+  defp source_origin(:missing, _boot, _digest, existing) do
+    if existing -- ["identity.json", "result.json"] != [],
+      do: raise(ArgumentError, "source artifacts without start witness")
+
+    nil
+  end
+
+  defp source_origin(
+         %{"boot" => boot, "identity_digest" => digest, "origin_us" => origin} = marker,
+         boot,
+         digest,
+         _existing
+       )
+       when map_size(marker) == 3 do
+    case Serialization.parse_uint64(origin) do
+      {:ok, at} when at > 0 -> at
+      _ -> raise ArgumentError, "invalid source origin"
+    end
+  end
+
+  defp source_origin(_, _, _, _), do: raise(ArgumentError, "spool source marker mismatch")
 
   defp read_prepared(path) do
     case File.lstat(path) do
-      {:error, :enoent} -> :missing
+      {:error, :enoent} ->
+        :missing
+
       {:ok, %{type: :regular}} ->
         with {:ok, bytes, _} <- MedEx.Storage.File.read_bounded_regular_file(path, 16_384),
-             {:ok, value} when is_map(value) <- MedEx.CanonicalJSON.decode(bytes, MedEx.CanonicalJSON.limits(16_384, 512)) do
+             {:ok, value} when is_map(value) <-
+               MedEx.CanonicalJSON.decode(bytes, MedEx.CanonicalJSON.limits(16_384, 512)) do
           value
         else
           _ -> raise ArgumentError, "invalid prepared spool metadata"
         end
-      _ -> raise ArgumentError, "unsafe prepared spool metadata"
+
+      _ ->
+        raise ArgumentError, "unsafe prepared spool metadata"
     end
   end
 
@@ -312,19 +364,7 @@ defmodule MedFabric.Handheld.Session do
     root_owner = config["spool_owner"]
     resuming = config["resuming_source"]
 
-    config = if resuming do
-      config
-    else
-      if System.monotonic_time(:millisecond) >= config["initial_admission"]["authority_deadline"],
-        do: exit(:authority_expired)
-      # Witness before queue activation or producer dispatch. A crash after this
-      # point must never start a new physical source for this identity.
-      at = System.system_time(:microsecond)
-      mono = System.monotonic_time(:microsecond)
-      witness = %{"boot" => config["boot"], "identity_digest" => config["identity_digest"], "origin_us" => to_string(at)}
-      :ok = Spool.install_metadata(root_owner, "source_started.json", MedEx.CanonicalJSON.encode(witness))
-      config |> Map.put("origin_us", at) |> Map.put("origin_mono_us", mono)
-    end
+    config = witness_source_start(config, root_owner, resuming)
 
     {:ok, quotas} = spool_quotas(config, sources)
 
@@ -353,9 +393,10 @@ defmodule MedFabric.Handheld.Session do
     if control, do: Process.monitor(control)
 
     {:ok, pool} = Supervisor.start_child(resources, {Task.Supervisor, []})
+
     if resuming do
       for {name, {_, spec}} <- sources,
-        do: :ok = Paired.interrupt_after_restart(config, spool[name], name, spec)
+          do: :ok = Paired.interrupt_after_restart(config, spool[name], name, spec)
     end
 
     session_deadline =
@@ -377,17 +418,7 @@ defmodule MedFabric.Handheld.Session do
         end)
       end
 
-    if config["profile"] == "plx_spot_check" do
-      if resuming do
-        # Never reread a peripheral following a durable may-have-started witness.
-        # Partial local records remain retained if final inventory is absent.
-        {:ok, _} = final_inventory(root)
-      else
-        if System.monotonic_time(:millisecond) >= initial["authority_deadline"],
-          do: exit(:authority_expired)
-        collect(config, spool["events"])
-      end
-    end
+    resume_or_collect_events(config, spool, resuming)
     state = %{phase: :disconnected, binding: nil, authority_deadline: nil, stopped: resuming}
 
     outcome = connect(config, sources, spool, monitor, hub, state)
@@ -401,6 +432,48 @@ defmodule MedFabric.Handheld.Session do
     :ok = Spool.write_metadata(root_owner, "result.json", JSON.encode!(report))
     report
   end
+
+  defp witness_source_start(config, _root_owner, true), do: config
+
+  defp witness_source_start(config, root_owner, false) do
+    if System.monotonic_time(:millisecond) >= config["initial_admission"]["authority_deadline"],
+      do: exit(:authority_expired)
+
+    # Witness before queue activation or producer dispatch. A crash after this
+    # point must never start a new physical source for this identity.
+    at = System.system_time(:microsecond)
+    mono = System.monotonic_time(:microsecond)
+
+    witness = %{
+      "boot" => config["boot"],
+      "identity_digest" => config["identity_digest"],
+      "origin_us" => to_string(at)
+    }
+
+    :ok =
+      Spool.install_metadata(
+        root_owner,
+        "source_started.json",
+        MedEx.CanonicalJSON.encode(witness)
+      )
+
+    config |> Map.put("origin_us", at) |> Map.put("origin_mono_us", mono)
+  end
+
+  defp resume_or_collect_events(%{"profile" => "plx_spot_check", "spool" => root}, _spool, true) do
+    # Never reread a peripheral following a durable may-have-started witness.
+    # Partial local records remain retained if final inventory is absent.
+    {:ok, _} = final_inventory(root)
+  end
+
+  defp resume_or_collect_events(%{"profile" => "plx_spot_check"} = config, spool, false) do
+    if System.monotonic_time(:millisecond) >= config["initial_admission"]["authority_deadline"],
+      do: exit(:authority_expired)
+
+    collect(config, spool["events"])
+  end
+
+  defp resume_or_collect_events(_config, _spool, _resuming), do: :ok
 
   defp connect(config, sources, spool, monitor, hub, state) do
     {:ok, state} = transition(state, :resume, System.monotonic_time(:millisecond))

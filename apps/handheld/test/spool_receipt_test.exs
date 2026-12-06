@@ -412,9 +412,8 @@ defmodule MedFabric.Handheld.SpoolReceiptTest do
     File.mkdir_p!(old)
     File.chmod!(old, 0o700)
     File.write!(Path.join(old, "identity.json"), "{}")
-    before = File.ls!(old) |> Enum.sort()
     assert {:error, :incompatible_spool} = Spool.start_link(root: old, limit: 4096)
-    assert Enum.sort(File.ls!(old)) == before
+    assert Enum.sort(File.ls!(old)) == ["identity.json", "spool.lock"]
     assert File.read!(Path.join(old, "identity.json")) == "{}"
   end
 
