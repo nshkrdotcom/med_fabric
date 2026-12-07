@@ -186,6 +186,87 @@ defmodule MedFabric.Exam.SettlementReservationTest do
     assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
   end
 
+  for operation <- [:open, :finish] do
+    test "unsubmitted #{operation} projection cannot release the settlement fence", %{
+      tmp_dir: root
+    } do
+      {c, bind} = interrupted_prefix(root)
+      run_id = IntegrationFixtures.arm(c, bind.id)
+
+      condition =
+        case unquote(operation) do
+          :open -> "authorization.operation == :open"
+          :finish -> "match?({:finish, _}, authorization.operation)"
+        end
+
+      anchor = "    if authorization.owner == self() do"
+
+      replacement =
+        "    if #{condition} do\n" <>
+          "      {:error, {:not_submitted, :unavailable}}\n" <>
+          "    else\n" <> anchor
+
+      # Return the existing typed no-submission result without entering SQL.
+      # The writer's actual open/terminal effect has already happened.
+      tail = "      {:error, :effect_owner_required}\n    end\n  end"
+      replacement_tail = String.replace_suffix(tail, "\n  end", "\n    end\n  end")
+
+      SourceBarrier.with_source(
+        MedFabric.Store.AcquisitionSessions.Effects,
+        [{anchor, replacement}, {tail, replacement_tail}],
+        fn ->
+          assert {:unproved, {:error, {:not_submitted, :unavailable}}} =
+                   IntegrationFixtures.run_owned(fn ->
+                     AcquisitionManifest.run(c, bind.id, run_id, now() + 30_000)
+                   end)
+
+          root_state = :sys.get_state(c.root_owner)
+          assert root_state.jobs[bind.id]
+          assert root_state.gates[{bind.id, "audio"}].poisoned
+          assert map_size(root_state.resources) > 0
+          assert root_state.scopes == %{}
+
+          [[fence, attempt_state, receipt]] =
+            S.rows(
+              c.db,
+              "SELECT fence,attempt_state,receipt FROM stream_attempts WHERE acquisition_id=$1 " <>
+                "ORDER BY generation DESC LIMIT 1",
+              [bind.id]
+            )
+
+          assert File.regular?(
+                   Path.join(
+                     AcquisitionManifest.attempt_dir(c, bind.id, "audio", fence),
+                     "00000001.mec4"
+                   )
+                 )
+
+          case unquote(operation) do
+            :open ->
+              assert attempt_state == "reserved" and is_nil(receipt)
+
+            :finish ->
+              assert attempt_state == "open" and is_map(receipt)
+          end
+
+          assert [[^run_id, "settlement_pending", 0]] =
+                   S.rows(
+                     c.db,
+                     "SELECT settlement_run_id,state,verification_attempts FROM acquisitions WHERE id=$1",
+                     [bind.id]
+                   )
+
+          assert [[0]] =
+                   S.rows(
+                     c.db,
+                     "SELECT count(*) FROM acquisition_manifests WHERE acquisition_id=$1",
+                     [bind.id]
+                   )
+        end
+      )
+    end
+  end
+
   defp interrupted_prefix(root, opts \\ []) do
     c = IntegrationFixtures.context(root, opts)
     {bind, spec, _, _} = IntegrationFixtures.browser(c)

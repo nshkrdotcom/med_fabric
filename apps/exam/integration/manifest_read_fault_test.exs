@@ -55,6 +55,32 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
     end
   end
 
+  test "a descriptor read failure is distinct from an invalid manifest", %{tmp_dir: root} do
+    context = manifest_context(root)
+    bytes = MedEx.CanonicalJSON.encode(%{"value" => "original"})
+    digest = MedEx.Serialization.sha256(bytes)
+    path = AcquisitionManifest.manifest_path(context, "acq", digest)
+    File.mkdir_p!(Path.dirname(path))
+    File.chmod!(Path.dirname(path), 0o700)
+    File.write!(path, bytes)
+
+    SourceBarrier.with_source(
+      MedEx.Storage.Objects,
+      [{barrier_call(:read), "{:error, :eio}"}],
+      fn ->
+        assert {:error, {:read_failed, :eio}} =
+                 AcquisitionManifest.read_manifest(context, "acq", digest)
+
+        assert :sys.get_state(context.root_owner).scopes == %{}
+      end
+    )
+
+    assert {:ok, ^bytes} = AcquisitionManifest.read_manifest(context, "acq", digest)
+    File.write!(path, MedEx.CanonicalJSON.encode(%{"value" => "changed"}))
+    assert {:error, :unsafe_manifest} = AcquisitionManifest.read_manifest(context, "acq", digest)
+    assert :sys.get_state(context.root_owner).scopes == %{}
+  end
+
   defp manifest_context(root) do
     owner =
       start_supervised!(
@@ -65,7 +91,7 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
     %{artifact_dir: root, root_owner: owner}
   end
 
-  defp barrier_call(:open), do: "open_regular_file(path)"
+  defp barrier_call(:open), do: ":file.open(path, [:raw, :binary, :read])"
   defp barrier_call(:read), do: ":file.read(fd, stamp.size + 1)"
 
   defp mutate_file(:replace, path, bytes) do

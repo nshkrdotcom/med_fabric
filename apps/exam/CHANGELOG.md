@@ -2,6 +2,8 @@
 
 ## [0.6.1] - 2026-12-06
 
+- Preserve settlement fences when durable writer evidence has not been
+  projected or a verification outcome is unknown; retain exact root proof.
 - Preserve retired finalizer state across failed due-row polling; stop for
   cold recovery when the work-arm commit outcome is unknown.
 - Qualification of this candidate is pending; prior results do not qualify it.

@@ -152,7 +152,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          {:ok, built} <- build(verified),
          :ok <- before_deadline(deadline),
          :ok <- install(context, id, built.bytes, built.digest, deadline),
-         {:ok, %{root: root, token: token}} <- root_proof(context, root(context, id)),
+         {:ok, %{root: root, token: token}} <-
+           RootAuthority.request(context.root_owner, root(context, id)),
          proof = %{
            root_owner: context.root_owner,
            run_id: run_id,
@@ -190,13 +191,6 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     case S.promote(Context.effects(context), id, proof, deadline) do
       {:error, :commit_unknown} -> {:error, {:promotion_unknown, proof.digest}}
       result -> result
-    end
-  end
-
-  defp root_proof(context, path) do
-    case RootAuthority.request(context.root_owner, path) do
-      {:ok, _} = proof -> proof
-      _ -> {:error, :verification_unknown}
     end
   end
 
@@ -454,7 +448,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
       result =
         with {:ok, initial} <-
                StreamWriter.receipt(writer, attempt.fence, remaining(deadline, 30_000)),
-             {:ok, _} <- S.project_effect(db, authorization, initial),
+             :ok <- project_settlement_effect(db, authorization, initial, nil),
              {:ok, terminal_authorization} <-
                S.authorize_settlement(
                  db,
@@ -476,13 +470,20 @@ defmodule MedFabric.Exam.AcquisitionManifest do
                    wait_until: min(deadline, System.monotonic_time(:millisecond) + 30_000)
                  }
                ),
-             {:ok, _} <- S.project_effect(db, terminal_authorization, closed.receipt, closed),
+             :ok <- project_settlement_effect(db, terminal_authorization, closed.receipt, closed),
              do: :ok
 
       case StreamWriter.retire(writer, attempt.fence, 30_000) do
         :ok -> physical_outcome(result)
         error -> {:unproved, error}
       end
+    end
+  end
+
+  defp project_settlement_effect(db, authorization, receipt, closed) do
+    case S.project_effect(db, authorization, receipt, closed) do
+      {:ok, _} -> :ok
+      error -> {:unproved, error}
     end
   end
 
@@ -852,7 +853,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   defp install_dir(context, id, bytes, digest, dir, deadline) do
     with :ok <- File.mkdir_p(dir),
          :ok <- DeviceRootLock.trusted_path(dir),
-         {:ok, _} <- root_proof(context, dir),
+         {:ok, _} <- RootAuthority.request(context.root_owner, dir),
          :ok <- Storage.sync_directory(Path.dirname(dir)),
          :ok <- before_deadline(deadline) do
       install_checked(context, id, bytes, digest, dir)
@@ -913,7 +914,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   end
 
   defp evaluate_verification(fun) do
-    fun.()
+    physical_outcome(fun.())
   rescue
     error ->
       LogPrivacy.failure("manifest_verification", error, __STACKTRACE__)
