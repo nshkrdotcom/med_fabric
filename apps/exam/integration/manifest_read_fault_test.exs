@@ -65,7 +65,7 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
     %{artifact_dir: root, root_owner: owner}
   end
 
-  defp barrier_call(:open), do: ":file.open(path, [:raw, :binary, :read])"
+  defp barrier_call(:open), do: "open_regular_file(path)"
   defp barrier_call(:read), do: ":file.read(fd, stamp.size + 1)"
 
   defp mutate_file(:replace, path, bytes) do

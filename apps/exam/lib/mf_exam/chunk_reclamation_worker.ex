@@ -21,8 +21,8 @@ defmodule MedFabric.Exam.ChunkReclamationWorker do
       {:error, {:maintenance_refused, reason}} ->
         LogPrivacy.failure("chunk_reclamation_refused", reason)
 
-      {:error, :unaccounted_artifacts} ->
-        System.halt(1)
+      {:error, {:blocked_integrity, reason}} ->
+        AcquisitionRecovery.inhibit_on_contradiction!(state.context, reason)
 
       error ->
         LogPrivacy.failure("chunk_reclamation", error)

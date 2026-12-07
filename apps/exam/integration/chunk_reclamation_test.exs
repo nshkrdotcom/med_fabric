@@ -110,7 +110,10 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
 
                assert {:error, :maintenance_busy} = DeviceRootLock.maintain(old_context)
                assert :ok = DeviceRootLock.reconciled(c.root_owner)
-               assert {:error, :unaccounted_artifacts} = DeviceRootLock.maintain(old_context)
+
+               assert {:error, {:blocked_integrity, :unaccounted_stream_artifacts}} =
+                        DeviceRootLock.maintain(old_context)
+
                assert File.read!(path) == before
                :ok
              end)
@@ -148,6 +151,80 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
              S.rows(c.db, "SELECT receipt FROM stream_attempts WHERE fence=$1", [pinned.fence])
 
     assert stored == Receipt.to_map(pinned)
+  end
+
+  test "unreadable chunk during startup, scrub and maintenance returns transient refusal without inhibiting",
+       %{tmp_dir: root} do
+    c = IntegrationFixtures.context(root)
+    {bind, spec, _, _} = IntegrationFixtures.browser(c)
+    receipt = durable(c, bind, spec, 0)
+    path = chunk(c, bind.id, receipt.fence)
+    assert :ok = DeviceRootLock.reconciled(c.root_owner)
+    File.chmod!(path, 0o000)
+
+    try do
+      assert {:error, {:read_failed, :eacces}} =
+               IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)
+    after
+      File.chmod!(path, 0o600)
+    end
+
+    assert :ok = IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)
+    assert {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
+    assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
+
+    {paired, hello} = IntegrationFixtures.device(c)
+    {:ok, audio} = MedEx.Serialization.stream_spec(hello["descriptors"]["audio"])
+    candidate = abandoned(c, paired, audio)
+    candidate_dir = AcquisitionManifest.attempt_dir(c, paired.id, "audio", candidate.fence)
+    [[sealed_key]] = S.rows(c.db, "SELECT artifact_key FROM acquisitions WHERE id=$1", [bind.id])
+
+    cursor =
+      case AcquisitionRecovery.scrub_next(c, "") do
+        {:next, ^sealed_key, :verified} -> ""
+        {:next, key, :skipped} -> key
+      end
+
+    File.chmod!(path, 0o000)
+
+    try do
+      assert {:transient, {:read_failed, :eacces}} =
+               IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.scrub_next(c, cursor) end)
+
+      assert :sys.get_state(c.root_owner).gates == %{}
+
+      assert {:error, {:maintenance_refused, {:read_failed, :eacces}}} =
+               IntegrationFixtures.run_owned(fn -> DeviceRootLock.maintain(c) end)
+
+      assert File.dir?(candidate_dir)
+      assert {:ok, %{recovery_state: "current"}} = Postgres.identity(c.db)
+    after
+      File.chmod!(path, 0o600)
+    end
+
+    assert {:next, _, :verified} =
+             IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.scrub_next(c, cursor) end)
+
+    assert :ok = IntegrationFixtures.run_owned(fn -> DeviceRootLock.maintain(c) end)
+    refute File.exists?(candidate_dir)
+  end
+
+  @tag timeout: 60_000
+  test "inhibit_on_contradiction! exits 78 with confirmed durable block or unconfirmed outage log",
+       %{tmp_dir: root} do
+    c = IntegrationFixtures.context(root)
+    [[schema]] = S.rows(c.db, "SELECT current_schema()", [])
+    :ok = stop_supervised(DeviceRootLock)
+
+    {out_down, status_down} = inhibit_vm(root, schema, false)
+    assert status_down == 78, out_down
+    assert out_down =~ "integrity_contradiction_inhibit_unconfirmed", out_down
+    assert {:ok, %{recovery_state: "current"}} = Postgres.identity(c.db)
+
+    {out_ok, status_ok} = inhibit_vm(root, schema, true)
+    assert status_ok == 78, out_ok
+    assert out_ok =~ "stage=integrity_contradiction_inhibit ", out_ok
+    assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(c.db)
   end
 
   defp durable(c, bind, spec, sequence) do
@@ -230,6 +307,37 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
       GenServer.stop(db)
       System.halt(0)
     end
+    """
+
+    System.cmd(executable, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
+  end
+
+  defp inhibit_vm(root, schema, reachable?) do
+    executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
+    paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
+
+    source_barrier = Path.expand("../test/support/source_barrier.exs", __DIR__)
+
+    script = """
+    {:ok, _} = Application.ensure_all_started(:postgrex)
+    {:ok, _} = Application.ensure_all_started(:telemetry)
+    Logger.configure(level: :info)
+    Code.require_file(#{inspect(source_barrier)})
+    {:ok, db} = MedFabric.Store.Postgres.start_link(url: System.fetch_env!("DATABASE_URL"),
+      parameters: [search_path: #{inspect(schema)}], pool_size: 2)
+    if not #{inspect(reachable?)}, do: GenServer.stop(db)
+    {:ok, owner} = MedFabric.Exam.DeviceRootLock.start_link(name: nil,
+      root: #{inspect(root)}, deployment_uuid: "00000000-0000-4000-8000-000000000002")
+    urgent = %MedFabric.Store.Postgres{pool: db, lane: :urgent,
+      durability_policy: %{commit: :local_durable, schema: #{inspect(schema)}}}
+    context = %MedFabric.Exam.Context{db: urgent, urgent_db: urgent, effect_db: urgent,
+      root_owner: owner, artifact_dir: #{inspect(root)}, registry: nil, writers: nil, pubsub: nil}
+    module = MedFabric.Exam.AcquisitionRecovery
+    MedFabric.SourceBarrier.with_source(
+      module,
+      [{"System.halt(78)", "Logger.flush(); System.halt(78)"}],
+      fn -> module.inhibit_on_contradiction!(context, :unaccounted_stream_artifacts) end
+    )
     """
 
     System.cmd(executable, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script], stderr_to_stdout: true)

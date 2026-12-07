@@ -58,6 +58,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defdelegate accept_final(db, bind, final, clock), to: Settlement
   @doc "Freeze the bounded finalization input inside the settlement transaction."
   defdelegate freeze(tx, s), to: Settlement
+  @doc "Freeze the settlement input for the armed run with unknown-commit readback."
+  defdelegate freeze_settlement(db, id, run_id, deadline), to: Settlement
   @doc "Arm the exact due settlement run before starting work."
   defdelegate begin_settlement_work(db, id, run_id), to: Settlement
   @doc "Read back the current exact work token under writable policy."
@@ -68,6 +70,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defdelegate begin_verification(db, id, run_id, deadline), to: Settlement
   @doc "Complete a positively retired run under its exact work token."
   defdelegate finish_settlement_work(db, id, run_id, result), to: Settlement
+  @doc "Reconcile a retired run after an earlier unconfirmed finish transaction."
+  defdelegate reconcile_settlement_work(db, id, run_id, result), to: Settlement
   @doc "Check for armed runs that require cold reconciliation."
   defdelegate stranded_runs?(db), to: Settlement
   @doc "Normalize interrupted runs after cold physical reconciliation."
@@ -536,6 +540,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
     WITH base AS (
       SELECT
         a.id, a.created_at, a.profile, a.principal, s.site, a.state,
+        a.settlement_failure_class, a.blocked_reason,
+        f.freeze_id, f.digest AS frozen_digest,
         m.digest, r.choice, s.descriptors, s.generation,
         CASE
           WHEN m.body IS NULL THEN NULL
@@ -576,6 +582,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
         END AS projected_manifest
       FROM acquisitions a
       JOIN acquisition_sessions s USING(id)
+      LEFT JOIN acquisition_frozen_inputs f ON f.acquisition_id = a.id
       LEFT JOIN acquisition_manifests m ON m.acquisition_id = a.id
       LEFT JOIN reviews r ON r.acquisition_id = a.id
       WHERE a.encounter_id = $1
@@ -592,6 +599,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
     )
     SELECT
       id, profile, principal, site, state,
+      settlement_failure_class, blocked_reason, freeze_id, frozen_digest,
       CASE WHEN cumulative_bytes <= $2 THEN projected_manifest ELSE NULL END AS manifest,
       digest, choice, descriptors, generation,
       COALESCE((
@@ -614,6 +622,10 @@ defmodule MedFabric.Store.AcquisitionSessions do
             principal,
             site,
             state,
+            failure_class,
+            blocked_reason,
+            freeze_id,
+            frozen_digest,
             body,
             digest,
             choice,
@@ -628,6 +640,10 @@ defmodule MedFabric.Store.AcquisitionSessions do
             device: principal,
             site: site,
             phase: state,
+            failure_class: failure_class,
+            blocked_reason: blocked_reason,
+            freeze_id: freeze_id,
+            frozen_digest: frozen_digest,
             manifest: body,
             digest: digest,
             choice: choice,

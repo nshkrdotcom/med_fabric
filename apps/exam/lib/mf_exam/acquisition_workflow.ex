@@ -96,6 +96,43 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
 
   def stop(context, enc, id, actor), do: S.stop(Context.urgent(context), enc, id, actor)
 
+  def retry_verification(context, enc, id, actor, expected) do
+    with {:ok, target} <- normalize_retry_expected(expected),
+         :ok <- DeviceRootLock.rearm_eligible(context.root_owner, id) do
+      S.retry_verification(Context.urgent(context), enc, id, actor, target)
+    end
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
+      {:error, {:not_submitted, :unavailable}}
+  catch
+    :exit, _ ->
+      {:error, :root_owner_unavailable}
+  end
+
+  defp normalize_retry_expected(%{"mode" => "verification_blocked", "frozen_digest" => digest}) do
+    if MedEx.ContractRules.digest?(digest), do: {:ok, digest}, else: {:error, :retry_denied}
+  end
+
+  defp normalize_retry_expected(%{"mode" => "parked", "phase" => "settlement_pending"} = params) do
+    if params["freeze_id"] in [nil, ""] and params["frozen_digest"] in [nil, ""],
+      do: {:ok, {:parked, "settlement_pending", :no_frozen_input}},
+      else: {:error, :retry_denied}
+  end
+
+  defp normalize_retry_expected(%{
+         "mode" => "parked",
+         "phase" => "finalizing",
+         "freeze_id" => freeze_id,
+         "frozen_digest" => digest
+       }) do
+    if S.identifier?(freeze_id) and MedEx.ContractRules.digest?(digest),
+      do: {:ok, {:parked, "finalizing", {freeze_id, digest}}},
+      else: {:error, :retry_denied}
+  end
+
+  defp normalize_retry_expected(%{}), do: {:error, :retry_denied}
+  defp normalize_retry_expected(expected), do: {:ok, expected}
+
   @doc "Hold a root playback reservation through verified reads and synchronous local response handoff."
   # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
   def with_segment(context, enc, id, actor, digest, name, first, sha, respond_fun)

@@ -76,22 +76,49 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   end
 
   defp retire_job(context, ref, job, acc, now) do
-    if job.down and DeviceRootLock.verification_retired?(context.root_owner, job.id, job.pid) do
-      unless AcquisitionManifest.known_quiescent?(job.result), do: System.halt(1)
-
-      case S.finish_settlement_work(Context.effects(context), job.id, job.token, job.result) do
-        {:ok, :ok} ->
-          acc
-
-        {:ok, :retired_no_claim} ->
-          LogPrivacy.failure("settlement_retired_no_claim", :commit_unknown)
-          acc
-
-        _ ->
+    case {job.down, job.result} do
+      {true, {kind, result}} when kind in [:not_started, :retired] ->
+        if DeviceRootLock.verification_retired?(context.root_owner, job.id, job.pid) do
+          finish_retired_job(context, ref, job, result, acc, now)
+        else
           keep_job(ref, job, acc, now)
+        end
+
+      {true, _} ->
+        System.halt(1)
+
+      {false, _} ->
+        keep_job(ref, job, acc, now)
+    end
+  end
+
+  defp finish_retired_job(context, ref, job, result, acc, now) do
+    outcome =
+      if Map.get(job, :reconciling, false) do
+        S.reconcile_settlement_work(Context.effects(context), job.id, job.token, result)
+      else
+        S.finish_settlement_work(Context.effects(context), job.id, job.token, result)
       end
-    else
-      keep_job(ref, job, acc, now)
+
+    case outcome do
+      {:ok, :ok} ->
+        acc
+
+      {:ok, :retired_no_claim} ->
+        LogPrivacy.failure("settlement_retired_no_claim", :commit_unknown)
+        acc
+
+      {:error, :commit_unknown} ->
+        keep_job(ref, Map.put(job, :reconciling, true), acc, now)
+
+      {:error, {:not_submitted, _}} ->
+        keep_job(ref, job, acc, now)
+
+      {:error, {:rollback, kind, _}} when kind in [:contention, :cancelled] ->
+        keep_job(ref, job, acc, now)
+
+      _ ->
+        System.halt(1)
     end
   end
 
@@ -168,6 +195,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
           pid: pid,
           result: nil,
           down: false,
+          reconciling: false,
           retire_by: deadline + @retirement_ms
         }
 

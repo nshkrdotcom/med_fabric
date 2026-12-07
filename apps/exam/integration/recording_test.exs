@@ -458,6 +458,68 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     end
   end
 
+  test "host retry_verification checks root quiescence before SQL and preserves active profile while parked",
+       %{tmp_dir: root} do
+    c = IntegrationFixtures.context(root)
+    {bind, _} = IntegrationFixtures.device(c, "plx_spot_check")
+    final = %{"count" => "0", "digest" => AcquisitionManifest.inventory_digest([])}
+    assert {:ok, _} = AcquisitionManifest.finish(c, bind, final)
+
+    for n <- 1..3 do
+      _ = IntegrationFixtures.arm(c, bind.id)
+      assert :ok = S.recover_interrupted_runs(c.effect_db)
+      if n < 3, do: IntegrationFixtures.make_due(c, bind.id)
+    end
+
+    # A new handshake for the same profile cannot claim the parked slot.
+    assert {:error, :active_profile_busy} =
+             S.admit(c.db, %{kind: :device, id: "gateway"}, %{
+               "api_revision" => 3,
+               "acquisition" => "competing_plx",
+               "encounter" => "encounter",
+               "boot" => "boot",
+               "profile" => "plx_spot_check",
+               "descriptors" => %{}
+             })
+
+    parent = self()
+
+    {holder, ref} =
+      spawn_monitor(fn ->
+        :ok = MedFabric.Exam.DeviceRootLock.verification_slot(c.root_owner, bind.id)
+        send(parent, :slot_held)
+
+        receive do
+          :release -> :ok = MedFabric.Exam.DeviceRootLock.verification_done(c.root_owner, bind.id)
+        end
+      end)
+
+    assert_receive :slot_held
+
+    assert {:error, :prior_effect_not_quiescent} =
+             MedFabric.Exam.AcquisitionWorkflow.retry_verification(
+               c,
+               "encounter",
+               bind.id,
+               "clinician",
+               %{"mode" => "parked", "phase" => "settlement_pending"}
+             )
+
+    send(holder, :release)
+    assert_receive {:DOWN, ^ref, :process, ^holder, :normal}
+
+    assert {:ok, :ok} =
+             MedFabric.Exam.AcquisitionWorkflow.retry_verification(
+               c,
+               "encounter",
+               bind.id,
+               "clinician",
+               %{"mode" => "parked", "phase" => "settlement_pending"}
+             )
+
+    assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
+  end
+
   test "retired journals require a new generation and are never opened writable again", %{
     tmp_dir: root
   } do

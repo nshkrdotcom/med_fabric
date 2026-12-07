@@ -168,6 +168,26 @@ defmodule MedFabric.ExamWeb.DeviceLive do
      assign(s, :message, if(match?({:ok, _}, result), do: "Stop requested", else: "Stop refused"))}
   end
 
+  defp event("retry-settlement", %{"acquisition_id" => id} = p, s) do
+    message =
+      case AcquisitionWorkflow.retry_verification(
+             Exam.context(),
+             s.assigns.enc,
+             id,
+             s.assigns.actor,
+             p
+           ) do
+        {:ok, :ok} -> "Settlement retry requested"
+        {:error, :commit_unknown} -> "Settlement retry outcome unknown; refresh status"
+        _ -> "Settlement retry refused"
+      end
+
+    {:noreply,
+     s
+     |> assign(:message, message)
+     |> assign(:rows, acquisition_rows(s.assigns.enc, s.assigns.actor, s.assigns.rows))}
+  end
+
   defp event("gain", %{"acquisition_id" => id, "gain" => gain, "request_id" => request_id}, s) do
     result =
       DeviceCommands.request(
@@ -223,6 +243,17 @@ defmodule MedFabric.ExamWeb.DeviceLive do
         <button :if={Map.has_key?(@opened_evidence, {row.id, row.digest})} phx-click="close-evidence">Close evidence</button>
         <% row = %{row | manifest: row.manifest || @opened_evidence[{row.id, row.digest}]} %>
         <h2>{row.profile}</h2><p>{row.site} · {row.phase}</p>
+        <p :if={row.failure_class == "operator_retry_required"}>Settlement parked after repeated interrupted runs ({row.phase}); operator retry required.</p>
+        <p :if={row.phase in ["verification_blocked", "integrity_blocked"] && row.blocked_reason}>Blocked reason: {row.blocked_reason}</p>
+        <form :if={row.failure_class == "operator_retry_required" && row.phase in ["settlement_pending", "finalizing"]} phx-submit="retry-settlement">
+          <input type="hidden" name="acquisition_id" value={row.id} /><input type="hidden" name="mode" value="parked" /><input type="hidden" name="phase" value={row.phase} />
+          <input :if={row.phase == "finalizing"} type="hidden" name="freeze_id" value={row.freeze_id} /><input :if={row.phase == "finalizing"} type="hidden" name="frozen_digest" value={row.frozen_digest} />
+          <button>Retry parked settlement</button>
+        </form>
+        <form :if={row.phase == "verification_blocked" && row.frozen_digest} phx-submit="retry-settlement">
+          <input type="hidden" name="acquisition_id" value={row.id} /><input type="hidden" name="mode" value="verification_blocked" /><input type="hidden" name="frozen_digest" value={row.frozen_digest} />
+          <button>Retry verification</button>
+        </form>
         <button :if={row.phase == "capturing"} phx-click="stop" phx-value-id={row.id}>Request source stop</button>
         <div :if={row.live} id={"live-ecg-#{row.id}"}>
           <p>Live synthetic ECG · {row.live.unit} · samples {row.live.first}–{row.live.end_sample}; display only</p>

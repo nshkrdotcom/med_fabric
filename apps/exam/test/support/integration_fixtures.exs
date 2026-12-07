@@ -190,7 +190,7 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     :ok
   end
 
-  def device(context, profile \\ "paired_exam") do
+  def device(context, profile \\ "paired_exam", acquisition \\ "device_acquisition") do
     true = DeviceSessions.enroll(context.db, "gateway", String.duplicate("t", 48))
 
     {:ok, :ok} =
@@ -208,13 +208,12 @@ defmodule MedFabric.Exam.IntegrationFixtures do
         do: %{},
         else:
           Map.new(["audio", "ecg"], fn name ->
-            {name,
-             MedEx.Serialization.to_map(spec(name, "device_acquisition", "gateway", "boot"))}
+            {name, MedEx.Serialization.to_map(spec(name, acquisition, "gateway", "boot"))}
           end)
 
     hello = %{
       "api_revision" => 3,
-      "acquisition" => "device_acquisition",
+      "acquisition" => acquisition,
       "encounter" => "encounter",
       "boot" => "boot",
       "profile" => profile,
@@ -314,13 +313,14 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     token = S.nonce()
 
     with {:ok, ^token} <- S.begin_settlement_work(context.effect_db, acquisition, token) do
-      result = run_owned(fn -> AcquisitionManifest.run(context, acquisition, token, deadline) end)
+      case run_owned(fn -> AcquisitionManifest.run(context, acquisition, token, deadline) end) do
+        {kind, result} when kind in [:not_started, :retired] ->
+          {:ok, :ok} = S.finish_settlement_work(context.effect_db, acquisition, token, result)
+          result
 
-      if AcquisitionManifest.known_quiescent?(result) do
-        {:ok, :ok} = S.finish_settlement_work(context.effect_db, acquisition, token, result)
+        {:unproved, result} ->
+          result
       end
-
-      result
     end
   end
 

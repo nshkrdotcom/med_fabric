@@ -99,7 +99,10 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
       }
 
       state = %{context: c, jobs: %{ref => job}, limit: 1, verified_clean: true}
-      result = {:settlement_result, worker, bind.id, run_id, {:error, :verification_deadline}}
+
+      result =
+        {:settlement_result, worker, bind.id, run_id,
+         {:not_started, {:error, :verification_deadline}}}
 
       {first, second} =
         if unquote(order) == :worker_first, do: {result, :scan}, else: {:scan, result}
@@ -260,7 +263,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
       id: id,
       token: run_id,
       pid: dead,
-      result: {:error, :verification_deadline},
+      result: {:not_started, {:error, :verification_deadline}},
       down: true,
       retire_by: now() + 30_000
     }
@@ -297,7 +300,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
       id: id,
       token: token,
       pid: dead,
-      result: {:error, :verification_deadline},
+      result: {:not_started, {:error, :verification_deadline}},
       down: true,
       retire_by: now() + 30_000
     }
@@ -375,7 +378,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
       id: expired_id,
       token: run_id,
       pid: dead,
-      result: {:error, :verification_deadline},
+      result: {:not_started, {:error, :verification_deadline}},
       down: true,
       retire_by: now() + 30_000
     }
@@ -390,7 +393,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
       [{anchor, "    MedFabric.SourceBarrier.pause(:refill_started, id)\n" <> anchor}],
       fn ->
         SourceBarrier.arm(:refill_started, :any)
-        readback = "      {:error, :commit_unknown} -> confirm_retired(db, id, result)"
+        readback = finish_readback_anchor()
         force_lost_reply = "      {:ok, :ok} -> confirm_retired(db, id, result)"
 
         {state, worker, barrier} =
@@ -422,7 +425,11 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
 
         send(worker, {:fabric_continue, barrier})
         token = new_job.token
-        assert_receive {:settlement_result, ^worker, ^next_id, ^token, {:ok, _}} = result, 5_000
+
+        assert_receive {:settlement_result, ^worker, ^next_id, ^token, {:retired, {:ok, _}}} =
+                         result,
+                       5_000
+
         assert_receive {:DOWN, ^new_ref, :process, ^worker, :normal} = down, 2_000
         assert {:noreply, state} = AcquisitionFinalizer.handle_info(result, state)
         assert {:noreply, state} = AcquisitionFinalizer.handle_info(down, state)
@@ -435,7 +442,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
   test "finish readback preserves an authorized successor armed after commit", %{tmp_dir: root} do
     {c, id, frozen} = frozen(root)
     token = IntegrationFixtures.arm(c, id)
-    readback = "      {:error, :commit_unknown} -> confirm_retired(db, id, result)"
+    readback = finish_readback_anchor()
 
     successor_before_readback = """
           {:ok, :ok} ->
@@ -470,6 +477,127 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
                  )
       end
     )
+  end
+
+  test "delayed finish reconciliation survives DB outage after commit_unknown and frees slot on reconnect",
+       %{tmp_dir: root} do
+    {c, id, _} = frozen(root)
+    run_id = IntegrationFixtures.arm(c, id)
+    {dead, ref} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^ref, :process, ^dead, :normal}
+
+    job = %{
+      id: id,
+      token: run_id,
+      pid: dead,
+      result: {:not_started, {:error, :verification_deadline}},
+      down: true,
+      reconciling: false,
+      retire_by: now() + 30_000
+    }
+
+    state = %{context: c, jobs: %{ref => job}, limit: 1, verified_clean: true}
+    readback = finish_readback_anchor()
+    force_outage = "      {:ok, :ok} -> {:error, :commit_unknown}"
+
+    state =
+      SourceBarrier.with_source(
+        Settlement,
+        [{readback, force_outage <> "\n" <> readback}],
+        fn ->
+          assert {:noreply, next} = AcquisitionFinalizer.handle_info(:scan, state)
+          assert next.jobs[ref].reconciling == true
+          next
+        end
+      )
+
+    IntegrationFixtures.with_held_connections([{c.effect_db, 8}], fn ->
+      assert {:noreply, ^state} = AcquisitionFinalizer.handle_info(:scan, state)
+    end)
+
+    assert {:noreply, cleared} = AcquisitionFinalizer.handle_info(:scan, state)
+    assert cleared.jobs == %{}
+
+    assert [[nil, "capacity", 0]] =
+             S.rows(
+               c.db,
+               "SELECT settlement_run_id,settlement_failure_class,verification_attempts FROM acquisitions WHERE id=$1",
+               [id]
+             )
+  end
+
+  test "checked retirement unwinds acquired gates on transient read failure without blocking integrity",
+       %{tmp_dir: root} do
+    c = IntegrationFixtures.context(root)
+    {bind, hello} = IntegrationFixtures.device(c)
+    {:ok, audio} = MedEx.Serialization.stream_spec(hello["descriptors"]["audio"])
+    {:ok, ecg} = MedEx.Serialization.stream_spec(hello["descriptors"]["ecg"])
+
+    {:ok, a_in, _} =
+      MedFabric.Exam.AcquisitionIngress.open(c, bind, "audio", audio.descriptor_ref)
+
+    {:ok, _} = MedFabric.Exam.AcquisitionIngress.call(a_in, {:frame, IntegrationFixtures.frame()})
+    {:ok, _} = MedFabric.Exam.AcquisitionIngress.call(a_in, :checkpoint)
+    :ok = MedFabric.Exam.AcquisitionIngress.call(a_in, :retire)
+
+    {:ok, e_in, %{receipt: ecg_receipt}} =
+      MedFabric.Exam.AcquisitionIngress.open(c, bind, "ecg", ecg.descriptor_ref)
+
+    {:ok, _} =
+      MedFabric.Exam.AcquisitionIngress.call(
+        e_in,
+        {:frame,
+         %MedEx.Wire.FrameV1{
+           stream_number: 2,
+           source_epoch: 0,
+           config_epoch: :unknown,
+           sample_count: 2,
+           sequence: 0,
+           first_sample: 0,
+           payload: <<1, 0, 2, 0>>
+         }
+         |> MedEx.Wire.FrameV1.encode()
+         |> elem(1)}
+      )
+
+    {:ok, _} = MedFabric.Exam.AcquisitionIngress.call(e_in, :checkpoint)
+    Process.exit(e_in, :kill)
+    assert {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
+
+    ecg_chunk =
+      Path.join(
+        AcquisitionManifest.attempt_dir(c, bind.id, "ecg", ecg_receipt.fence),
+        "00000001.mec4"
+      )
+
+    File.chmod!(ecg_chunk, 0o000)
+
+    try do
+      assert {:error, {:read_failed, :eacces}} = IntegrationFixtures.run_finalization(c, bind.id)
+      root_state = :sys.get_state(c.root_owner)
+      assert root_state.jobs == %{}
+      refute Map.has_key?(root_state.gates, {bind.id, "audio"})
+      assert root_state.gates[{bind.id, "ecg"}].poisoned == true
+
+      assert [["settlement_pending", nil, "capacity", 0]] =
+               S.rows(
+                 c.db,
+                 "SELECT state,settlement_run_id,settlement_failure_class,verification_attempts FROM acquisitions WHERE id=$1",
+                 [bind.id]
+               )
+    after
+      File.chmod!(ecg_chunk, 0o600)
+    end
+
+    :ok = IntegrationFixtures.make_due(c, bind.id)
+    assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
+    assert {:ok, "sealed"} = S.phase(c.db, bind.id)
+  end
+
+  defp finish_readback_anchor do
+    "      {:error, :commit_unknown} -> confirm_retired(db, id, result)\n" <>
+      "      outcome -> outcome\n    end\n  end\n\n" <>
+      "  @doc \"Reconcile a retired run whose earlier finish transaction had an unknown COMMIT.\""
   end
 
   def arm_successor(db, id) do

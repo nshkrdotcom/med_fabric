@@ -105,13 +105,14 @@ digest, phase, exact terminal receipts and exact installed outputs, then writes
 the final manifest reference and `sealed` phase. There is no candidate/staging
 table and no durable transport observation table. Source polling never reruns verification. Confirmed ordinary resource refusals consume no deterministic repair budget.
 Interrupted started runs back off for 15 then 60 seconds; the third parks
-without changing phase or releasing the active profile. The authorized Store
-rearm requires exact phase and absent frozen input or exact freeze identity and
-digest. The host operator path remains to be completed and qualified. Frozen
-deterministic repair failures have a separate two-attempt budget; exhaustion
-becomes `verification_blocked`, and retry must name the same frozen digest.
-The remaining origin classification is not yet qualified; unknown evidence is
-not a proved integrity contradiction.
+without changing phase or releasing the active profile. Authorized operator
+rearm checks local root quiescence before locking SQL and requires exact phase
+and absent frozen input or exact freeze identity and digest, resetting only the
+interrupted counter so the scheduler arms the next run. Frozen deterministic
+repair failures have a separate two-attempt budget; exhaustion becomes
+`verification_blocked`, and retry must name the same frozen digest. Worker
+retirement requires explicit local slot and gate proof; transient read or
+resource failures reschedule without fabricating an integrity contradiction.
 An absolute five-minute deadline quarantines a still running physical owner;
 a late result cannot promote the blocked phase.
 One finalizer coordinator scans durable due work at startup and once per second.

@@ -452,14 +452,46 @@ defmodule MedFabric.Store.PostgresTest do
     assert uuid == second.uuid
   end
 
-  test "TCP socket drop after server COMMIT returns commit_unknown while durable readback confirms commit",
-       c do
+  test "freeze, repair, retry, normalization and promotion read back lost COMMIT replies", c do
+    {db, drop_flag} = commit_drop_proxy(c)
+    assert_settlement_lifecycle_commit_drop(c, db, drop_flag)
+  end
+
+  test "finish classifies explicit integrity origins and refuses unclassified errors", c do
+    assert {:ok, bind} = S.admit(c.db, F.device(c.db), F.hello("plx_spot_check"))
+    assert {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
+    token = S.nonce()
+    assert {:ok, ^token} = S.begin_settlement_work(c.db, bind.id, token)
+
+    assert {:error, :unconfirmed_settlement_result} =
+             S.finish_settlement_work(c.db, bind.id, token, {:error, :unclassified_bug})
+
+    assert {:error, :unconfirmed_settlement_result} =
+             S.finish_settlement_work(c.db, bind.id, token, {:error, {:unknown, :eio}})
+
+    assert {:ok, :ok} =
+             S.finish_settlement_work(c.db, bind.id, token, {:error, {:read_failed, :eacces}})
+
+    assert [["settlement_pending", nil, "capacity", 0, 0, true, nil, nil]] =
+             settlement_image(c.db, bind.id)
+
     Postgrex.query!(
       Postgres.pool(c.db),
-      "CREATE TABLE commit_drop_probe (id text PRIMARY KEY)",
-      []
+      "UPDATE acquisitions SET settlement_next_due_at=clock_timestamp() WHERE id=$1",
+      [bind.id]
     )
 
+    token = S.nonce()
+    assert {:ok, ^token} = S.begin_settlement_work(c.db, bind.id, token)
+
+    assert {:ok, :ok} =
+             S.finish_settlement_work(c.db, bind.id, token, {:error, :manifest_conflict})
+
+    assert [["integrity_blocked", nil, "integrity", 1, 0, false, nil, nil]] =
+             settlement_image(c.db, bind.id)
+  end
+
+  defp commit_drop_proxy(c) do
     uri = URI.parse(System.fetch_env!("DATABASE_URL"))
     pg_host = String.to_charlist(uri.host || "127.0.0.1")
     pg_port = uri.port || 5432
@@ -495,6 +527,18 @@ defmodule MedFabric.Store.PostgresTest do
 
     db = Postgres.bootstrap(pool, c.schema)
     assert_proxy_spare_connection(db)
+    {db, drop_flag}
+  end
+
+  test "TCP socket drop after server COMMIT returns commit_unknown while durable readback confirms commit",
+       c do
+    Postgrex.query!(
+      Postgres.pool(c.db),
+      "CREATE TABLE commit_drop_probe (id text PRIMARY KEY)",
+      []
+    )
+
+    {db, drop_flag} = commit_drop_proxy(c)
     :atomics.put(drop_flag, 1, 1)
 
     assert {:error, :commit_unknown} =
@@ -577,6 +621,257 @@ defmodule MedFabric.Store.PostgresTest do
              settlement_image(c.db, id)
 
     assert {:error, :settlement_run_changed} = S.finish_settlement_work(c.db, id, token, result)
+  end
+
+  defp assert_settlement_lifecycle_commit_drop(c, proxy_db, drop_flag) do
+    assert {:ok, bind} = S.admit(c.db, F.device(c.db), F.hello("plx_spot_check"))
+    id = bind.id
+    assert {:ok, _} = S.stop(c.db, "encounter", id, "clinician")
+    deadline = System.monotonic_time(:millisecond) + 60_000
+    token = S.nonce()
+    assert {:ok, ^token} = S.begin_settlement_work(c.db, id, token)
+    assert_proxy_spare_connection(proxy_db)
+
+    # Freeze: discarded COMMIT rolls back; dropped COMMIT reply reads back exact frozen input.
+    :atomics.put(drop_flag, 1, 3)
+    assert {:error, :commit_unknown} = S.freeze_settlement(proxy_db, id, token, deadline)
+    assert_receive :proxy_discarded_commit, 3_000
+
+    assert [["settlement_pending", ^token, "work_started", 1, 0, true, nil, nil]] =
+             settlement_image(c.db, id)
+
+    assert_proxy_spare_connection(proxy_db)
+
+    :atomics.put(drop_flag, 1, 1)
+
+    assert {:ok, %{freeze_id: freeze_id, digest: frozen_digest, value: frozen_val}} =
+             S.freeze_settlement(proxy_db, id, token, deadline)
+
+    assert_receive :proxy_dropped_commit_reply, 3_000
+
+    assert [["finalizing", ^token, "work_started", 1, 0, true, ^freeze_id, nil]] =
+             settlement_image(c.db, id)
+
+    assert_proxy_spare_connection(proxy_db)
+
+    # Repairable finish: dropped COMMIT reply reads back without duplicate attempt increment.
+    :atomics.put(drop_flag, 1, 1)
+
+    assert {:ok, :retired_no_claim} =
+             S.finish_settlement_work(proxy_db, id, token, {:error, :manifest_capacity})
+
+    assert_receive :proxy_dropped_commit_reply, 3_000
+
+    assert [["finalizing", nil, "repairable", 0, 1, true, ^freeze_id, nil]] =
+             settlement_image(c.db, id)
+
+    assert {:ok, :retired_no_claim} =
+             S.reconcile_settlement_work(c.db, id, token, {:error, :manifest_capacity})
+
+    assert_proxy_spare_connection(proxy_db)
+
+    # Exhaust 2nd repairable attempt into verification_blocked, then test operator retry cutpoints.
+    Postgrex.query!(
+      Postgres.pool(c.db),
+      "UPDATE acquisitions SET settlement_next_due_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+      [id]
+    )
+
+    token2 = S.nonce()
+    assert {:ok, ^token2} = S.begin_settlement_work(c.db, id, token2)
+    assert {:ok, :ok} = S.finish_settlement_work(c.db, id, token2, {:error, :manifest_capacity})
+
+    assert [["verification_blocked", nil, "repairable", 0, 2, false, ^freeze_id, nil]] =
+             settlement_image(c.db, id)
+
+    :atomics.put(drop_flag, 1, 3)
+
+    assert {:error, :commit_unknown} =
+             S.retry_verification(proxy_db, "encounter", id, "clinician", frozen_digest)
+
+    assert_receive :proxy_discarded_commit, 3_000
+
+    assert [["verification_blocked", nil, "repairable", 0, 2, false, ^freeze_id, nil]] =
+             settlement_image(c.db, id)
+
+    assert_proxy_spare_connection(proxy_db)
+
+    :atomics.put(drop_flag, 1, 1)
+
+    assert {:ok, :ok} =
+             S.retry_verification(proxy_db, "encounter", id, "clinician", frozen_digest)
+
+    assert_receive :proxy_dropped_commit_reply, 3_000
+    assert [["finalizing", nil, nil, 0, 0, true, ^freeze_id, nil]] = settlement_image(c.db, id)
+    # Delayed finish reconciliation after intervening operator retry recognizes retired state.
+    assert {:ok, :retired_no_claim} =
+             S.reconcile_settlement_work(c.db, id, token2, {:error, :manifest_capacity})
+
+    assert_proxy_spare_connection(proxy_db)
+
+    # Cold normalization & parked rearm cutpoints (no duplicate failure increments).
+    for expected_failures <- 1..3 do
+      Postgrex.query!(
+        Postgres.pool(c.db),
+        "UPDATE acquisitions SET settlement_next_due_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+        [id]
+      )
+
+      t = S.nonce()
+      assert {:ok, ^t} = S.begin_settlement_work(c.db, id, t)
+
+      if expected_failures == 3 do
+        # Skip the initial read transaction listing armed runs.
+        :atomics.put(drop_flag, 1, -3)
+        assert {:error, :commit_unknown} = S.recover_interrupted_runs(proxy_db)
+        assert_receive :proxy_discarded_commit, 3_000
+
+        assert [["finalizing", ^t, "work_started", 3, 0, true, ^freeze_id, nil]] =
+                 settlement_image(c.db, id)
+
+        assert_proxy_spare_connection(proxy_db)
+
+        :atomics.put(drop_flag, 1, -1)
+        assert :ok = S.recover_interrupted_runs(proxy_db)
+        assert_receive :proxy_dropped_commit_reply, 3_000
+      else
+        assert :ok = S.recover_interrupted_runs(c.db)
+      end
+    end
+
+    assert [["finalizing", nil, "operator_retry_required", 3, 0, false, ^freeze_id, nil]] =
+             settlement_image(c.db, id)
+
+    assert_proxy_spare_connection(proxy_db)
+
+    parked = {:parked, "finalizing", {freeze_id, frozen_digest}}
+    :atomics.put(drop_flag, 1, 3)
+
+    assert {:error, :commit_unknown} =
+             S.retry_verification(proxy_db, "encounter", id, "clinician", parked)
+
+    assert_receive :proxy_discarded_commit, 3_000
+
+    assert [["finalizing", nil, "operator_retry_required", 3, 0, false, ^freeze_id, nil]] =
+             settlement_image(c.db, id)
+
+    assert_proxy_spare_connection(proxy_db)
+
+    :atomics.put(drop_flag, 1, 1)
+    assert {:ok, :ok} = S.retry_verification(proxy_db, "encounter", id, "clinician", parked)
+    assert_receive :proxy_dropped_commit_reply, 3_000
+    assert [["finalizing", nil, nil, 0, 0, true, ^freeze_id, nil]] = settlement_image(c.db, id)
+    assert_proxy_spare_connection(proxy_db)
+
+    # Promotion: discarded COMMIT rolls back; dropped COMMIT reply confirms exact manifest digest.
+    token_p = S.nonce()
+    assert {:ok, ^token_p} = S.begin_settlement_work(c.db, id, token_p)
+    proof = plx_promotion_proof(id, token_p, freeze_id, frozen_digest, frozen_val)
+
+    :atomics.put(drop_flag, 1, 3)
+    assert {:error, :commit_unknown} = S.promote(proxy_db, id, proof, deadline)
+    assert_receive :proxy_discarded_commit, 3_000
+
+    assert [["finalizing", ^token_p, "work_started", 1, 0, true, ^freeze_id, nil]] =
+             settlement_image(c.db, id)
+
+    assert_proxy_spare_connection(proxy_db)
+
+    :atomics.put(drop_flag, 1, 1)
+    manifest_digest = proof.digest
+    assert {:ok, ^manifest_digest} = S.promote(proxy_db, id, proof, deadline)
+    assert_receive :proxy_dropped_commit_reply, 3_000
+
+    assert [["sealed", nil, nil, 0, 0, false, ^freeze_id, ^manifest_digest]] =
+             settlement_image(c.db, id)
+
+    assert {:ok, :retired_no_claim} =
+             S.finish_settlement_work(
+               c.db,
+               id,
+               token_p,
+               {:error, {:promotion_unknown, manifest_digest}}
+             )
+  end
+
+  test "integrity finish reads back a lost COMMIT reply", c do
+    {proxy_db, drop_flag} = commit_drop_proxy(c)
+    assert {:ok, bind} = S.admit(c.db, F.device(c.db), F.hello("plx_spot_check"))
+    assert {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
+    token = S.nonce()
+    assert {:ok, ^token} = S.begin_settlement_work(c.db, bind.id, token)
+
+    :atomics.put(drop_flag, 1, 1)
+
+    assert {:ok, :retired_no_claim} =
+             S.finish_settlement_work(proxy_db, bind.id, token, {:error, :manifest_conflict})
+
+    assert_receive :proxy_dropped_commit_reply, 3_000
+
+    assert [["integrity_blocked", nil, "integrity", 1, 0, false, nil, nil]] =
+             settlement_image(c.db, bind.id)
+  end
+
+  defp plx_promotion_proof(id, run_id, freeze_id, frozen_digest, frozen_val) do
+    root = Path.join(System.tmp_dir!(), "mf_store_promote_" <> S.nonce())
+    File.mkdir_p!(root)
+    File.chmod!(root, 0o700)
+    root_token = make_ref()
+
+    owner =
+      spawn_link(fn ->
+        loop = fn recur ->
+          receive do
+            {:"$gen_call", from, {:med_ex_root_ownership, _}} ->
+              GenServer.reply(from, {:ok, %{root: root, token: root_token}})
+              recur.(recur)
+          end
+        end
+
+        loop.(loop)
+      end)
+
+    on_exit(fn ->
+      if Process.alive?(owner), do: Process.exit(owner, :normal)
+      File.rm_rf(root)
+    end)
+
+    s = frozen_val["session"]
+
+    manifest = %{
+      "schema" => "medfabric.acquisition-manifest.v4",
+      "freeze_id" => freeze_id,
+      "frozen_digest" => frozen_digest,
+      "acquisition" => id,
+      "encounter" => s["encounter"],
+      "source_kind" => s["source_kind"],
+      "principal" => s["principal"],
+      "profile" => s["profile"],
+      "site" => s["site"],
+      "boot" => s["boot"],
+      "generation" => s["frozen_generation"],
+      "repeat_of" => s["repeat_of"],
+      "disposition" => frozen_val["disposition"],
+      "streams" => %{},
+      "facts" => frozen_val["facts"],
+      "commands" => frozen_val["commands"],
+      "authority" => frozen_val["authority"],
+      "inventory" => frozen_val["inventory"],
+      "defects" => [%{"code" => "empty_inventory"}]
+    }
+
+    %{
+      root_owner: owner,
+      run_id: run_id,
+      root: root,
+      root_token: root_token,
+      freeze_id: freeze_id,
+      frozen_digest: frozen_digest,
+      outputs: %{},
+      expected_receipts: %{},
+      digest: MedEx.Serialization.digest(manifest),
+      manifest: manifest
+    }
   end
 
   defp settlement_image(db, id) do
@@ -704,7 +999,14 @@ defmodule MedFabric.Store.PostgresTest do
       :gen_tcp.close(server)
       send(parent, :proxy_discarded_commit)
     else
-      if flag == 1 and commit?, do: :atomics.put(drop_flag, 1, 2)
+      if commit? do
+        case flag do
+          1 -> :atomics.put(drop_flag, 1, 2)
+          skip_first when skip_first < 0 -> :atomics.put(drop_flag, 1, -skip_first)
+          _ -> :ok
+        end
+      end
+
       :ok = :gen_tcp.send(server, data)
       proxy_c2s(client, server, drop_flag, parent)
     end

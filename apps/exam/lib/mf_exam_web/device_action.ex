@@ -41,6 +41,11 @@ defmodule MedFabric.ExamWeb.DeviceAction do
         |> put_resp_header("cache-control", "no-store")
         |> send_resp(503, "Control busy")
 
+      {:error, :commit_unknown} ->
+        conn
+        |> put_resp_header("cache-control", "no-store")
+        |> send_resp(503, "Outcome unknown")
+
       _ ->
         send_resp(conn, 409, "Action refused")
     end
@@ -72,6 +77,9 @@ defmodule MedFabric.ExamWeb.DeviceAction do
 
   defp action(%{"action" => "stop"}, c, e, id, a),
     do: AcquisitionWorkflow.stop(c, e, id, a)
+
+  defp action(%{"action" => "retry_settlement"} = b, c, e, id, a),
+    do: AcquisitionWorkflow.retry_verification(c, e, id, a, b)
 
   defp action(
          %{"action" => "settle_delivery", "attempt_id" => attempt, "evidence" => evidence},

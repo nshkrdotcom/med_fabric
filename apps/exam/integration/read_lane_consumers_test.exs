@@ -134,6 +134,95 @@ defmodule MedFabric.Exam.ReadLaneConsumersTest do
     assert closed.assigns.opened_evidence == %{}
   end
 
+  test "DeviceLive and DeviceAction expose authorized parked and verification-blocked retry", %{
+    context: c
+  } do
+    {plx, _} = IntegrationFixtures.device(c, "plx_spot_check", "plx_retry")
+    assert {:ok, _} = AcquisitionSessions.stop(c.db, "encounter", plx.id, "clinician")
+    {:ok, frozen} = IntegrationFixtures.freeze_fixture(c, plx.id)
+
+    for n <- 1..3 do
+      _ = IntegrationFixtures.arm(c, plx.id)
+      assert :ok = AcquisitionSessions.recover_interrupted_runs(c.effect_db)
+      if n < 3, do: IntegrationFixtures.make_due(c, plx.id)
+    end
+
+    {:ok, socket} =
+      DeviceLive.mount(%{"encounter_id" => "encounter"}, session(), live_socket(DeviceLive))
+
+    html = DeviceLive.render(socket.assigns) |> Safe.to_iodata() |> IO.iodata_to_binary()
+    assert html =~ "Settlement parked after repeated interrupted runs (finalizing)"
+    assert html =~ "Retry parked settlement"
+
+    {:noreply, refused} =
+      DeviceLive.handle_event(
+        "retry-settlement",
+        %{
+          "acquisition_id" => plx.id,
+          "mode" => "parked",
+          "phase" => "finalizing",
+          "freeze_id" => frozen.freeze_id,
+          "frozen_digest" => String.duplicate("0", 64)
+        },
+        socket
+      )
+
+    assert refused.assigns.message == "Settlement retry refused"
+
+    {:noreply, rearmed} =
+      DeviceLive.handle_event(
+        "retry-settlement",
+        %{
+          "acquisition_id" => plx.id,
+          "mode" => "parked",
+          "phase" => "finalizing",
+          "freeze_id" => frozen.freeze_id,
+          "frozen_digest" => frozen.digest
+        },
+        refused
+      )
+
+    assert rearmed.assigns.message == "Settlement retry requested"
+
+    # Exhaust two repairable failures into verification_blocked, then rearm via DeviceAction HTTP POST.
+    for attempt <- 0..1 do
+      token = IntegrationFixtures.arm(c, plx.id)
+
+      assert {:ok, :ok} =
+               AcquisitionSessions.finish_settlement_work(
+                 c.effect_db,
+                 plx.id,
+                 token,
+                 {:error, :manifest_capacity}
+               )
+
+      if attempt == 0, do: IntegrationFixtures.make_due(c, plx.id)
+    end
+
+    csrf_token = Plug.CSRFProtection.get_csrf_token()
+
+    conn =
+      Plug.Test.conn(:post, "/encounters/encounter/acquisitions/#{plx.id}/action", %{
+        "action" => "retry_settlement",
+        "mode" => "verification_blocked",
+        "frozen_digest" => frozen.digest
+      })
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Plug.Conn.put_req_header("x-csrf-token", csrf_token)
+      |> Plug.Test.init_test_session(
+        Map.put(session(), "_csrf_token", Plug.CSRFProtection.dump_state())
+      )
+
+    conn =
+      Enum.reduce(proxy_headers("clinician"), conn, fn {k, v}, cur ->
+        Plug.Conn.put_req_header(cur, k, v)
+      end)
+
+    resp = Endpoint.call(conn, [])
+    assert resp.status == 200
+    assert {:ok, _} = IntegrationFixtures.run_finalization(c, plx.id)
+  end
+
   test "real LiveView callbacks, proxy membership and PubSub refresh use the ordinary pool despite urgent/effect pressure",
        %{
          context: c

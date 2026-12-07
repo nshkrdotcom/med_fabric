@@ -60,7 +60,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
     do: GenServer.call(owner, {:maintenance_done, token}, 5_000)
 
   defp finish_maintenance(owner, token, {:blocked_integrity, reason}) do
-    with :ok <- GenServer.call(owner, {:maintenance_done, token}, 5_000), do: {:error, reason}
+    with :ok <- GenServer.call(owner, {:maintenance_done, token}, 5_000),
+         do: {:error, {:blocked_integrity, reason}}
   end
 
   defp finish_maintenance(owner, token, {:pre_effect_refusal, reason}) do
@@ -427,6 +428,18 @@ defmodule MedFabric.Exam.DeviceRootLock do
     {:reply, retired, s}
   end
 
+  def handle_call({:rearm_eligible, id}, {caller, _}, s) do
+    assert_root_trusted!(s)
+
+    cond do
+      not runtime_admission?(s, caller) -> {:reply, {:error, :runtime_fenced}, s}
+      s.unsafe_consumer -> {:reply, {:error, :untrusted_root}, s}
+      s.maintenance != nil -> {:reply, {:error, :root_maintenance}, s}
+      not rearm_quiescent?(s, id) -> {:reply, {:error, :prior_effect_not_quiescent}, s}
+      true -> {:reply, :ok, s}
+    end
+  end
+
   def handle_call({:acquire_playback, token, deadline}, {owner, _}, s) do
     assert_root_trusted!(s)
 
@@ -490,7 +503,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
     if physical_admission and scope_allowed?(s, path, epoch, mode, pid) and
          not Map.has_key?(s.scopes, scope) do
-      entry = %{owner: pid, ref: Process.monitor(pid), mode: mode, path: path}
+      entry = %{owner: pid, parent: parent, ref: Process.monitor(pid), mode: mode, path: path}
       {:reply, :ok, put_in(s.scopes[scope], entry)}
     else
       {:reply, {:error, :root_scope_unavailable}, s}
@@ -1165,6 +1178,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def verification_retired?(pid, id, owner),
     do: GenServer.call(pid, {:verification_retired, id, owner}, 1_000)
 
+  def rearm_eligible(pid, id), do: GenServer.call(pid, {:rearm_eligible, id}, 1_000)
+
   def reserve_attempt(pid, id, fence, bytes, entries, purpose \\ :capture) do
     reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, 2)
   end
@@ -1272,10 +1287,28 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   defp verification_obligations?(s, owner) do
-    Enum.any?(s.scopes, fn {_, v} -> v.owner == owner end) or
-      Enum.any?(s.gates, fn {_, v} -> v.owner == owner end) or
+    Enum.any?(s.scopes, fn {_, v} -> v.owner == owner or Map.get(v, :parent) == owner end) or
+      Enum.any?(s.gates, fn {_, v} -> v.owner == owner and not v.poisoned end) or
       Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
       Enum.any?(s.openings, fn {_, v} -> v.owner == owner or v.caller == owner end)
+  end
+
+  defp rearm_quiescent?(s, id) do
+    MedFabric.Store.AcquisitionSessions.identifier?(id) and is_nil(s.jobs[id]) and
+      is_nil(s.sessions[id]) and not rearm_active_obligations?(s, id)
+  end
+
+  defp rearm_active_obligations?(s, id) do
+    prefix = Path.join([s.root, "acquisitions-v4", MedEx.Serialization.sha256(id)])
+
+    Enum.any?(s.scopes, fn {_, v} ->
+      v.path == prefix or String.starts_with?(v.path, prefix <> "/")
+    end) or
+      Enum.any?(s.openings, fn {{other, _}, _} -> other == id end) or
+      Enum.any?(s.gates, fn {{other, _}, v} ->
+        other == id and (not v.poisoned or Process.alive?(v.owner))
+      end) or
+      Enum.any?(s.resources, fn {_, v} -> v.id == id and Process.alive?(v.owner) end)
   end
 
   defp retire_verification_slot(s, id, owner, ref) do

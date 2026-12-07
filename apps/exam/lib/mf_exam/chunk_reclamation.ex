@@ -24,6 +24,9 @@ defmodule MedFabric.Exam.ChunkReclamation do
       end
 
     case result do
+      {:error, :restore_reconciliation_required} ->
+        {:pre_effect_refusal, :restore_reconciliation_required}
+
       {:error, reason}
       when reason in [
              :unaccounted_root_artifacts,
@@ -31,10 +34,9 @@ defmodule MedFabric.Exam.ChunkReclamation do
              :unaccounted_stream_artifacts,
              :unaccounted_manifest,
              :receipt_not_exact,
-             :untrusted_artifact_inventory,
-             :restore_reconciliation_required
+             :untrusted_artifact_inventory
            ] ->
-        {:blocked_integrity, :unaccounted_artifacts}
+        {:blocked_integrity, reason}
 
       {:error, :maintenance_unknown} ->
         {:unknown, :maintenance_unknown}
@@ -116,7 +118,20 @@ defmodule MedFabric.Exam.ChunkReclamation do
       ancestors = [prefix.receipt | prefix.provenance.ancestor_receipts]
       {:cont, {:ok, Enum.reduce(ancestors, pins, &MapSet.put(&2, &1.fence))}}
     else
-      _ -> {:halt, {:error, :receipt_not_exact}}
+      {:error, {:read_failed, _}} = error ->
+        {:halt, error}
+
+      {:error, reason}
+      when reason in [
+             :writer_active,
+             :root_owner_unavailable,
+             :root_scope_unavailable,
+             :change_stamp_unavailable
+           ] ->
+        {:halt, {:error, reason}}
+
+      _ ->
+        {:halt, {:error, :receipt_not_exact}}
     end
   end
 
