@@ -205,6 +205,11 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     assert {:next, _, :verified} =
              IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.scrub_next(c, cursor) end)
 
+    # Advance the fixture past the maintenance cooldown without sleeping.
+    :sys.replace_state(c.root_owner, fn state ->
+      %{state | last_maintenance: state.last_maintenance - 30_000}
+    end)
+
     assert :ok = IntegrationFixtures.run_owned(fn -> DeviceRootLock.maintain(c) end)
     refute File.exists?(candidate_dir)
   end
