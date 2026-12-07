@@ -66,7 +66,10 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
 
     SourceBarrier.with_source(
       MedEx.Storage.Objects,
-      [{barrier_call(:read), "{:error, :eio}"}],
+      [
+        {barrier_call(:read),
+         "if(path == #{inspect(path)}, do: {:error, :eio}, else: #{barrier_call(:read)})"}
+      ],
       fn ->
         assert {:error, {:read_failed, :eio}} =
                  AcquisitionManifest.read_manifest(context, "acq", digest)

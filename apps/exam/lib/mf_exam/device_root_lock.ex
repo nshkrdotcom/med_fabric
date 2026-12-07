@@ -4,6 +4,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   alias MedEx.Storage.{EffectiveUID, RootLock}
   alias MedFabric.Exam.{ChunkReclamation, LogPrivacy}
   alias MedFabric.Exam.DeviceRootLock.{Filesystem, Gate, Ledger}
+  alias MedFabric.Store.AcquisitionSessions
 
   @doc "Verify that a capture path and its ancestors satisfy local trust rules."
   defdelegate trusted_path(path), to: Filesystem
@@ -1294,7 +1295,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   defp rearm_quiescent?(s, id) do
-    MedFabric.Store.AcquisitionSessions.identifier?(id) and is_nil(s.jobs[id]) and
+    AcquisitionSessions.identifier?(id) and is_nil(s.jobs[id]) and
       is_nil(s.sessions[id]) and not rearm_active_obligations?(s, id)
   end
 

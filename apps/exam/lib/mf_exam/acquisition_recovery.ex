@@ -227,15 +227,10 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     frozen = Map.new(catalog.frozen, &{&1.acquisition, &1})
     sealed_ids = MapSet.new(for a <- catalog.acquisitions, a.state == "sealed", do: a.id)
 
-    if Enum.all?(catalog.frozen, &(Serialization.sha256(&1.bytes) == &1.digest)) do
-      Enum.reduce_while(installed, :ok, fn entry, :ok ->
-        case verify_startup_entry(context, catalog, frozen, sealed_ids, entry) do
-          :ok -> {:cont, :ok}
-          error -> {:halt, error}
-        end
+    with :ok <- verify_frozen_digests(catalog.frozen) do
+      verify_entries(installed, fn entry ->
+        verify_startup_entry(context, catalog, frozen, sealed_ids, entry)
       end)
-    else
-      {:error, :frozen_manifest_mismatch}
     end
   end
 
@@ -313,19 +308,18 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
             _ -> {:error, :unaccounted_artifact_prefix}
           end
 
-        if unwind_gates(context, held, read_gate_release?(result)) == :ok do
-          case result do
-            {:ok, :verified} -> {:next, key, :verified}
-            {:error, reason} -> classify_scrub_error(key, reason)
-          end
-        else
-          {:transient, :gate_cleanup_unknown}
+        case unwind_gates(context, held, read_gate_release?(result)) do
+          :ok -> scrub_result(key, result)
+          _ -> {:transient, :gate_cleanup_unknown}
         end
 
       {:error, reason} ->
         {:transient, reason}
     end
   end
+
+  defp scrub_result(key, {:ok, :verified}), do: {:next, key, :verified}
+  defp scrub_result(key, {:error, reason}), do: classify_scrub_error(key, reason)
 
   defp classify_scrub_error(_key, reason)
        when reason in [
@@ -502,16 +496,26 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   defp verify_frozen(context, catalog, installed) do
     frozen = Map.new(catalog.frozen, &{&1.acquisition, &1})
 
-    if Enum.all?(catalog.frozen, &(Serialization.sha256(&1.bytes) == &1.digest)) do
-      Enum.reduce_while(installed, :ok, fn entry, :ok ->
-        case verify_frozen_manifest(context, frozen, entry) do
-          :ok -> {:cont, :ok}
-          error -> {:halt, error}
-        end
+    with :ok <- verify_frozen_digests(catalog.frozen) do
+      verify_entries(installed, fn entry ->
+        verify_frozen_manifest(context, frozen, entry)
       end)
-    else
-      {:error, :frozen_manifest_mismatch}
     end
+  end
+
+  defp verify_frozen_digests(entries) do
+    if Enum.all?(entries, &(Serialization.sha256(&1.bytes) == &1.digest)),
+      do: :ok,
+      else: {:error, :frozen_manifest_mismatch}
+  end
+
+  defp verify_entries(entries, verify) do
+    Enum.reduce_while(entries, :ok, fn entry, :ok ->
+      case verify.(entry) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
   end
 
   defp verify_frozen_manifest(context, frozen, {id, bytes}) do
@@ -557,11 +561,16 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
           {:cont, {:ok, [key | held]}}
 
         error ->
-          if unwind_gates(context, held, true) == :ok,
-            do: {:halt, error},
-            else: {:halt, {:error, :gate_cleanup_unknown}}
+          {:halt, unwind_failed_acquire(context, held, error)}
       end
     end)
+  end
+
+  defp unwind_failed_acquire(context, held, error) do
+    case unwind_gates(context, held, true) do
+      :ok -> error
+      cleanup_error -> cleanup_error
+    end
   end
 
   defp prefixes(context, attempts) do
@@ -574,9 +583,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     Enum.reduce_while(entries, {:ok, %{}}, fn entry, {:ok, found} ->
       case AcquisitionManifest.read_manifest(context, entry.acquisition, entry.digest) do
         {:ok, bytes} ->
-          if CanonicalJSON.encode(entry.body) == bytes,
-            do: {:cont, {:ok, Map.put(found, entry.acquisition, bytes)}},
-            else: {:halt, {:error, :unaccounted_manifest}}
+          collect_manifest(entry, bytes, found)
 
         {:error, {:read_failed, _}} = error ->
           {:halt, error}
@@ -588,6 +595,12 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
           {:halt, {:error, :unaccounted_manifest}}
       end
     end)
+  end
+
+  defp collect_manifest(entry, bytes, found) do
+    if CanonicalJSON.encode(entry.body) == bytes,
+      do: {:cont, {:ok, Map.put(found, entry.acquisition, bytes)}},
+      else: {:halt, {:error, :unaccounted_manifest}}
   end
 
   # This scan catches journals/manifest directories that exist after the restored
@@ -645,15 +658,19 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
       Regex.match?(~r/\A[0-9a-f]{64}\.manifest\.mej1\.tmp-[A-Za-z0-9_-]{1,96}\z/, file) and
           Enum.any?(catalog.frozen, &(&1.acquisition == acquisition.id)) ->
-        case File.lstat(Path.join(path, file)) do
-          {:ok, %{type: :regular, size: size}} when size <= 67_108_864 -> {:cont, :ok}
-          {:error, :enoent} -> {:cont, :ok}
-          {:error, reason} -> {:halt, {:error, {:read_failed, reason}}}
-          _ -> {:halt, {:error, :unaccounted_manifest}}
-        end
+        namespace_temporary_manifest(Path.join(path, file))
 
       true ->
         {:halt, {:error, :unaccounted_acquisition_artifacts}}
+    end
+  end
+
+  defp namespace_temporary_manifest(path) do
+    case File.lstat(path) do
+      {:ok, %{type: :regular, size: size}} when size <= 67_108_864 -> {:cont, :ok}
+      {:error, :enoent} -> {:cont, :ok}
+      {:error, reason} -> {:halt, {:error, {:read_failed, reason}}}
+      _ -> {:halt, {:error, :unaccounted_manifest}}
     end
   end
 

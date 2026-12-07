@@ -469,9 +469,9 @@ defmodule MedFabric.Exam.AcquisitionManifest do
                    admit_by: terminal_authorization.admit_by,
                    wait_until: min(deadline, System.monotonic_time(:millisecond) + 30_000)
                  }
-               ),
-             :ok <- project_settlement_effect(db, terminal_authorization, closed.receipt, closed),
-             do: :ok
+               ) do
+          project_settlement_effect(db, terminal_authorization, closed.receipt, closed)
+        end
 
       case StreamWriter.retire(writer, attempt.fence, 30_000) do
         :ok -> physical_outcome(result)

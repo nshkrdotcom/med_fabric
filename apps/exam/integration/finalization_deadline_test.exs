@@ -5,7 +5,16 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
   # Uses fixed host names and hot-reloads source with SourceBarrier.
   use ExUnit.Case, async: false
   alias MedEx.Storage.RootAuthority
-  alias MedFabric.Exam.{AcquisitionFinalizer, AcquisitionManifest, Context, IntegrationFixtures}
+  alias MedEx.Wire.FrameV1
+
+  alias MedFabric.Exam.{
+    AcquisitionFinalizer,
+    AcquisitionIngress,
+    AcquisitionManifest,
+    Context,
+    IntegrationFixtures
+  }
+
   alias MedFabric.SourceBarrier
   alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedFabric.Store.AcquisitionSessions.Settlement
@@ -534,20 +543,20 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     {:ok, ecg} = MedEx.Serialization.stream_spec(hello["descriptors"]["ecg"])
 
     {:ok, a_in, _} =
-      MedFabric.Exam.AcquisitionIngress.open(c, bind, "audio", audio.descriptor_ref)
+      AcquisitionIngress.open(c, bind, "audio", audio.descriptor_ref)
 
-    {:ok, _} = MedFabric.Exam.AcquisitionIngress.call(a_in, {:frame, IntegrationFixtures.frame()})
-    {:ok, _} = MedFabric.Exam.AcquisitionIngress.call(a_in, :checkpoint)
-    :ok = MedFabric.Exam.AcquisitionIngress.call(a_in, :retire)
+    {:ok, _} = AcquisitionIngress.call(a_in, {:frame, IntegrationFixtures.frame()})
+    {:ok, _} = AcquisitionIngress.call(a_in, :checkpoint)
+    :ok = AcquisitionIngress.call(a_in, :retire)
 
     {:ok, e_in, %{receipt: ecg_receipt}} =
-      MedFabric.Exam.AcquisitionIngress.open(c, bind, "ecg", ecg.descriptor_ref)
+      AcquisitionIngress.open(c, bind, "ecg", ecg.descriptor_ref)
 
     {:ok, _} =
-      MedFabric.Exam.AcquisitionIngress.call(
+      AcquisitionIngress.call(
         e_in,
         {:frame,
-         %MedEx.Wire.FrameV1{
+         %FrameV1{
            stream_number: 2,
            source_epoch: 0,
            config_epoch: :unknown,
@@ -556,11 +565,11 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
            first_sample: 0,
            payload: <<1, 0, 2, 0>>
          }
-         |> MedEx.Wire.FrameV1.encode()
+         |> FrameV1.encode()
          |> elem(1)}
       )
 
-    {:ok, _} = MedFabric.Exam.AcquisitionIngress.call(e_in, :checkpoint)
+    {:ok, _} = AcquisitionIngress.call(e_in, :checkpoint)
     Process.exit(e_in, :kill)
     assert {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
 

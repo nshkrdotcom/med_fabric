@@ -313,15 +313,21 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     token = S.nonce()
 
     with {:ok, ^token} <- S.begin_settlement_work(context.effect_db, acquisition, token) do
-      case run_owned(fn -> AcquisitionManifest.run(context, acquisition, token, deadline) end) do
-        {kind, result} when kind in [:not_started, :retired] ->
-          {:ok, :ok} = S.finish_settlement_work(context.effect_db, acquisition, token, result)
-          result
-
-        {:unproved, result} ->
-          result
-      end
+      context
+      |> run_owned_finalization(acquisition, token, deadline)
+      |> finish_fixture_run(context, acquisition, token)
     end
+  end
+
+  defp run_owned_finalization(context, id, token, deadline),
+    do: run_owned(fn -> AcquisitionManifest.run(context, id, token, deadline) end)
+
+  defp finish_fixture_run({:unproved, result}, _, _, _), do: result
+
+  defp finish_fixture_run({kind, result}, context, id, token)
+       when kind in [:not_started, :retired] do
+    {:ok, :ok} = AcquisitionSessions.finish_settlement_work(context.effect_db, id, token, result)
+    result
   end
 
   # The root lock tracks filesystem consumers, which must exit normally.

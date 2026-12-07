@@ -754,22 +754,29 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
       )
 
     Enum.reduce_while(ids, :ok, fn [id, token], :ok ->
-      result =
-        case S.settlement(db, id, fn tx, _session -> recover_interrupted_run(tx, id, token) end) do
-          {:error, :commit_unknown} -> confirm_recovered_run(db, id)
-          outcome -> outcome
-        end
-
-      if result == {:ok, :ok}, do: {:cont, :ok}, else: {:halt, result}
+      case normalize_interrupted_run(db, id, token) do
+        {:ok, :ok} -> {:cont, :ok}
+        error -> {:halt, error}
+      end
     end)
   end
 
+  defp normalize_interrupted_run(db, id, token) do
+    case S.settlement(db, id, fn tx, _session -> recover_interrupted_run(tx, id, token) end) do
+      {:error, :commit_unknown} -> confirm_recovered_run(db, id)
+      outcome -> outcome
+    end
+  end
+
   defp confirm_recovered_run(db, id) do
-    case S.settlement(db, id, fn tx, s ->
-           S.writable!(tx)
-           unless recovered_disposition?(tx, s, id), do: S.abort(tx, :commit_unknown)
-           :ok
-         end) do
+    result =
+      S.settlement(db, id, fn tx, s ->
+        S.writable!(tx)
+        unless recovered_disposition?(tx, s, id), do: S.abort(tx, :commit_unknown)
+        :ok
+      end)
+
+    case result do
       {:ok, :ok} = ok -> ok
       {:error, :durability_policy_violation} = error -> error
       _ -> {:error, :commit_unknown}
@@ -849,20 +856,23 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   @spec retry_verification(term(), binary(), binary(), binary(), term()) ::
           {:ok, :ok} | {:error, term()}
   def retry_verification(db, enc, id, actor, expected) do
-    case S.settlement(
-           db,
-           id,
-           fn tx, s ->
-             S.writable!(tx)
-             S.authorize_encounter!(tx, enc, actor, :clinician, :mutate, :share)
+    result =
+      S.settlement(
+        db,
+        id,
+        fn tx, s ->
+          S.writable!(tx)
+          S.authorize_encounter!(tx, enc, actor, :clinician, :mutate, :share)
 
-             unless s.encounter == enc and not failed_terminal?(tx, id),
-               do: S.abort(tx, :retry_denied)
+          unless s.encounter == enc and not failed_terminal?(tx, id),
+            do: S.abort(tx, :retry_denied)
 
-             retry_locked!(tx, s, expected)
-           end,
-           :update
-         ) do
+          retry_locked!(tx, s, expected)
+        end,
+        :update
+      )
+
+    case result do
       {:error, :commit_unknown} -> confirm_retried(db, enc, id, actor, expected)
       outcome -> outcome
     end

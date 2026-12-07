@@ -13,6 +13,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     AcquisitionWire,
     AcquisitionWorkflow,
     Context,
+    DeviceRootLock,
     IntegrationFixtures
   }
 
@@ -486,18 +487,18 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
 
     {holder, ref} =
       spawn_monitor(fn ->
-        :ok = MedFabric.Exam.DeviceRootLock.verification_slot(c.root_owner, bind.id)
+        :ok = DeviceRootLock.verification_slot(c.root_owner, bind.id)
         send(parent, :slot_held)
 
         receive do
-          :release -> :ok = MedFabric.Exam.DeviceRootLock.verification_done(c.root_owner, bind.id)
+          :release -> :ok = DeviceRootLock.verification_done(c.root_owner, bind.id)
         end
       end)
 
     assert_receive :slot_held
 
     assert {:error, :prior_effect_not_quiescent} =
-             MedFabric.Exam.AcquisitionWorkflow.retry_verification(
+             AcquisitionWorkflow.retry_verification(
                c,
                "encounter",
                bind.id,
@@ -509,7 +510,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
     assert_receive {:DOWN, ^ref, :process, ^holder, :normal}
 
     assert {:ok, :ok} =
-             MedFabric.Exam.AcquisitionWorkflow.retry_verification(
+             AcquisitionWorkflow.retry_verification(
                c,
                "encounter",
                bind.id,

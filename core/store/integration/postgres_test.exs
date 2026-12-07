@@ -999,12 +999,10 @@ defmodule MedFabric.Store.PostgresTest do
       :gen_tcp.close(server)
       send(parent, :proxy_discarded_commit)
     else
-      if commit? do
-        case flag do
-          1 -> :atomics.put(drop_flag, 1, 2)
-          skip_first when skip_first < 0 -> :atomics.put(drop_flag, 1, -skip_first)
-          _ -> :ok
-        end
+      cond do
+        commit? and flag == 1 -> :atomics.put(drop_flag, 1, 2)
+        commit? and flag < 0 -> :atomics.put(drop_flag, 1, -flag)
+        true -> :ok
       end
 
       :ok = :gen_tcp.send(server, data)
