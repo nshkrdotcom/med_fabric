@@ -7,6 +7,7 @@
   exact prefix reconciliation and fail-stop for unproved custody.
 - Preserve retired finalizer state across failed due-row polling; stop for
   cold recovery when the work-arm commit outcome is unknown.
+- Add a real finalizer-process regression for result/DOWN and same-scan refill.
 - Qualification of this candidate is pending; prior results do not qualify it.
 
 ## [0.6.0] - 2026-12-05

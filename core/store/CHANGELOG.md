@@ -6,6 +6,8 @@
 - Guard parked rearm and retired settlement updates against stale run tokens.
 - Exercise real PostgreSQL rollback and dropped COMMIT replies for arm,
   finish and deployment inhibit.
+- Add wire-fault controls for discarded arm/inhibit COMMIT and unavailable
+  finish readback across reconnect.
 - Full source and installed qualification remain pending.
 
 ## [0.6.0] - 2026-12-05

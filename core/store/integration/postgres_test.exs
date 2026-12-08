@@ -491,7 +491,7 @@ defmodule MedFabric.Store.PostgresTest do
              settlement_image(c.db, bind.id)
   end
 
-  defp commit_drop_proxy(c) do
+  defp commit_drop_proxy(c, pool_size \\ 2) do
     uri = URI.parse(System.fetch_env!("DATABASE_URL"))
     pg_host = String.to_charlist(uri.host || "127.0.0.1")
     pg_port = uri.port || 5432
@@ -519,14 +519,20 @@ defmodule MedFabric.Store.PostgresTest do
       start_supervised!(
         {Postgres,
          url: proxy_url,
-         pool_size: 2,
+         pool_size: pool_size,
          parameters: [search_path: c.schema],
          after_connect_timeout: 5_000},
         id: :commit_drop_pool
       )
 
     db = Postgres.bootstrap(pool, c.schema)
-    assert_proxy_spare_connection(db)
+
+    if pool_size == 2 do
+      assert_proxy_spare_connection(db)
+    else
+      assert {:ok, [[_, _, _, _]]} = await_reconnect(db, 40)
+    end
+
     {db, drop_flag}
   end
 
@@ -562,6 +568,61 @@ defmodule MedFabric.Store.PostgresTest do
     assert_inhibit_commit_drop(c, db, drop_flag)
   end
 
+  for {cut, mode} <- [discarded: 7, committed: 4] do
+    test "#{cut} finish COMMIT with unavailable readback reconciles only after reconnect", c do
+      cut = unquote(cut)
+      {db, drop_flag} = commit_drop_proxy(c, 1)
+      assert {:ok, bind} = S.admit(c.db, F.device(c.db), F.hello("plx_spot_check"))
+      id = bind.id
+      assert {:ok, _} = S.stop(c.db, "encounter", id, "clinician")
+      token = S.nonce()
+      assert {:ok, ^token} = S.begin_settlement_work(c.db, id, token)
+      result = {:error, :verification_deadline}
+      armed = ["settlement_pending", token, "work_started", 1, 0, true, nil, nil]
+      retired = ["settlement_pending", nil, "capacity", 0, 0, true, nil, nil]
+      assert [^armed] = settlement_image(c.db, id)
+      armed_due = settlement_due(c.db, id)
+      :atomics.put(drop_flag, 1, unquote(mode))
+
+      cut_due =
+        try do
+          assert {:error, :commit_unknown} = S.finish_settlement_work(db, id, token, result)
+
+          if cut == :discarded do
+            assert_receive :proxy_discarded_commit, 3_000
+            assert [^armed] = settlement_image(c.db, id)
+            assert settlement_due(c.db, id) == armed_due
+          else
+            assert_receive :proxy_dropped_commit_reply, 3_000
+            assert [^retired] = settlement_image(c.db, id)
+          end
+
+          due = settlement_due(c.db, id)
+          assert :atomics.get(drop_flag, 1) == 6
+          # The independent connection can see truth, but the actual finishing
+          # lane cannot use it. Reconciliation must not assert a retirement.
+          assert {:error, {:not_submitted, :unavailable}} =
+                   S.reconcile_settlement_work(db, id, token, result)
+
+          assert settlement_image(c.db, id) == [if(cut == :discarded, do: armed, else: retired)]
+          assert settlement_due(c.db, id) == due
+          due
+        after
+          :atomics.put(drop_flag, 1, 0)
+        end
+
+      assert {:ok, [[_, _, _, _]]} = await_reconnect(db, 100)
+      expected = if cut == :discarded, do: :ok, else: :retired_no_claim
+      assert {:ok, ^expected} = S.reconcile_settlement_work(db, id, token, result)
+      assert [^retired] = settlement_image(c.db, id)
+      due = settlement_due(c.db, id)
+      if cut == :committed, do: assert(due == cut_due)
+      assert {:ok, :retired_no_claim} = S.reconcile_settlement_work(db, id, token, result)
+      assert [^retired] = settlement_image(c.db, id)
+      assert settlement_due(c.db, id) == due
+    end
+  end
+
   # Readback has no queue budget. Prove a second physical connection is
   # available before dropping replies on the connection executing COMMIT.
   defp assert_proxy_spare_connection(db) do
@@ -587,6 +648,12 @@ defmodule MedFabric.Store.PostgresTest do
 
     assert [["settlement_pending", nil, nil, 0, 0, true, nil, nil]] = settlement_image(c.db, id)
     drop_check(c, "acquisitions", "test_no_arm")
+
+    :atomics.put(drop_flag, 1, 3)
+    assert {:error, :commit_unknown} = S.begin_settlement_work(proxy_db, id, token)
+    assert_receive :proxy_discarded_commit, 3_000
+    assert [["settlement_pending", nil, nil, 0, 0, true, nil, nil]] = settlement_image(c.db, id)
+    assert_proxy_spare_connection(proxy_db)
 
     :atomics.put(drop_flag, 1, 1)
     assert {:error, :commit_unknown} = S.begin_settlement_work(proxy_db, id, token)
@@ -874,6 +941,11 @@ defmodule MedFabric.Store.PostgresTest do
     }
   end
 
+  defp settlement_due(db, id) do
+    [[due]] = S.rows(db, "SELECT settlement_next_due_at FROM acquisitions WHERE id=$1", [id])
+    due
+  end
+
   defp settlement_image(db, id) do
     S.rows(
       db,
@@ -901,6 +973,12 @@ defmodule MedFabric.Store.PostgresTest do
 
     assert {:error, :restore_identity_conflict} = Recovery.confirm_integrity_blocked(c.db, c.uuid)
     drop_check(c, "deployment_identity", "test_no_inhibit")
+
+    :atomics.put(drop_flag, 1, 3)
+    assert {:error, :commit_unknown} = Recovery.block_integrity(proxy_db, c.uuid)
+    assert_receive :proxy_discarded_commit, 3_000
+    assert {:error, :restore_identity_conflict} = Recovery.confirm_integrity_blocked(c.db, c.uuid)
+    assert_proxy_spare_connection(proxy_db)
 
     :atomics.put(drop_flag, 1, 1)
     assert {:error, :commit_unknown} = Recovery.block_integrity(proxy_db, c.uuid)
@@ -958,7 +1036,7 @@ defmodule MedFabric.Store.PostgresTest do
   end
 
   defp proxy_accept_loop(listen, pg_host, pg_port, drop_flag, parent) do
-    case :gen_tcp.accept(listen, 5_000) do
+    case :gen_tcp.accept(listen) do
       {:ok, client} ->
         proxy_connect(client, pg_host, pg_port, drop_flag, parent)
         proxy_accept_loop(listen, pg_host, pg_port, drop_flag, parent)
@@ -969,13 +1047,17 @@ defmodule MedFabric.Store.PostgresTest do
   end
 
   defp proxy_connect(client, pg_host, pg_port, drop_flag, parent) do
-    case :gen_tcp.connect(pg_host, pg_port, [:binary, active: false], 2_000) do
-      {:ok, server} ->
-        spawn_link(fn -> proxy_c2s(client, server, drop_flag, parent) end)
-        spawn_link(fn -> proxy_s2c(server, client, drop_flag, parent) end)
+    if :atomics.get(drop_flag, 1) == 6 do
+      :gen_tcp.close(client)
+    else
+      case :gen_tcp.connect(pg_host, pg_port, [:binary, active: false], 2_000) do
+        {:ok, server} ->
+          spawn_link(fn -> proxy_c2s(client, server, drop_flag, parent) end)
+          spawn_link(fn -> proxy_s2c(server, client, drop_flag, parent) end)
 
-      _ ->
-        :gen_tcp.close(client)
+        _ ->
+          :gen_tcp.close(client)
+      end
     end
   end
 
@@ -993,14 +1075,17 @@ defmodule MedFabric.Store.PostgresTest do
     flag = :atomics.get(drop_flag, 1)
     commit? = :binary.match(data, "COMMIT") != :nomatch
 
-    if flag == 3 and commit? do
-      :atomics.put(drop_flag, 1, 0)
+    # 4/5: drop the server COMMIT reply and reject reconnect; 7: discard
+    # before forwarding and reject reconnect. 6 lasts until the test clears it.
+    if flag in [3, 7] and commit? do
+      :atomics.put(drop_flag, 1, if(flag == 7, do: 6, else: 0))
       :gen_tcp.close(client)
       :gen_tcp.close(server)
       send(parent, :proxy_discarded_commit)
     else
       cond do
         commit? and flag == 1 -> :atomics.put(drop_flag, 1, 2)
+        commit? and flag == 4 -> :atomics.put(drop_flag, 1, 5)
         commit? and flag < 0 -> :atomics.put(drop_flag, 1, -flag)
         true -> :ok
       end
@@ -1013,8 +1098,10 @@ defmodule MedFabric.Store.PostgresTest do
   defp proxy_s2c(server, client, drop_flag, parent) do
     case :gen_tcp.recv(server, 0) do
       {:ok, data} ->
-        if :atomics.get(drop_flag, 1) == 2 and :binary.match(data, "COMMIT") != :nomatch do
-          :atomics.put(drop_flag, 1, 0)
+        flag = :atomics.get(drop_flag, 1)
+
+        if flag in [2, 5] and :binary.match(data, "COMMIT") != :nomatch do
+          :atomics.put(drop_flag, 1, if(flag == 5, do: 6, else: 0))
           :gen_tcp.close(client)
           :gen_tcp.close(server)
           send(parent, :proxy_dropped_commit_reply)

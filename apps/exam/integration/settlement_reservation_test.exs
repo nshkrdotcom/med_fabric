@@ -6,6 +6,7 @@ defmodule MedFabric.Exam.SettlementReservationTest do
   use ExUnit.Case, async: false
 
   alias MedFabric.Exam.{
+    AcquisitionFinalizer,
     AcquisitionIngress,
     AcquisitionManifest,
     Context,
@@ -293,6 +294,112 @@ defmodule MedFabric.Exam.SettlementReservationTest do
     end
   end
 
+  test "real scheduler waits for DOWN then retires projection refusal and refills in one scan", %{
+    tmp_dir: root
+  } do
+    c = IntegrationFixtures.context(root)
+    {bind, hello} = IntegrationFixtures.device(c)
+    {:ok, spec} = MedEx.Serialization.stream_spec(hello["descriptors"]["audio"])
+    interrupt_prefix(c, bind, spec)
+    id = bind.id
+    expected = projection_error(:unsubmitted)
+
+    # Source fault is limited to this acquisition. The real finalizer owns
+    # arm, worker launch, result/DOWN processing, finish and next due poll.
+    SourceBarrier.with_source(
+      MedFabric.Store.AcquisitionSessions.Effects,
+      projection_fault(projection_condition(id, :finish), :unsubmitted),
+      fn ->
+        SourceBarrier.with_source(AcquisitionFinalizer, scheduler_barriers(id), fn ->
+          SourceBarrier.arm(:scheduler_result, :any)
+          SourceBarrier.arm(:scheduler_next, :any)
+          SourceBarrier.arm(:scheduler_refill, :any)
+          finalizer = start_supervised!({AcquisitionFinalizer, c})
+
+          try do
+            assert_receive {:fabric_barrier, worker, :scheduler_result, result_barrier, ^id},
+                           10_000
+
+            monitor = Process.monitor(worker)
+
+            state =
+              await_scheduler(finalizer, fn state ->
+                Enum.any?(state.jobs, fn {_, j} -> j.result == {:retired, expected} end)
+              end)
+
+            [{ref, job}] = Map.to_list(state.jobs)
+            token = job.token
+            assert job.pid == worker and not job.down
+            refute DeviceRootLock.verification_retired?(c.root_owner, id, worker)
+            assert [[^token, "settlement_pending", 0, nil, 0, 0]] = disposition(c, id)
+            root_state = :sys.get_state(c.root_owner)
+            assert root_state.jobs == %{} and root_state.scopes == %{}
+            [{fence, resource}] = Map.to_list(root_state.resources)
+            assert %{id: ^id, active: false} = resource
+            assert Map.keys(root_state.gates) == [{id, "audio"}]
+            assert root_state.gates[{id, "audio"}].poisoned
+
+            {next, next_spec, _, _} = IntegrationFixtures.browser(c)
+            interrupt_prefix(c, next, next_spec)
+            next_id = next.id
+
+            # Exercise a real scan with a result but without the actual DOWN.
+            # A fabricated DOWN or direct call to finish would miss this edge.
+            send(finalizer, :scan)
+            assert :sys.get_state(finalizer).jobs == state.jobs
+            assert [[^token, "settlement_pending", 0, nil, 0, 0]] = disposition(c, id)
+            assert [[nil, "settlement_pending", 0, nil, 0, 0]] = disposition(c, next_id)
+
+            send(worker, {:fabric_continue, result_barrier})
+            assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}, 2_000
+            assert DeviceRootLock.verification_retired?(c.root_owner, id, worker)
+
+            assert_receive {:fabric_barrier, ^finalizer, :scheduler_refill, scan_barrier,
+                            {before, after_scan}}, 5_000
+
+            assert %{^ref => %{down: true, result: {:retired, ^expected}}} = before
+            assert map_size(before) == 1
+            refute Map.has_key?(after_scan, ref)
+            [{new_ref, new_job}] = Map.to_list(after_scan)
+            assert new_job.id == next_id
+            next_worker = new_job.pid
+            next_token = new_job.token
+            assert new_ref != ref and next_token != token
+            send(finalizer, {:fabric_continue, scan_barrier})
+
+            assert_receive {:fabric_barrier, ^next_worker, :scheduler_next, next_barrier,
+                            ^next_id}, 2_000
+
+            assert :sys.get_state(finalizer).jobs == after_scan
+            assert [[nil, "settlement_pending", 0, nil, 0, 0]] = disposition(c, id)
+            assert [[^next_token, "settlement_pending", 0, nil, 0, 0]] = disposition(c, next_id)
+            assert :sys.get_state(c.root_owner).resources[fence] == resource
+            assert :sys.get_state(c.root_owner).gates[{id, "audio"}].poisoned
+
+            assert [["capacity", 0, true]] =
+                     S.rows(
+                       c.db,
+                       "SELECT settlement_failure_class,settlement_failures," <>
+                         "settlement_next_due_at>clock_timestamp() FROM acquisitions WHERE id=$1",
+                       [id]
+                     )
+
+            next_monitor = Process.monitor(next_worker)
+            send(next_worker, {:fabric_continue, next_barrier})
+            assert_receive {:DOWN, ^next_monitor, :process, ^next_worker, :normal}, 10_000
+            assert %{jobs: jobs} = await_scheduler(finalizer, &(&1.jobs == %{}))
+            assert jobs == %{}
+            assert {:ok, "sealed"} = S.phase(c.db, next_id)
+            assert [[nil, "settlement_pending", 0, nil, 0, 0]] = disposition(c, id)
+            assert :sys.get_state(c.root_owner).resources[fence] == resource
+          after
+            stop_supervised(AcquisitionFinalizer)
+          end
+        end)
+      end
+    )
+  end
+
   test "missing writer retirement proof cannot free the slot even after terminal projection", %{
     tmp_dir: root
   } do
@@ -324,6 +431,45 @@ defmodule MedFabric.Exam.SettlementReservationTest do
 
   def lose_retirement_reply(:ok), do: {:error, {:unknown, :retirement_unavailable}}
   def lose_retirement_reply(error), do: error
+
+  # These barriers identify one scan transition and delay the real worker's
+  # exit after its real result message. No fabricated scheduler state/events.
+  defp scheduler_barriers(id) do
+    scan = "    s = s |> verify_clean() |> scan_verified()"
+    run = "                 result = AcquisitionManifest.run(s.context, id, token, deadline)"
+    result = "                 send(coordinator, {:settlement_result, self(), id, token, result})"
+    target = inspect(id)
+
+    [
+      {scan,
+       """
+           next = s |> verify_clean() |> scan_verified()
+           if Enum.any?(s.jobs, fn {_, job} -> job.id == #{target} end) and
+                Enum.any?(next.jobs, fn {_, job} -> job.id != #{target} end) do
+             MedFabric.SourceBarrier.pause(:scheduler_refill, {s.jobs, next.jobs})
+           end
+           s = next
+       """},
+      {run,
+       "                 if id != #{target}, do: MedFabric.SourceBarrier.pause(:scheduler_next, id)\n" <>
+         run},
+      {result,
+       result <>
+         "\n                 if id == #{target}, do: MedFabric.SourceBarrier.pause(:scheduler_result, id)"}
+    ]
+  end
+
+  defp await_scheduler(pid, condition, attempts \\ 200) do
+    state = :sys.get_state(pid)
+
+    cond do
+      condition.(state) -> state
+      attempts == 0 -> flunk("scheduler did not reach expected state")
+      true ->
+        Process.sleep(20)
+        await_scheduler(pid, condition, attempts - 1)
+    end
+  end
 
   defp projection_error(:unsubmitted), do: {:error, {:not_submitted, :unavailable}}
 
