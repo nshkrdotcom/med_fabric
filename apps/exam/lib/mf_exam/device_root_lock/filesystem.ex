@@ -12,6 +12,7 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
          {:ok, entries} <- entry_count(root, 4_000_000) do
       {:ok, bytes, entries}
     else
+      {:error, _} = error -> error
       _ -> {:error, :root_allocation_unknown}
     end
   end
@@ -35,10 +36,13 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
   defp entry_count(_, _), do: {:error, :root_entry_capacity}
 
   defp count_directory(path, remaining) do
-    with {:ok, names} <- File.ls(path) do
-      Enum.reduce_while(names, {:ok, 1}, fn name, {:ok, total} ->
-        count_child(Path.join(path, name), remaining, total)
-      end)
+    case File.ls(path) do
+      {:ok, names} ->
+        Enum.reduce_while(names, {:ok, 1}, fn name, {:ok, total} ->
+          count_child(Path.join(path, name), remaining, total)
+        end)
+
+      {:error, reason} -> {:error, {:read_failed, reason}}
     end
   end
 
@@ -57,6 +61,9 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
       {:ok, %{type: :regular, uid: ^uid, mode: mode, major_device: device, inode: inode}}
       when (mode &&& 0o022) == 0 ->
         {:ok, {device, inode}}
+
+      {:error, reason} when reason != :enoent ->
+        {:error, {:read_failed, reason}}
 
       _ ->
         {:error, :untrusted_root_file}
@@ -85,6 +92,7 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
   def root_identity(path) do
     case File.lstat(path) do
       {:ok, %{type: :directory, major_device: device, inode: inode}} -> {:ok, {device, inode}}
+      {:error, reason} when reason != :enoent -> {:error, {:read_failed, reason}}
       _ -> {:error, :untrusted_artifact_root}
     end
   end
@@ -114,13 +122,15 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
 
     case File.lstat(path) do
       {:error, :enoent} ->
-        if File.ls(root) == {:ok, ["capture-service.lock"]} do
-          MedEx.Storage.File.install_immutable(root, Path.basename(path), bytes,
-            namespace: :manifest,
-            max_bytes: 1024
-          )
-        else
-          {:error, :unmarked_artifact_namespace}
+        case File.ls(root) do
+          {:ok, ["capture-service.lock"]} ->
+            MedEx.Storage.File.install_immutable(root, Path.basename(path), bytes,
+              namespace: :manifest,
+              max_bytes: 1024
+            )
+
+          {:error, reason} -> {:error, {:read_failed, reason}}
+          _ -> {:error, :unmarked_artifact_namespace}
         end
 
       {:ok, _} ->
@@ -131,8 +141,8 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
           )
         end
 
-      _ ->
-        {:error, :artifact_identity_mismatch}
+      {:error, reason} ->
+        {:error, {:read_failed, reason}}
     end
   end
 
@@ -144,6 +154,7 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
          {:ok, ^bytes, _} <- MedEx.Storage.File.read_bounded_regular_file(path, 1024) do
       :ok
     else
+      {:error, {:read_failed, _}} = error -> error
       _ -> {:error, :artifact_identity_mismatch}
     end
   end

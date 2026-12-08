@@ -86,6 +86,24 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     end
   end
 
+  test "deadline refuses new gate and exact slot readback does not retire another owner", %{root: root} do
+    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
+    key = {"job", "audio"}
+    expired = System.monotonic_time(:millisecond) - 1
+    assert {:error, :verification_deadline} = DeviceRootLock.gate(owner, key, expired)
+    assert :ok = DeviceRootLock.verification_slot(owner, "job")
+    assert :ok = DeviceRootLock.gate(owner, key)
+    assert :ok = DeviceRootLock.gate(owner, key, expired)
+    refute DeviceRootLock.verification_gate_finished?(owner, key, :release)
+    assert :ok = DeviceRootLock.release(owner, key)
+    assert DeviceRootLock.verification_gate_finished?(owner, key, :release)
+
+    task = Task.async(fn -> DeviceRootLock.verification_gate_finished?(owner, key, :release) end)
+    refute Task.await(task)
+    assert :ok = DeviceRootLock.verification_done(owner, "job")
+    refute DeviceRootLock.verification_gate_finished?(owner, key, :release)
+  end
+
   test "death cannot return an effect gate", %{root: root} do
     owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
 
@@ -125,6 +143,19 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     assert :ok = DeviceRootLock.release(owner, key)
     refute DeviceRootLock.current_connection?(owner, key, "old")
     GenServer.stop(owner)
+  end
+
+  test "oversized unpublished evidence is capacity, not proved preparation corruption", %{root: root} do
+    path = Path.join(root, "partial")
+    {:ok, fd} = :file.open(path, [:raw, :binary, :write])
+    assert {:ok, 67_108_865} = :file.position(fd, 67_108_865)
+    assert :ok = :file.truncate(fd)
+    assert :ok = :file.close(fd)
+
+    assert {:error, :artifact_inventory_capacity} =
+             MedFabric.Exam.AcquisitionRecovery.unpublished_preparation(root)
+
+    assert File.stat!(path).size == 67_108_865
   end
 
   test "wrong types and writable nonsticky ancestors fail closed", %{root: root} do

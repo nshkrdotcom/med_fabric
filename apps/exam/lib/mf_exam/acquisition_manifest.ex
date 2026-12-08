@@ -103,6 +103,22 @@ defmodule MedFabric.Exam.AcquisitionManifest do
       :ok -> {:retired, result}
       _ -> {:unproved, {:error, :verification_cleanup_unknown}}
     end
+  catch
+    :exit, {:timeout, _} ->
+      # Only the monitored scheduler can resolve this result after DOWN and
+      # an independent exact root retirement readback; no caller may finish it
+      # on this message alone.
+      retry_slot_finish(context, id, result)
+  end
+
+  defp retry_slot_finish(context, id, result) do
+    case DeviceRootLock.verification_done(context.root_owner, id) do
+      :ok -> {:retired, result}
+      {:error, :verification_owner_required} -> {:retirement_unconfirmed, result}
+      _ -> {:unproved, {:error, :verification_cleanup_unknown}}
+    end
+  catch
+    :exit, {:timeout, _} -> {:retirement_unconfirmed, result}
   end
 
   defp run_admitted(context, id, run_id, deadline) do
@@ -687,7 +703,10 @@ defmodule MedFabric.Exam.AcquisitionManifest do
              :root_owner_required,
              :change_stamp_unavailable,
              :manifest_capacity,
-             :mej1_capacity
+             :mej1_capacity,
+             :artifact_inventory_capacity,
+             :root_entry_capacity,
+             :root_allocation_unknown
            ] ->
         {:error, reason}
 
@@ -851,9 +870,12 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          true <- CanonicalJSON.encode(value) == bytes do
       {:ok, bytes}
     else
-      {:error, {:read_failed, _}} = error -> error
       {:error, :mej1_capacity} -> {:error, {:read_failed, :mej1_capacity}}
-      _ -> {:error, :unsafe_manifest}
+      {:error, reason} when reason in [:invalid_regular_file, :invalid_mej1] ->
+        {:error, :unsafe_manifest}
+
+      {:error, _} = error -> error
+      false -> {:error, :unsafe_manifest}
     end
   end
 
@@ -889,6 +911,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          :ok <- DeviceRootLock.trusted_path(dir),
          {:ok, _} <- RootAuthority.request(context.root_owner, dir),
          :ok <- Storage.sync_directory(Path.dirname(dir)),
+         :ok <- Storage.sync_directory(context.artifact_dir),
          :ok <- before_deadline(deadline) do
       install_checked(context, id, bytes, digest, dir)
     else
@@ -984,16 +1007,34 @@ defmodule MedFabric.Exam.AcquisitionManifest do
 
   defp finish_gates(context, held, result) do
     Enum.reduce(held, :ok, fn key, status ->
-      reply =
+      action =
         if match?({:unproved, _}, result) or match?({:retired_effect, ^key, _}, result),
-          do: DeviceRootLock.poison(context.root_owner, key),
-          else: DeviceRootLock.release(context.root_owner, key)
+          do: :poison,
+          else: :release
 
-      if reply == :ok, do: status, else: {:error, :verification_cleanup_unknown}
+      if finish_gate(context.root_owner, key, action) == :ok,
+        do: status,
+        else: {:error, :verification_cleanup_unknown}
     end)
+  end
+
+  defp finish_gate(owner, key, action) do
+    gate_action(owner, key, action)
+  catch
+    :exit, {:timeout, _} -> confirm_gate_finish(owner, key, action)
+    :exit, _ -> {:error, :verification_cleanup_unknown}
+  end
+
+  defp confirm_gate_finish(owner, key, action) do
+    if DeviceRootLock.verification_gate_finished?(owner, key, action),
+      do: :ok,
+      else: gate_action(owner, key, action)
   catch
     :exit, _ -> {:error, :verification_cleanup_unknown}
   end
+
+  defp gate_action(owner, key, :release), do: DeviceRootLock.release(owner, key)
+  defp gate_action(owner, key, :poison), do: DeviceRootLock.poison(owner, key)
 
   defp before_deadline(deadline) do
     if is_integer(deadline) and System.monotonic_time(:millisecond) < deadline,

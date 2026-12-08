@@ -126,7 +126,10 @@ defmodule MedFabric.Exam.ChunkReclamation do
              :writer_active,
              :root_owner_unavailable,
              :root_scope_unavailable,
-             :change_stamp_unavailable
+             :change_stamp_unavailable,
+             :artifact_inventory_capacity,
+             :mej1_capacity,
+             :root_entry_capacity
            ] ->
         {:halt, {:error, reason}}
 

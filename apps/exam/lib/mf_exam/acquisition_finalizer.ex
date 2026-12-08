@@ -67,8 +67,16 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
 
     # Pending SQL finishes do not occupy the physical slot. Bound the existing
     # job map by the recovery poll page; never grow an unbounded retry queue.
-    ids = if free > 0 and map_size(jobs) < 64, do: due_ids(s), else: []
-    Enum.reduce(Enum.take(ids -- active, free), s, &launch(&2, &1))
+    slots = min(free, 64 - map_size(jobs))
+    ids = if slots > 0, do: due_ids(s), else: []
+    Enum.reduce_while(ids -- active, s, fn id, acc ->
+      next = launch(acc, id)
+
+      if map_size(next.jobs) > map_size(acc.jobs) or
+           System.monotonic_time(:millisecond) - now >= 2_000,
+        do: {:halt, next},
+        else: {:cont, next}
+    end)
   end
 
   # Only the read-only poll can be retried without knowledge of a new effect.
@@ -86,8 +94,8 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
 
   defp retire_job(context, ref, job, acc, now) do
     case {job.down, job.result} do
-      {true, {kind, result}} when kind in [:not_started, :retired] ->
-        if DeviceRootLock.verification_retired?(context.root_owner, job.id, job.pid) do
+      {true, {kind, result}} when kind in [:not_started, :retired, :retirement_unconfirmed] ->
+        if verification_retired?(context, job) do
           finish_retired_job(context, ref, Map.put(job, :retired, true), result, acc)
         else
           keep_job(ref, job, acc, now)
@@ -99,6 +107,12 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
       {false, _} ->
         keep_job(ref, job, acc, now)
     end
+  end
+
+  defp verification_retired?(context, job) do
+    DeviceRootLock.verification_retired?(context.root_owner, job.id, job.pid)
+  catch
+    :exit, {:timeout, _} -> false
   end
 
   defp finish_retired_job(context, ref, job, result, acc) do
@@ -157,9 +171,10 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
         launch_armed(s, id, token)
 
       {:error, :commit_unknown} ->
-        # A durable token alone does not prove launch authority under this root.
+        # This invocation has not called the supervisor. Never launch on an
+        # uncertain arm. Reconcile the exact token without occupying a worker.
         LogPrivacy.failure("settlement_arm_unknown", :commit_unknown)
-        System.halt(1)
+        unlaunched(s, id, token, true)
 
       {:error, :durability_policy_violation} ->
         System.halt(1)
@@ -211,8 +226,26 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
         send(pid, {:run, token})
         put_in(s.jobs[ref], job)
 
+      {:error, :max_children} ->
+        # DynamicSupervisor's explicit capacity refusal creates no child.
+        unlaunched(s, id, token, false)
+
       _ ->
         System.halt(1)
     end
+  end
+
+  defp unlaunched(s, id, token, reconciling) do
+    job = %{
+      id: id,
+      token: token,
+      pid: nil,
+      result: {:not_started, {:error, :settlement_reservation_unconfirmed}},
+      down: true,
+      retired: true,
+      reconciling: reconciling
+    }
+
+    put_in(s.jobs[make_ref()], job)
   end
 end

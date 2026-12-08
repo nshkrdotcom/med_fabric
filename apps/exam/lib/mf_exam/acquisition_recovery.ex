@@ -327,6 +327,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
               :frozen_manifest_mismatch,
               :unaccounted_root_artifacts,
               :unaccounted_acquisition_artifacts,
+              :unaccounted_stream_artifacts,
               :untrusted_preparation
             ],
        do: {:contradiction, reason}
@@ -598,20 +599,11 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
         {:ok, bytes} ->
           collect_manifest(entry, bytes, found)
 
-        {:error, {:read_failed, _}} = error ->
-          {:halt, error}
-
-        {:error, reason}
-        when reason in [
-               :root_owner_unavailable,
-               :root_scope_unavailable,
-               :mej1_capacity,
-               :manifest_capacity
-             ] ->
-          {:halt, {:error, reason}}
-
-        _ ->
+        {:error, :unsafe_manifest} ->
           {:halt, {:error, :unaccounted_manifest}}
+
+        {:error, _} = error ->
+          {:halt, error}
       end
     end)
   end
@@ -687,6 +679,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   defp namespace_temporary_manifest(path) do
     case File.lstat(path) do
       {:ok, %{type: :regular, size: size}} when size <= 67_108_864 -> {:cont, :ok}
+      {:ok, %{type: :regular}} -> {:halt, {:error, :artifact_inventory_capacity}}
       {:error, :enoent} -> {:cont, :ok}
       {:error, reason} -> {:halt, {:error, {:read_failed, reason}}}
       _ -> {:halt, {:error, :unaccounted_manifest}}
@@ -727,22 +720,11 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
          :ok <- AcquisitionManifest.verify_candidate(context, frozen, bytes) do
       {:cont, :ok}
     else
-      {:error, {kind, _}} = error when kind in [:read_failed, :unknown] ->
-        {:halt, error}
+      {:error, reason} when reason in [:unsafe_manifest, :invalid_mej1] ->
+        {:halt, {:error, :unaccounted_manifest}}
 
-      {:error, reason}
-      when reason in [
-             :root_ownership_lost,
-             :root_owner_required,
-             :verification_deadline,
-             :writer_active,
-             :root_owner_unavailable,
-             :root_scope_unavailable,
-             :change_stamp_unavailable,
-             :manifest_capacity,
-             :mej1_capacity
-           ] ->
-        {:halt, {:error, reason}}
+      {:error, _} = error ->
+        {:halt, error}
 
       _ ->
         {:halt, {:error, :unaccounted_manifest}}
@@ -824,7 +806,10 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
              :writer_active,
              :root_owner_unavailable,
              :root_scope_unavailable,
-             :change_stamp_unavailable
+             :change_stamp_unavailable,
+             :artifact_inventory_capacity,
+             :mej1_capacity,
+             :root_entry_capacity
            ] ->
         {:halt, {:error, reason}}
 
@@ -867,6 +852,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   defp validate_unpublished_file(path) do
     case File.lstat(path) do
       {:ok, %{type: :regular, size: size}} when size <= 67_108_864 -> {:cont, :ok}
+      {:ok, %{type: :regular}} -> {:halt, {:error, :artifact_inventory_capacity}}
       {:error, :enoent} -> {:cont, :ok}
       {:error, reason} -> {:halt, {:error, {:read_failed, reason}}}
       _ -> {:halt, {:error, :untrusted_preparation}}

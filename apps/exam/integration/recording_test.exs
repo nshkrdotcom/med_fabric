@@ -1,4 +1,5 @@
 Code.require_file("../test/support/integration_fixtures.exs", __DIR__)
+Code.require_file("../test/support/source_barrier.exs", __DIR__)
 
 defmodule MedFabric.Exam.AcquisitionRuntimeTest do
   # Uses the fixture's fixed Root/Registry/Writers/PubSub process names.
@@ -567,6 +568,31 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
 
     send(holder, :release)
     assert_receive {:DOWN, ^ref, :process, ^holder, :normal}
+
+    # Cross actual session expiry after its locked authorization, before UPDATE.
+    anchor = "postimage = retry_locked!(tx, s, expected, elem(authority, 1))"
+
+    MedFabric.SourceBarrier.with_source(
+      MedFabric.Store.AcquisitionSessions.Settlement,
+      [{anchor, "Process.sleep(1000)\n            " <> anchor}],
+      fn ->
+        S.rows(c.db, "UPDATE browser_sessions SET expires_at=clock_timestamp()+interval '800 milliseconds' WHERE id=$1", ["retry_clinician"])
+
+        assert {:error, :retry_denied} =
+                 AcquisitionWorkflow.retry_verification(
+                   c,
+                   "encounter",
+                   bind.id,
+                   {"clinician", "retry_clinician"},
+                   %{"mode" => "parked", "phase" => "settlement_pending"}
+                 )
+
+        assert [["operator_retry_required", nil, nil]] =
+                 S.rows(c.db, "SELECT settlement_failure_class,settlement_run_id,settlement_next_due_at FROM acquisitions WHERE id=$1", [bind.id])
+      end
+    )
+
+    S.rows(c.db, "UPDATE browser_sessions SET expires_at=clock_timestamp()+interval '1 hour' WHERE id=$1", ["retry_clinician"])
 
     assert {:ok, :ok} =
              AcquisitionWorkflow.retry_verification(

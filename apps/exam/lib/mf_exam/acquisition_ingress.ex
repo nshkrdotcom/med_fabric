@@ -947,7 +947,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
     result =
       if System.monotonic_time(:millisecond) < deadline,
-        do: DeviceRootLock.gate(context.root_owner, key),
+        do: DeviceRootLock.gate(context.root_owner, key, deadline),
         else: {:error, :verification_deadline}
 
     case result do
@@ -963,7 +963,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   defp recover_gate(context, id, name, key, deadline) do
-    with :ok <- DeviceRootLock.recover_gate(context.root_owner, key) do
+    with :ok <- DeviceRootLock.recover_gate(context.root_owner, key, deadline) do
       result = reconcile_adopted_gate(context, id, name, key, deadline)
 
       case result do

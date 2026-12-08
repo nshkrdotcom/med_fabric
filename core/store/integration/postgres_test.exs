@@ -656,6 +656,12 @@ defmodule MedFabric.Store.PostgresTest do
     assert {:error, :commit_unknown} = S.begin_settlement_work(proxy_db, id, token)
     assert_receive :proxy_discarded_commit, 3_000
     assert [["settlement_pending", nil, nil, 0, 0, true, nil, nil]] = settlement_image(c.db, id)
+    due = settlement_due(c.db, id)
+
+    assert {:ok, :retired_no_claim} =
+             S.reconcile_settlement_work(c.db, id, token, {:error, :settlement_reservation_unconfirmed})
+
+    assert settlement_due(c.db, id) == due
     assert_proxy_spare_connection(proxy_db)
 
     :atomics.put(drop_flag, 1, 1)
@@ -905,6 +911,12 @@ defmodule MedFabric.Store.PostgresTest do
     manifest_digest = proof.digest
     assert {:ok, ^manifest_digest} = S.promote(proxy_db, id, proof, deadline)
     assert_receive :proxy_dropped_commit_reply, 3_000
+
+    assert [["sealed", nil, nil, 0, 0, false, ^freeze_id, ^manifest_digest]] =
+             settlement_image(c.db, id)
+
+    assert {:ok, :retired_no_claim} =
+             S.reconcile_settlement_work(c.db, id, token2, {:error, :manifest_capacity})
 
     assert [["sealed", nil, nil, 0, 0, false, ^freeze_id, ^manifest_digest]] =
              settlement_image(c.db, id)

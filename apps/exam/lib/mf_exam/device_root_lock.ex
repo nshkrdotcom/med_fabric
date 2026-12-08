@@ -16,9 +16,27 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
-  def gate(pid, key), do: GenServer.call(pid, {:gate, key}, 5_000)
+  def gate(pid, key, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
+    request = {:gate, key, deadline}
+
+    try do
+      GenServer.call(pid, request, 5_000)
+    catch
+      :exit, {:timeout, _} -> GenServer.call(pid, request, 5_000)
+    end
+  end
+
   def release(pid, key), do: GenServer.call(pid, {:release, key}, 5_000)
-  def recover_gate(pid, key), do: GenServer.call(pid, {:recover_gate, key}, 5_000)
+  def recover_gate(pid, key, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
+    request = {:recover_gate, key, deadline}
+
+    try do
+      GenServer.call(pid, request, 5_000)
+    catch
+      :exit, {:timeout, _} -> GenServer.call(pid, request, 5_000)
+    end
+  end
+
   def settle_gate(pid, key, prefix), do: GenServer.call(pid, {:settle_gate, key, prefix}, 5_000)
   # Called by the current gate owner after SDK recovery proves no identity
   # under its attempt lock. Files remain retained until quiescent maintenance.
@@ -424,8 +442,10 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call({:verification_retired, id, owner}, _, s) do
+    assert_root_trusted!(s)
+
     retired =
-      is_nil(s.jobs[id]) and not Map.has_key?(s.consumers, owner) and
+      not s.unsafe_consumer and is_nil(s.jobs[id]) and not Map.has_key?(s.consumers, owner) and
         not verification_obligations?(s, owner) and not Process.alive?(owner)
 
     {:reply, retired, s}
@@ -439,7 +459,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
       s.unsafe_consumer -> {:reply, {:error, :untrusted_root}, s}
       s.maintenance != nil -> {:reply, {:error, :root_maintenance}, s}
       not rearm_quiescent?(s, id) -> {:reply, {:error, :prior_effect_not_quiescent}, s}
-      true -> {:reply, {:ok, s.uuid}, s}
+      true -> {:reply, {:ok, s.uuid, %{root: s.root, token: s.token}}, s}
     end
   end
 
@@ -851,20 +871,42 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
-  def handle_call({:gate, key}, {pid, _}, s) do
+  def handle_call({:gate, key, deadline}, {pid, _}, s) do
     assert_root_trusted!(s)
 
     cond do
       not runtime_admission?(s, pid) -> {:reply, {:error, :runtime_fenced}, s}
       s.maintenance -> {:reply, {:error, :root_maintenance}, s}
+      Gate.acquire(s.gates[key], pid) == :owned -> {:reply, :ok, s}
+      System.monotonic_time(:millisecond) >= deadline -> {:reply, {:error, :verification_deadline}, s}
       true -> reply_gate(s, key, pid)
     end
   end
 
-  def handle_call({:recover_gate, key}, {pid, _}, s) do
-    if runtime_admission?(s, pid),
-      do: recover_gate_current(s, key, pid),
-      else: {:reply, {:error, :runtime_fenced}, s}
+  def handle_call({:recover_gate, key, deadline}, {pid, _}, s) do
+    assert_root_trusted!(s)
+
+    cond do
+      not runtime_admission?(s, pid) -> {:reply, {:error, :runtime_fenced}, s}
+      s.maintenance -> {:reply, {:error, :root_maintenance}, s}
+      match?(%{owner: ^pid, poisoned: true}, s.gates[key]) -> {:reply, :ok, s}
+      System.monotonic_time(:millisecond) >= deadline -> {:reply, {:error, :verification_deadline}, s}
+      true -> recover_gate_current(s, key, pid)
+    end
+  end
+
+  def handle_call({:verification_gate_finished, {id, _} = key, action}, {owner, _}, s) do
+    assert_root_trusted!(s)
+
+    finished =
+      match?(%{owner: ^owner}, s.jobs[id]) and
+        case action do
+          :release -> is_nil(s.gates[key]) and is_nil(s.openings[key])
+          :poison -> match?(%{owner: ^owner, poisoned: true}, s.gates[key])
+          _ -> false
+        end
+
+    {:reply, finished, s}
   end
 
   def handle_call(
@@ -1180,6 +1222,9 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def verification_retired?(pid, id, owner),
     do: GenServer.call(pid, {:verification_retired, id, owner}, 1_000)
+
+  def verification_gate_finished?(pid, key, action),
+    do: GenServer.call(pid, {:verification_gate_finished, key, action}, 1_000)
 
   def rearm_eligible(pid, id), do: GenServer.call(pid, {:rearm_eligible, id}, 1_000)
 
