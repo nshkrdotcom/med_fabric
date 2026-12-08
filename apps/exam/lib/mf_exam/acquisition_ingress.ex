@@ -833,28 +833,13 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       end
     end
 
+    # A sibling may still own a writer. Only the aggregate settlement
+    # owner releases source custody after retiring every stream and gate.
     with {:ok, _} <-
            recover_previous(s.context, s.bind.id, elem(s.key, 1), s.spec, [
              %{s.attempt | receipt: Receipt.to_map(s.receipt)}
            ]),
-         :ok <- DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence) do
-      case S.phase(s.context.db, s.bind.id) do
-        {:ok, phase}
-        when phase in [
-               "settlement_pending",
-               "finalizing",
-               "sealed",
-               "verification_blocked",
-               "integrity_blocked"
-             ] ->
-          DeviceRootLock.source_quiescent(s.context.root_owner, s.bind.id)
-
-        _ ->
-          # Physical retirement is checked above; retain source authority on an
-          # unavailable or nonterminal SQL disposition.
-          :ok
-      end
-    end
+         do: DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
   catch
     :throw, {:retirement_unknown, _} ->
       {:error, :prior_effect_not_quiescent}

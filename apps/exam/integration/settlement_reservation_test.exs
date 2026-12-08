@@ -79,6 +79,33 @@ defmodule MedFabric.Exam.SettlementReservationTest do
     release(first)
     release(second)
     assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
+    state = :sys.get_state(c.root_owner)
+    refute Map.has_key?(state.sessions, bind.id)
+    refute Enum.any?(state.resources, fn {_, r} -> r.id == bind.id and r.active end)
+    refute Enum.any?(state.gates, fn {{id, _}, _} -> id == bind.id end)
+  end
+
+  test "retiring one stream cannot discharge its sibling or aggregate source custody", %{
+    tmp_dir: root
+  } do
+    c = IntegrationFixtures.context(root)
+    {bind, hello} = IntegrationFixtures.device(c)
+    {:ok, audio} = MedEx.Serialization.stream_spec(hello["descriptors"]["audio"])
+    {:ok, ecg} = MedEx.Serialization.stream_spec(hello["descriptors"]["ecg"])
+    assert {:ok, _, _} = AcquisitionIngress.open(c, bind, "audio", audio.descriptor_ref)
+    assert {:ok, _, _} = AcquisitionIngress.open(c, bind, "ecg", ecg.descriptor_ref)
+    assert {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
+    assert :ok = AcquisitionIngress.quiesce(c, bind.id, ["audio"])
+    state = :sys.get_state(c.root_owner)
+    refute Map.has_key?(state.gates, {bind.id, "audio"})
+    assert Map.has_key?(state.gates, {bind.id, "ecg"})
+    assert Enum.any?(state.resources, fn {_, r} -> r.id == bind.id and r.active end)
+
+    assert {:error, :prior_effect_not_quiescent} =
+             DeviceRootLock.source_quiescent(c.root_owner, bind.id)
+
+    assert :ok = AcquisitionIngress.quiesce(c, bind.id, ["ecg"])
+    assert :ok = DeviceRootLock.source_quiescent(c.root_owner, bind.id)
   end
 
   test "post-commit playback refusal reuses one durable fence on subsequent scans", %{

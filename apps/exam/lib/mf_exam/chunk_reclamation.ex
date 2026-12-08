@@ -224,7 +224,8 @@ defmodule MedFabric.Exam.ChunkReclamation do
     Enum.reduce_while(names, :ok, fn name, :ok ->
       case File.rm(Path.join(dir, name)) do
         :ok -> {:cont, :ok}
-        {:error, :enoent} -> {:cont, :ok}
+        # An enumerated file disappearing after the destructive boundary is
+        # not an acknowledged unlink under this maintenance claim.
         error -> {:halt, error}
       end
     end)

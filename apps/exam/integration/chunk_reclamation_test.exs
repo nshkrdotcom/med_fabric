@@ -153,6 +153,65 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     assert stored == Receipt.to_map(pinned)
   end
 
+  @tag timeout: 60_000
+  test "disappearance after the destructive boundary fails closed and preserves pinned bytes", %{
+    tmp_dir: root
+  } do
+    c = IntegrationFixtures.context(root)
+    {bind, spec, hello, principal} = IntegrationFixtures.browser(c)
+    pinned = durable(c, bind, spec, 0)
+    before = File.read!(chunk(c, bind.id, pinned.fence))
+    assert {:ok, next_bind} = S.admit(c.db, principal, hello)
+    attempt = abandoned(c, next_bind, spec)
+    dir = AcquisitionManifest.attempt_dir(c, bind.id, "audio", attempt.fence)
+    [[schema]] = S.rows(c.db, "SELECT current_schema()", [])
+    :ok = stop_supervised(DeviceRootLock)
+
+    {output, status} = cleanup_vm(root, schema, :disappear)
+    assert status == 1, output
+    assert output =~ "cleanup_disappeared", output
+    assert File.dir?(dir)
+    assert File.read!(chunk(c, bind.id, pinned.fence)) == before
+  end
+
+  test "scrub advances a known busy key after releasing its partially acquired gates", %{
+    tmp_dir: root
+  } do
+    c = IntegrationFixtures.context(root)
+    {bind, hello} = IntegrationFixtures.device(c)
+
+    for name <- ["audio", "ecg"] do
+      assert {:ok, spec} = MedEx.Serialization.stream_spec(hello["descriptors"][name])
+      assert {:ok, _, _} = AcquisitionIngress.open(c, bind, name, spec.descriptor_ref)
+    end
+
+    assert {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
+    assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
+    assert :ok = DeviceRootLock.reconciled(c.root_owner)
+    [[key]] = S.rows(c.db, "SELECT artifact_key FROM acquisitions WHERE id=$1", [bind.id])
+    held = {bind.id, "ecg"}
+    assert :ok = DeviceRootLock.gate(c.root_owner, held)
+
+    try do
+      assert {:next, ^key, {:refused, :effect_in_flight}} =
+               IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.scrub_next(c, "") end)
+
+      gates = :sys.get_state(c.root_owner).gates
+      assert Map.keys(gates) == [held]
+      assert gates[held].owner == self()
+
+      assert :end =
+               IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.scrub_next(c, key) end)
+    after
+      assert :ok = DeviceRootLock.release(c.root_owner, held)
+    end
+
+    assert {:next, ^key, :verified} =
+             IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.scrub_next(c, "") end)
+
+    assert :sys.get_state(c.root_owner).gates == %{}
+  end
+
   test "unreadable chunk during startup, scrub and maintenance returns transient refusal without inhibiting",
        %{tmp_dir: root} do
     c = IntegrationFixtures.context(root)
@@ -275,7 +334,7 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
   defp chunk(c, id, fence),
     do: Path.join(AcquisitionManifest.attempt_dir(c, id, "audio", fence), "00000001.mec4")
 
-  defp cleanup_vm(root, schema, crash?) do
+  defp cleanup_vm(root, schema, mode) do
     executable = System.find_executable("elixir") || flunk("Elixir child runtime required")
     paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
     source_barrier = Path.expand("../test/support/source_barrier.exs", __DIR__)
@@ -298,14 +357,22 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
       :ok = MedFabric.Exam.DeviceRootLock.reconciled(owner)
       :ok = MedFabric.Exam.DeviceRootLock.maintain(context)
     end
-    if #{inspect(crash?)} do
+    case #{inspect(mode)} do
+    :disappear ->
+      needle = "case File.rm(Path.join(dir, name)) do"
+      patched = "File.rm!(Path.join(dir, name))\\n" <>
+        "      IO.puts(\\\"cleanup_disappeared\\\")\\n      " <> needle
+      MedFabric.SourceBarrier.with_source(MedFabric.Exam.ChunkReclamation,
+        [{needle, patched}], run)
+      System.halt(20)
+    true ->
       needle = "case File.rm(Path.join(dir, name)) do\\n        :ok -> {:cont, :ok}"
       patched = "case File.rm(Path.join(dir, name)) do\\n" <>
         "        :ok -> IO.puts(\\\"cleanup_unlinked\\\"); System.halt(86)"
       MedFabric.SourceBarrier.with_source(MedFabric.Exam.ChunkReclamation,
         [{needle, patched}], run)
       System.halt(20)
-    else
+    false ->
       run.()
       IO.puts("cleanup_restarted")
       GenServer.stop(owner)

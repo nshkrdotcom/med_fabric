@@ -1,7 +1,7 @@
 defmodule MedFabric.Exam.RootOwnershipTest do
   use ExUnit.Case, async: true
   alias MedEx.Storage.EffectiveUID
-  alias MedFabric.Exam.{AcquisitionRecovery, AcquisitionWire, DeviceRootLock}
+  alias MedFabric.Exam.{AcquisitionRecovery, AcquisitionWire, AcquisitionWorkflow, DeviceRootLock}
   alias MedFabric.Exam.DeviceRootLock.Filesystem
   alias MedFabric.ExamWeb.AcquisitionSocket
   alias MedFabric.Store.Postgres
@@ -55,6 +55,39 @@ defmodule MedFabric.Exam.RootOwnershipTest do
              DeviceRootLock.source_quiescent(owner, "pending")
 
     assert {:error, _} = DeviceRootLock.rearm_eligible(owner, "pending")
+  end
+
+  test "dead poisoned gate is not a rearm or source retirement proof", %{root: root} do
+    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
+    parent = self()
+    key = {"pending", "audio"}
+
+    {source, ref} =
+      spawn_monitor(fn ->
+        send(parent, {:gate, DeviceRootLock.gate(owner, key)})
+      end)
+
+    assert_receive {:gate, :ok}
+    assert_receive {:DOWN, ^ref, :process, ^source, :normal}
+
+    assert {:error, :prior_effect_not_quiescent} =
+             DeviceRootLock.rearm_eligible(owner, "pending")
+
+    assert {:error, :prior_effect_not_quiescent} =
+             DeviceRootLock.source_quiescent(owner, "pending")
+
+    assert {:ok, _, _} = DeviceRootLock.rearm_eligible(owner, "unrelated")
+  end
+
+  test "trace projection never exceeds 800 points at page boundaries" do
+    spec = %{encoding: :s16le, channels: [%{calibration: :unknown, label: "ECG"}]}
+
+    for rows <- [1, 799, 800, 801, 1_599, 1_600, 1_601] do
+      trace = AcquisitionWorkflow.trace(spec, 0, :binary.copy(<<1::little-signed-16>>, rows))
+      assert length(String.split(trace.points)) <= 800
+      assert trace.end_sample == rows
+      assert trace.low == 1 and trace.high == 1
+    end
   end
 
   test "allocation counts hard-linked names and rejects symbolic links", %{root: root} do

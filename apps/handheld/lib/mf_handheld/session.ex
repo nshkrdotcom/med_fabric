@@ -508,7 +508,8 @@ defmodule MedFabric.Handheld.Session do
              :final_inventory_conflict,
              :invalid_final_inventory,
              :invalid_admission_phase,
-             :phase_regression
+             :phase_regression,
+             :connection_retirement_unconfirmed
            ] ->
         :ets.insert(hub, {:stop, true})
         failure
@@ -750,6 +751,19 @@ defmodule MedFabric.Handheld.Session do
         {_, {:ok, :ok}}, acc ->
           acc
 
+        {_, {:exit, reason}}, {active, _} ->
+          Diagnostics.warning("upload_task_exit", reason)
+          {active, :connection_retirement_unconfirmed}
+
+        {_, {:ok, {:error, :connection_retirement_unconfirmed}}}, {active, _} ->
+          {active, :connection_retirement_unconfirmed}
+
+        {_, {:ok, {:error, {:stream_open, :connection_retirement_unconfirmed}}}}, {active, _} ->
+          {active, :connection_retirement_unconfirmed}
+
+        {_, _}, {active, :connection_retirement_unconfirmed} ->
+          {active, :connection_retirement_unconfirmed}
+
         {_, {:ok, {:error, {:stream_open, reason}}}}, {active, _}
         when reason in [:denied, :permanent_source_refusal] ->
           :ets.insert(hub, {:stop, true})
@@ -769,10 +783,6 @@ defmodule MedFabric.Handheld.Session do
 
         {_, {:ok, failure}}, {active, _} ->
           {active, {:stream_disconnected, failure}}
-
-        {_, {:exit, reason}}, {active, _} ->
-          Diagnostics.warning("upload_task_exit", reason)
-          {active, {:stream_disconnected, reason}}
       end)
 
     cond do

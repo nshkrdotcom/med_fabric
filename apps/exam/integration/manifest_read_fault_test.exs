@@ -4,9 +4,46 @@ Code.require_file("../test/support/source_barrier.exs", __DIR__)
 defmodule MedFabric.Exam.ManifestReadFaultTest do
   # Hot-reloads Storage.Objects and changes the process-wide TZ environment.
   use ExUnit.Case, async: false
-  alias MedFabric.Exam.{AcquisitionManifest, DeviceRootLock, IntegrationFixtures}
+
+  alias MedFabric.Exam.{
+    AcquisitionManifest,
+    AcquisitionRecovery,
+    DeviceRootLock,
+    IntegrationFixtures
+  }
+
   alias MedFabric.SourceBarrier
   setup context, do: IntegrationFixtures.trusted_tmp(context)
+
+  test "unpublished preparation refuses a name that disappeared after enumeration", %{
+    tmp_dir: root
+  } do
+    path = Path.join(root, "partial")
+    File.write!(path, "retained")
+    assert :ok = AcquisitionRecovery.unpublished_preparation(root)
+
+    anchor = "      Enum.reduce_while(files, :ok, fn name, :ok ->"
+    replacement = "      MedFabric.SourceBarrier.pause(:listed_preparation, files)\n" <> anchor
+
+    SourceBarrier.with_source(AcquisitionRecovery, [{anchor, replacement}], fn ->
+      SourceBarrier.arm(:listed_preparation, :any)
+      parent = self()
+
+      {worker, monitor} =
+        spawn_monitor(fn ->
+          send(
+            parent,
+            {:preparation_result, self(), AcquisitionRecovery.unpublished_preparation(root)}
+          )
+        end)
+
+      assert_receive {:fabric_barrier, ^worker, :listed_preparation, token, ["partial"]}, 2_000
+      File.rm!(path)
+      send(worker, {:fabric_continue, token})
+      assert_receive {:preparation_result, ^worker, {:error, {:read_failed, :enoent}}}, 2_000
+      assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}, 2_000
+    end)
+  end
 
   for point <- [:open, :read], mutation <- [:replace, :grow, :truncate, :symlink] do
     prefix =

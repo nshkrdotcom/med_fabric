@@ -212,6 +212,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   def admit(db, principal, hello) do
     case admit_result(db, principal, hello) do
       {:error, {:rejected, reason}} -> {:error, reason}
+      {:error, {:not_submitted, :checkout_refused}} -> {:error, {:not_submitted, :unavailable}}
       outcome -> outcome
     end
   end
@@ -222,7 +223,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
          true <- Enum.all?(~w(acquisition encounter boot), &identifier?(hello[&1])),
          true <- hello["profile"] in @profiles,
          :ok <- descriptors(principal, hello) do
-      Postgres.write(db, fn tx -> admit_locked(tx, principal, hello) end)
+      Postgres.write(db, fn tx -> admit_locked(tx, principal, hello) end, admission: true)
     else
       _ -> {:error, {:rejected, :invalid_hello}}
     end
@@ -661,12 +662,12 @@ defmodule MedFabric.Store.AcquisitionSessions do
     end)
   end
 
-  def recovery_ids(db) do
+  def recovery_ids(db, excluded \\ []) when is_list(excluded) and length(excluded) <= 64 do
     for [id] <-
           rows(
             db,
-            "SELECT a.id FROM acquisitions a JOIN acquisition_sessions s USING(id) WHERE a.state IN ('settlement_pending','finalizing') AND settlement_run_id IS NULL AND settlement_next_due_at<=clock_timestamp() ORDER BY settlement_next_due_at,a.id LIMIT 64",
-            []
+            "SELECT a.id FROM acquisitions a JOIN acquisition_sessions s USING(id) WHERE a.state IN ('settlement_pending','finalizing') AND settlement_run_id IS NULL AND settlement_next_due_at<=clock_timestamp() AND a.id<>ALL($1::text[]) ORDER BY settlement_next_due_at,a.id LIMIT 64",
+            [excluded]
           ),
         do: id
   end

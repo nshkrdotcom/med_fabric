@@ -61,6 +61,33 @@ defmodule MedFabric.Store.PostgresTest do
              end)
   end
 
+  test "an expired callback cannot return its write for commit", c do
+    assert {:ok, _} =
+             Postgres.write(c.db, fn tx ->
+               Postgrex.query!(
+                 tx,
+                 "CREATE TABLE late_callback_probe (id integer PRIMARY KEY)",
+                 []
+               )
+             end)
+
+    assert {:error, _} =
+             Postgres.write(
+               c.db,
+               fn tx ->
+                 Postgrex.query!(tx, "INSERT INTO late_callback_probe VALUES (1)", [])
+                 Process.sleep(250)
+                 :ok
+               end,
+               timeout: 200
+             )
+
+    assert {:ok, [[0]]} =
+             Postgres.read(c.db, fn tx ->
+               Postgrex.query!(tx, "SELECT count(*) FROM late_callback_probe", []).rows
+             end)
+  end
+
   test "startup checks every physical connection and preserves remote_apply", c do
     # One isolated pool configured with the stronger mode. Checkout all slots
     # at once and observe distinct backend identities and effective settings.
@@ -108,9 +135,96 @@ defmodule MedFabric.Store.PostgresTest do
     assert {:error, {:not_submitted, :unavailable}} =
              Postgres.write(db, fn _ -> flunk("saturated pool entered callback") end)
 
+    assert {:error, {:not_submitted, :checkout_refused}} =
+             Postgres.write(db, fn _ -> flunk("admission entered without checkout") end,
+               admission: true
+             )
+
     send(first, :release)
     send(second, :release)
     assert Enum.map(holders, &Task.await(&1, 2_000)) == [{:ok, :ok}, {:ok, :ok}]
+  end
+
+  test "lost backend cannot turn an explicit rollback reason into an acknowledged rejection", c do
+    pool =
+      start_supervised!(
+        {Postgres,
+         url: System.fetch_env!("DATABASE_URL"), pool_size: 1, parameters: [search_path: c.schema]}
+      )
+
+    db = %{c.db | pool: pool}
+    parent = self()
+
+    assert {:ok, _} =
+             Postgres.write(c.db, fn tx ->
+               Postgrex.query!(
+                 tx,
+                 "CREATE TABLE rollback_receipt_probe (id integer PRIMARY KEY)",
+                 []
+               )
+             end)
+
+    assert {:error, {:rejected, :explicit_refusal}} =
+             Postgres.write(db, fn tx ->
+               Postgrex.rollback(tx, {:domain_rejected, :explicit_refusal})
+             end)
+
+    worker =
+      Task.async(fn ->
+        Postgres.write(
+          db,
+          fn tx ->
+            Postgrex.query!(tx, "INSERT INTO rollback_receipt_probe VALUES (1)", [])
+            send(parent, {:rollback_ready, Postgres.backend_id(tx)})
+
+            receive do
+              :rollback -> Postgrex.rollback(tx, {:domain_rejected, :explicit_refusal})
+            after
+              5_000 -> flunk("rollback barrier not released")
+            end
+          end,
+          timeout: 10_000
+        )
+      end)
+
+    try do
+      assert_receive {:rollback_ready, backend}, 3_000
+
+      assert [[true]] =
+               Postgrex.query!(Postgres.pool(c.db), "SELECT pg_terminate_backend($1, 5000)", [
+                 backend
+               ]).rows
+
+      send(worker.pid, :rollback)
+      assert {:error, :commit_unknown} = Task.await(worker, 5_000)
+      assert [[0]] = S.rows(c.db, "SELECT count(*) FROM rollback_receipt_probe", [])
+    after
+      Task.shutdown(worker, :brutal_kill)
+    end
+  end
+
+  test "lost native ROLLBACK reply cannot acknowledge a domain rejection", c do
+    assert {:ok, _} =
+             Postgres.write(c.db, fn tx ->
+               Postgrex.query!(
+                 tx,
+                 "CREATE TABLE rollback_drop_probe (id integer PRIMARY KEY)",
+                 []
+               )
+             end)
+
+    {db, flag} = commit_drop_proxy(c, 1)
+
+    assert {:error, :commit_unknown} =
+             Postgres.write(db, fn tx ->
+               Postgrex.query!(tx, "INSERT INTO rollback_drop_probe VALUES (1)", [])
+               :atomics.put(flag, 1, 8)
+               Postgrex.rollback(tx, {:domain_rejected, :explicit_refusal})
+             end)
+
+    assert_receive :proxy_dropped_rollback_reply, 3_000
+    assert [[0]] = S.rows(c.db, "SELECT count(*) FROM rollback_drop_probe", [])
+    assert {:ok, [[_, _, _, _]]} = await_reconnect(db, 40)
   end
 
   test "backend termination after application DML is unknown and reconnect is durable", c do
@@ -1163,6 +1277,9 @@ defmodule MedFabric.Store.PostgresTest do
       next_flag = forward_commit(flag)
       if commit? and next_flag != flag, do: :atomics.put(drop_flag, 1, next_flag)
 
+      if flag == 8 and :binary.match(data, "ROLLBACK") != :nomatch,
+        do: :atomics.put(drop_flag, 1, 9)
+
       :ok = :gen_tcp.send(server, data)
       proxy_c2s(client, server, drop_flag, parent)
     end
@@ -1181,14 +1298,22 @@ defmodule MedFabric.Store.PostgresTest do
       {:ok, data} ->
         flag = :atomics.get(drop_flag, 1)
 
-        if flag in [2, 5] and :binary.match(data, "COMMIT") != :nomatch do
-          :atomics.put(drop_flag, 1, after_cut(flag))
-          :gen_tcp.close(client)
-          :gen_tcp.close(server)
-          send(parent, :proxy_dropped_commit_reply)
-        else
-          :ok = :gen_tcp.send(client, data)
-          proxy_s2c(server, client, drop_flag, parent)
+        cond do
+          flag in [2, 5] and :binary.match(data, "COMMIT") != :nomatch ->
+            :atomics.put(drop_flag, 1, after_cut(flag))
+            :gen_tcp.close(client)
+            :gen_tcp.close(server)
+            send(parent, :proxy_dropped_commit_reply)
+
+          flag == 9 and :binary.match(data, "ROLLBACK") != :nomatch ->
+            :atomics.put(drop_flag, 1, 0)
+            :gen_tcp.close(client)
+            :gen_tcp.close(server)
+            send(parent, :proxy_dropped_rollback_reply)
+
+          true ->
+            :ok = :gen_tcp.send(client, data)
+            proxy_s2c(server, client, drop_flag, parent)
         end
 
       _ ->

@@ -796,14 +796,29 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   end
 
   @doc "Cold-recovery only, after exact physical proof and before runtime admission."
-  def recover_interrupted_runs(db) do
-    ids =
-      S.rows(
-        db,
-        "SELECT id,settlement_run_id FROM acquisitions WHERE settlement_run_id IS NOT NULL ORDER BY id",
-        []
-      )
+  def recover_interrupted_runs(db), do: recover_interrupted_page(db, "")
 
+  defp recover_interrupted_page(db, cursor) do
+    case S.rows(
+           db,
+           "SELECT id,settlement_run_id FROM acquisitions WHERE settlement_run_id IS NOT NULL " <>
+             "AND id>$1 ORDER BY id LIMIT 64",
+           [cursor]
+         ) do
+      [] ->
+        # Admission is excluded during cold recovery. An armed row behind
+        # the cursor would violate that precondition; never certify readiness.
+        if stranded_runs?(db), do: {:error, :settlement_run_changed}, else: :ok
+
+      ids ->
+        with :ok <- normalize_interrupted_page(db, ids) do
+          [last_id, _] = List.last(ids)
+          recover_interrupted_page(db, last_id)
+        end
+    end
+  end
+
+  defp normalize_interrupted_page(db, ids) do
     Enum.reduce_while(ids, :ok, fn [id, token], :ok ->
       case normalize_interrupted_run(db, id, token) do
         {:ok, :ok} -> {:cont, :ok}

@@ -491,9 +491,15 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         with :ok <- DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"]),
              do: {:error, reason}
 
-      {:error, {:not_submitted, _}} = error ->
+      # Only the pinned pool's exact no-holder refusal permits the originating
+      # caller to undo this provisional charge. The generic before-callback
+      # marker is not native checkout/transaction retirement proof.
+      {:error, {:not_submitted, :checkout_refused}} ->
         with :ok <- DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"]),
-             do: error
+             do: {:error, {:not_submitted, :unavailable}}
+
+      {:error, {:not_submitted, _}} ->
+        {:error, :commit_unknown}
 
       {:error, {:rollback, _, _}} = error ->
         with :ok <- DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"]),

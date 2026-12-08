@@ -2,6 +2,9 @@
 
 ## [0.6.1] - 2026-12-06
 
+- Preserve single-record reconciliation state on SQL refusal and fail closed
+  on a missing unlink acknowledgement during abandoned-chunk reclamation.
+
 - Retain exact stream charges and fences through uncertain effects, retry
   checked manifest retirement, and distinguish bounded evidence inspection.
 - After checked writer retirement, fence only the stream with an unsubmitted

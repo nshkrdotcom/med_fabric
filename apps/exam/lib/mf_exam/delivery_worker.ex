@@ -11,6 +11,8 @@ defmodule MedFabric.Exam.DeliveryWorker do
     {:ok, context}
   end
 
+  def handle_info(_, {:paused, _context} = state), do: {:noreply, state}
+
   def handle_info(:work, context) do
     result =
       case due(context) do
@@ -19,11 +21,15 @@ defmodule MedFabric.Exam.DeliveryWorker do
         {:error, _} -> Logger.warning("delivery_poll_failed")
       end
 
-    if result != {:error, :transport_retirement_unconfirmed},
-      do: Process.send_after(self(), :work, 250)
-
-    {:noreply, context}
+    if result == {:error, :transport_retirement_unconfirmed} do
+      {:noreply, {:paused, context}}
+    else
+      Process.send_after(self(), :work, 250)
+      {:noreply, context}
+    end
   end
+
+  def handle_info(_, context), do: {:noreply, context}
 
   defp due(context) do
     {:ok, Deliveries.due(context.db, 1)}

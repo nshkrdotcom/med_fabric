@@ -11,11 +11,9 @@
   <a href="https://hexdocs.pm/mf_preview/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_preview HexDocs documentation" /></a>
 </p>
 
-> **Release note.** `mf_preview` 0.6.1 pairs the isolated monitoring,
-> capability-grant, and fail-stop media-cleanup contracts with MedEx 0.7.1,
-> `med_ex_opus` 0.4.1, and `med_ex_rtc` 0.3.3. These core interfaces are
-> settling, though targeted refinements may still occur as operational
-> experience grows.
+> **Compatibility.** `mf_preview` 0.6.1 provides isolated monitoring,
+> capability grants and fail-stop media cleanup with MedEx 0.7.1,
+> `med_ex_opus` 0.4.1 and `med_ex_rtc` 0.3.3.
 
 `mf_preview` 0.6.1 provides optional, lossy live monitoring of an examination.
 Run it in a separate OS BEAM without access to clinical databases, evidence

@@ -14,7 +14,7 @@ defmodule MedFabric.Store.Postgres do
          current_setting('transaction_read_only'), current_schema(), current_database()
   """
   @write_setup """
-  SELECT set_config('lock_timeout','750ms',true), current_setting('fsync'),
+  SELECT set_config('lock_timeout',$1,true), current_setting('fsync'),
          current_setting('full_page_writes'), current_setting('synchronous_commit'),
          pg_is_in_recovery(), current_setting('transaction_read_only'),
          current_schema(), current_database()
@@ -37,26 +37,31 @@ defmodule MedFabric.Store.Postgres do
 
   defp transact(%__MODULE__{lane: lane} = db, mode, fun, opts) when lane in @lanes do
     ref = make_ref()
-    Process.put(ref, :before_callback)
     options = transaction_options(lane, opts)
     cutoff = System.monotonic_time(:millisecond) + options[:timeout]
+    admission = opts[:admission] == true and not options[:queue]
+    options = Keyword.merge(options, deadline: cutoff, log: &record_transaction(ref, &1))
+    options = if admission, do: Keyword.put(options, :checkout_retries, 0), else: options
+    Process.put(ref, {:before_callback, :unconfirmed})
 
     try do
       db.pool
       |> Postgrex.transaction(&run_transaction(&1, db, mode, ref, fun, cutoff), options)
-      |> normalize(Process.get(ref))
+      |> normalize_transaction(Process.get(ref), admission)
     rescue
-      _ in [DBConnection.ConnectionError, Postgrex.Error] -> failure_at(Process.get(ref))
+      _ in [DBConnection.ConnectionError, Postgrex.Error] ->
+        transaction_failure(Process.get(ref), admission)
     catch
       :exit, {_, {module, _, _}} when module in [DBConnection, DBConnection.Holder, GenServer] ->
-        failure_at(Process.get(ref))
+        transaction_failure(Process.get(ref), admission)
     after
       Process.delete(ref)
     end
   end
 
-  # Explicit nested transactions are for bootstrap/fixture savepoints only;
-  # the enclosing write already validated policy and owns the commit outcome.
+  # Nested DBConnection transactions share the outer transaction, not a
+  # separate savepoint/commit. These fixture/bootstrap results are provisional;
+  # the enclosing owner alone classifies the wire transaction outcome.
   defp transact(%DBConnection{} = tx, _mode, fun, _opts) do
     tx |> Postgrex.transaction(fun) |> normalize(:entered)
   end
@@ -73,10 +78,12 @@ defmodule MedFabric.Store.Postgres do
 
   defp run_transaction(tx, db, mode, ref, fun, cutoff) do
     require_callback_budget!(tx, cutoff)
-    setup_transaction!(tx, mode, db.durability_policy)
+    setup_transaction!(tx, mode, db.durability_policy, cutoff)
     require_callback_budget!(tx, cutoff)
-    Process.put(ref, :entered)
-    invoke_transaction_callback(tx, fun)
+    Process.put(ref, {:entered, :unconfirmed})
+    result = invoke_transaction_callback(tx, fun)
+    require_callback_budget!(tx, cutoff)
+    result
   end
 
   defp require_callback_budget!(tx, cutoff) do
@@ -84,9 +91,11 @@ defmodule MedFabric.Store.Postgres do
       do: Postgrex.rollback(tx, :admission_expired)
   end
 
-  defp setup_transaction!(tx, :write, policy) do
-    case Postgrex.query!(tx, @write_setup, []).rows do
-      [["750ms" | settings]] ->
+  defp setup_transaction!(tx, :write, policy, cutoff) do
+    lock = lock_setting(cutoff)
+
+    case Postgrex.query!(tx, @write_setup, [lock], timeout: remaining_budget(cutoff)).rows do
+      [[^lock | settings]] ->
         unless safe_settings?(settings, policy),
           do: Postgrex.rollback(tx, :durability_policy_violation)
 
@@ -95,10 +104,17 @@ defmodule MedFabric.Store.Postgres do
     end
   end
 
-  defp setup_transaction!(tx, :read, _policy) do
-    Postgrex.query!(tx, "SET TRANSACTION READ ONLY", [])
-    Postgrex.query!(tx, "SELECT set_config('lock_timeout','750ms',true)", [])
+  defp setup_transaction!(tx, :read, _policy, cutoff) do
+    Postgrex.query!(tx, "SET TRANSACTION READ ONLY", [], timeout: remaining_budget(cutoff))
+    require_callback_budget!(tx, cutoff)
+
+    Postgrex.query!(tx, "SELECT set_config('lock_timeout',$1,true)", [lock_setting(cutoff)],
+      timeout: remaining_budget(cutoff)
+    )
   end
+
+  defp remaining_budget(cutoff), do: max(1, cutoff - System.monotonic_time(:millisecond))
+  defp lock_setting(cutoff), do: Integer.to_string(min(750, remaining_budget(cutoff))) <> "ms"
 
   defp invoke_transaction_callback(tx, fun) do
     fun.(tx)
@@ -119,6 +135,68 @@ defmodule MedFabric.Store.Postgres do
   end
 
   defp confirmed_sql_error?(_), do: false
+
+  # DBConnection 2.10.3 logs the native terminal operation synchronously in
+  # this caller, but can return the application rollback reason even when
+  # ROLLBACK failed. Postgrex 0.23.0 emits these command tags after ReadyForQuery.
+  # Record only the disposition of this exact invocation, never SQL/parameters.
+  defp record_transaction(ref, entry) do
+    {phase, _} = Process.get(ref)
+    Process.put(ref, {phase, transaction_disposition(entry)})
+  end
+
+  defp transaction_disposition(%DBConnection.LogEntry{
+         call: :rollback,
+         result: {:ok, %Postgrex.Result{command: :rollback}}
+       }),
+       do: :rolled_back
+
+  defp transaction_disposition(%DBConnection.LogEntry{
+         call: :commit,
+         result: {:ok, %Postgrex.Result{command: :commit}}
+       }),
+       do: :committed
+
+  # The pinned default ConnectionPool sends this exact refusal without
+  # transferring a holder. No checkout retries are permitted for admission.
+  defp transaction_disposition(%DBConnection.LogEntry{
+         call: :begin,
+         query: :begin,
+         pool_time: time,
+         connection_time: nil,
+         idle_time: nil,
+         result:
+           {:error,
+            %DBConnection.ConnectionError{
+              message: "connection not available and queuing is disabled"
+            }}
+       })
+       when is_integer(time),
+       do: :checkout_refused
+
+  defp transaction_disposition(%DBConnection.LogEntry{call: call})
+       when call in [:commit, :rollback],
+       do: :terminal_unconfirmed
+
+  defp transaction_disposition(_), do: :unconfirmed
+
+  defp normalize_transaction({:ok, _} = outcome, {:entered, :committed}, _), do: outcome
+  defp normalize_transaction({:ok, _}, _, _), do: {:error, :commit_unknown}
+
+  # A detected policy violation remains a stop condition, regardless of cleanup.
+  defp normalize_transaction({:error, :durability_policy_violation} = outcome, _, _), do: outcome
+
+  defp normalize_transaction({:error, _} = outcome, {phase, :rolled_back}, _),
+    do: normalize(outcome, phase)
+
+  defp normalize_transaction({:error, _}, state, admission),
+    do: transaction_failure(state, admission)
+
+  defp transaction_failure({:before_callback, :checkout_refused}, true),
+    do: {:error, {:not_submitted, :checkout_refused}}
+
+  defp transaction_failure({_, :terminal_unconfirmed}, _), do: {:error, :commit_unknown}
+  defp transaction_failure({phase, _}, _), do: failure_at(phase)
 
   defp normalize({:ok, value}, _), do: {:ok, value}
 

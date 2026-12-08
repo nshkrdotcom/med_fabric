@@ -52,6 +52,12 @@ defmodule MedFabric.Handheld.SessionCleanupTest do
     assert Session.reconnect_deadline(hub, session_deadline) == session_deadline
   end
 
+  test "a dead transport pid is not positive connection retirement" do
+    {pid, ref} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    assert catch_throw(Transport.close({pid, make_ref()})) == :connection_retirement_unconfirmed
+  end
+
   test "event receive classifies an explicit host denial consistently" do
     ref = make_ref()
     send(self(), {:gun_ws, self(), ref, {:text, "acquisition_request_denied"}})

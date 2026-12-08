@@ -103,6 +103,8 @@ defmodule MedFabric.Interop.FhirClient do
   def canonical_bytes(resource), do: JSON.encode_to_iodata!(resource) |> IO.iodata_to_binary()
 
   def deliver(resource, opts) do
+    opts = Keyword.put_new(opts, :cutoff_ms, System.monotonic_time(:millisecond) + 5_000)
+
     with %{
            "resourceType" => "Observation",
            "identifier" => [%{"system" => system, "value" => value} = identifier]
@@ -243,7 +245,7 @@ defmodule MedFabric.Interop.FhirClient do
             {:DOWN, ^monitor, :process, ^pid, :normal} ->
               if System.monotonic_time(:millisecond) < cutoff,
                 do: result,
-                else: {:error, :transport_unknown}
+                else: {:error, :transport_retirement_unconfirmed}
 
             {:DOWN, ^monitor, :process, ^pid, _} ->
               {:error, :transport_retirement_unconfirmed}
@@ -309,9 +311,9 @@ defmodule MedFabric.Interop.FhirClient do
       |> decode_response()
     end
   rescue
-    _ -> {:error, :transport_unknown}
+    _ -> {:error, :transport_retirement_unconfirmed}
   catch
-    _, _ -> {:error, :transport_unknown}
+    _, _ -> {:error, :transport_retirement_unconfirmed}
   end
 
   defp destination(opts) do
@@ -345,7 +347,7 @@ defmodule MedFabric.Interop.FhirClient do
     end
   end
 
-  defp decode_response(_), do: {:error, :transport_unknown}
+  defp decode_response(_), do: {:error, :transport_retirement_unconfirmed}
 
   defp device_lineage(resource, native) do
     if Enum.all?(~w(source_device source_event_id parent_acquisition_id), &text?(native[&1])) and

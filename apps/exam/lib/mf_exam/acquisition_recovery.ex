@@ -341,6 +341,13 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
           _ -> {:transient, :gate_cleanup_unknown}
         end
 
+      {:error, reason}
+      when reason in [:effect_in_flight, :root_maintenance, :verification_deadline] ->
+        # gates/2 returns the original refusal only after all previously
+        # acquired gates have been released. This known key can be retried
+        # next pass without starving later sealed acquisitions.
+        {:next, key, {:refused, reason}}
+
       {:error, reason} ->
         {:transient, reason}
     end
@@ -605,13 +612,17 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   defp unwind_gates(context, held, release?) do
     Enum.reduce(held, :ok, fn key, status ->
-      reply =
-        if release?,
-          do: DeviceRootLock.release(context.root_owner, key),
-          else: DeviceRootLock.poison(context.root_owner, key)
-
-      if reply == :ok, do: status, else: {:error, :gate_cleanup_unknown}
+      case finish_read_gate(context.root_owner, key, release?) do
+        :ok -> status
+        _ -> {:error, :gate_cleanup_unknown}
+      end
     end)
+  end
+
+  # One failed acknowledgement must not suppress cleanup of the other exact
+  # acquired gates. The overall result remains unknown and cannot advance.
+  defp finish_read_gate(owner, key, release?) do
+    if release?, do: DeviceRootLock.release(owner, key), else: DeviceRootLock.poison(owner, key)
   catch
     :exit, _ -> {:error, :gate_cleanup_unknown}
   end
@@ -733,7 +744,6 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     case File.lstat(path) do
       {:ok, %{type: :regular, size: size}} when size <= 67_108_864 -> {:cont, :ok}
       {:ok, %{type: :regular}} -> {:halt, {:error, :artifact_inventory_capacity}}
-      {:error, :enoent} -> {:cont, :ok}
       {:error, reason} -> {:halt, {:error, {:read_failed, reason}}}
       _ -> {:halt, {:error, :unaccounted_manifest}}
     end
@@ -906,7 +916,6 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     case File.lstat(path) do
       {:ok, %{type: :regular, size: size}} when size <= 67_108_864 -> {:cont, :ok}
       {:ok, %{type: :regular}} -> {:halt, {:error, :artifact_inventory_capacity}}
-      {:error, :enoent} -> {:cont, :ok}
       {:error, reason} -> {:halt, {:error, {:read_failed, reason}}}
       _ -> {:halt, {:error, :untrusted_preparation}}
     end

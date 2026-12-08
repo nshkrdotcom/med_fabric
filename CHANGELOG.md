@@ -2,6 +2,29 @@
 
 ## [0.6.1] - 2026-12-06
 
+- Preserve unchanged single-record settlement reconciliation state on SQL refusal.
+- Fail closed when a snapshotted abandoned chunk disappears after maintenance
+  enters its destructive phase.
+
+- Prioritize physical settlement retirement over bounded, rotating SQL-only
+  retries; page cold interrupted-run normalization and reject stranded tokens.
+- Advance the scrub cursor after checked gate contention and attempt every
+  held gate's cleanup without concealing unknown acknowledgement.
+- Keep uncertain HTTP retirement paused across queued work messages.
+
+- Require the pinned native transaction command acknowledgement before
+  reporting commit or rollback, distinguish exact admission checkout refusal,
+  clamp setup lock waits and retain vanished unpublished evidence as unavailable.
+
+- Release acquisition-wide custody only after aggregate stream retirement;
+  exclude tracked settlement IDs before selecting the bounded due page.
+- Check the original transaction cutoff after callback and retain unproved
+  source admission custody. Preserve enumerated-file read refusal.
+- Share the delivery cutoff with HTTP confirmation, retain uncertain transport
+  retirement and fence delayed browser operation/lease timers and recovery cutoff.
+- Refuse rearm with a retained gate; bound trace projection and retain abnormal
+  paired upload retirement uncertainty.
+
 - Retain unconfirmed source custody and check exact rearm, gate and admission
   outcomes; do not authorize restore from scalar metadata.
 - Stream allocation records under the existing root scope, bound config reads,

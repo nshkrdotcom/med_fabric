@@ -11,10 +11,8 @@
   <a href="https://hexdocs.pm/mf_handheld/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_handheld HexDocs documentation" /></a>
 </p>
 
-> **Release note.** `mf_handheld` 0.6.1 pairs the revision-3 spool, custody,
-> receipt, and upload contracts with MedEx 0.7.1. These core interfaces are
-> settling, though targeted refinements may still occur as operational
-> experience grows.
+> **Compatibility.** `mf_handheld` 0.6.1 uses revision-3 spool, custody,
+> receipt and upload contracts with MedEx 0.7.1.
 
 `mf_handheld` 0.6.1 is a reference device application that records source data
 in immutable local queues and uploads it to Exam over authenticated TLS. Build

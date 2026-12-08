@@ -29,6 +29,13 @@ defmodule MedFabric.Exam.BackgroundWorkerLogTest do
              )
   end
 
+  test "unknown delivery retirement refuses queued work and unrelated messages" do
+    state = {:paused, %{db: :must_not_checkout}}
+    assert {:noreply, ^state} = DeliveryWorker.handle_info(:work, state)
+    assert {:noreply, ^state} = DeliveryWorker.handle_info(:stale_message, state)
+    refute_receive :work, 300
+  end
+
   test "due-query failure is handled by the real worker without a crash report or busy loop" do
     dead = spawn(fn -> :ok end)
     ref = Process.monitor(dead)

@@ -317,7 +317,9 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     }
 
     state = %{context: c, jobs: %{ref => job}, limit: 1, verified_clean: true}
-    anchor = "  def recovery_ids(db) do\n"
+
+    anchor =
+      "  def recovery_ids(db, excluded \\\\ []) when is_list(excluded) and length(excluded) <= 64 do\n"
 
     SourceBarrier.with_source(
       S,
@@ -376,6 +378,59 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
              S.finish_settlement_work(c.effect_db, id, token, {:error, :verification_deadline})
 
     assert {:error, :settlement_run_changed} = S.confirm_settlement_work(c.effect_db, id, token)
+  end
+
+  test "full retired backlog retries one exact record per scan in rotating order", %{
+    tmp_dir: root
+  } do
+    c = IntegrationFixtures.context(root)
+    {bind, _} = IntegrationFixtures.device(c, "plx_spot_check")
+    assert {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
+
+    ids = for n <- 1..64, do: "test-retired-" <> String.pad_leading(Integer.to_string(n), 3, "0")
+
+    jobs =
+      Map.new(ids, fn id ->
+        {make_ref(),
+         %{
+           id: id,
+           token: S.nonce(),
+           pid: nil,
+           down: true,
+           retired: true,
+           reconciling: true,
+           result: {:not_started, {:error, :verification_deadline}}
+         }}
+      end)
+
+    state = %{context: c, jobs: jobs, limit: 1, verified_clean: true}
+    anchor = "  def reconcile_settlement_work(db, id, run_id, result) do"
+
+    refusal = """
+      def reconcile_settlement_work(_db, "test-retired-" <> _ = id, _run_id, _result) do
+        send(self(), {:retired_retry, id})
+        {:error, :commit_unknown}
+      end
+    """
+
+    SourceBarrier.with_source(Settlement, [{anchor, refusal <> anchor}], fn ->
+      Enum.reduce(ids ++ [hd(ids)], state, fn id, prior ->
+        assert {:noreply, next} = AcquisitionFinalizer.handle_info(:scan, prior)
+        assert_receive {:retired_retry, ^id}
+        refute_receive {:retired_retry, _}, 0
+        assert next.jobs == jobs
+        next
+      end)
+    end)
+
+    # No unresolved record was evicted and the next healthy acquisition was
+    # not armed past the fixed capacity boundary.
+    assert [[nil, 0]] =
+             S.rows(
+               c.db,
+               "SELECT settlement_run_id,settlement_failures FROM acquisitions WHERE id=$1",
+               [bind.id]
+             )
   end
 
   test "an unresolved finish readback frees the physical slot for a different ID in the same scan",

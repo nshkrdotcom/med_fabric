@@ -149,7 +149,7 @@ defmodule MedFabric.Interop.DeviceFHIRIntegrationTest do
 
     path = URI.parse(ctx.url).path || ""
 
-    assert {:unknown, :possible_remote_effect} =
+    assert {:unknown, :transport_retirement_unconfirmed} =
              FhirClient.deliver(resource,
                base_url: "http://127.0.0.1:#{port}" <> path,
                receive_timeout: 15_000

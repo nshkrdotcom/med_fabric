@@ -112,7 +112,28 @@ defmodule MedFabric.Interop.FhirClientTest do
       end)
 
     cutoff = System.monotonic_time(:millisecond) + 5_000
-    assert {:unknown, _} = FhirClient.deliver(obs, base_url: base_url, cutoff_ms: cutoff)
+
+    assert {:unknown, :transport_retirement_unconfirmed} =
+             FhirClient.deliver(obs, base_url: base_url, cutoff_ms: cutoff)
+  end
+
+  test "default delivery cutoff is shared with confirmation readback" do
+    parent = self()
+
+    adapter = fn request ->
+      send(parent, {:method, request.method})
+      Process.sleep(4_200)
+      {request, %Req.Response{status: 201, body: "{}"}}
+    end
+
+    assert {:unknown, :reconciliation_unavailable} =
+             FhirClient.deliver(observation(),
+               base_url: "http://127.0.0.1:12345",
+               adapter: adapter
+             )
+
+    assert_received {:method, :post}
+    refute_received {:method, :get}
   end
 
   test "stalled headers crossing cutoff abort deterministically as unknown" do

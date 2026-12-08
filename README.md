@@ -23,7 +23,7 @@ delivery. Browser microphone and paired audio/ECG share one recording path;
 PLX spot checks retain discrete measurement events, and manual pulse entry
 produces evidence for a separate clinician decision.
 
-> **Current contracts.** Med Fabric 0.6.1 pairs with MedEx 0.7.1. Capture
+> **Compatibility.** Med Fabric 0.6.1 pairs with MedEx 0.7.1. Capture
 > storage, stream indexes, root markers and acquisition manifests use revision 4;
 > acquisition wire, receipts, SQL and immutable source spool remain revision 3.
 > Fresh capture roots are required; no earlier storage reader or automatic
@@ -176,8 +176,9 @@ packages. Internal component paths stay fixed. Example for a sibling checkout:
 ```
 
 Source contexts isolate deps/build/locks; detached packages use normal Hex
-requirements. Do not fabricate candidate lock checksums. See the
-[release guide](guides/releasing_exam.md) for source freeze and exact artifacts.
+requirements. Release lockfiles use checksums obtained from the package
+registry. See the [release guide](guides/releasing_exam.md) for reproducible
+source and package verification.
 
 ## Operations
 

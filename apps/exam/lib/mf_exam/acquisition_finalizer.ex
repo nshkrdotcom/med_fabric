@@ -54,12 +54,8 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   defp scan_verified(s) do
     now = System.monotonic_time(:millisecond)
 
-    jobs =
-      Enum.reduce(s.jobs, %{}, fn {ref, job}, acc ->
-        retire_job(s.context, ref, job, acc, now)
-      end)
-
-    s = %{s | jobs: jobs}
+    s = retire_jobs(s, now)
+    jobs = s.jobs
     active = Enum.map(jobs, fn {_, j} -> j.id end)
 
     free =
@@ -68,9 +64,9 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     # Pending SQL finishes do not occupy the physical slot. Bound the existing
     # job map by the recovery poll page; never grow an unbounded retry queue.
     slots = min(free, 64 - map_size(jobs))
-    ids = if slots > 0, do: due_ids(s), else: []
+    ids = if slots > 0, do: due_ids(s, active), else: []
 
-    Enum.reduce_while(ids -- active, s, fn id, acc ->
+    Enum.reduce_while(ids, s, fn id, acc ->
       next = launch(acc, id)
 
       if map_size(next.jobs) > map_size(acc.jobs) or
@@ -80,10 +76,44 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     end)
   end
 
+  # A full SQL-only backlog must not delay observation of the physical worker
+  # by 64 sequential transaction/readback budgets. Retry one already-retired
+  # record per scan in acquisition order, with wraparound. A newly retired
+  # physical worker still gets its own immediate finish attempt.
+  defp retire_jobs(s, now) do
+    {retired, physical} =
+      Enum.split_with(s.jobs, fn {_, job} -> Map.get(job, :retired, false) end)
+
+    jobs =
+      Enum.reduce(physical, s.jobs, fn {ref, job}, acc ->
+        retire_job(s.context, ref, job, Map.delete(acc, ref), now)
+      end)
+
+    case next_retired(retired, Map.get(s, :retry_after)) do
+      nil ->
+        Map.delete(%{s | jobs: jobs}, :retry_after)
+
+      {ref, job} ->
+        jobs = retire_job(s.context, ref, job, Map.delete(jobs, ref), now)
+        # A single pending record needs no rotation cursor. In particular, a
+        # refused reconciliation must not change an otherwise unchanged job state.
+        if length(retired) > 1,
+          do: Map.put(%{s | jobs: jobs}, :retry_after, job.id),
+          else: %{s | jobs: jobs}
+    end
+  end
+
+  defp next_retired(retired, cursor) do
+    ordered = Enum.sort_by(retired, fn {_, job} -> job.id end)
+
+    Enum.find(ordered, fn {_, job} -> is_nil(cursor) or job.id > cursor end) ||
+      List.first(ordered)
+  end
+
   # Only the read-only poll can be retried without knowledge of a new effect.
   # In particular, never return the pre-retirement state after a failed poll.
-  defp due_ids(s) do
-    S.recovery_ids(effects_db(s.context))
+  defp due_ids(s, active) do
+    S.recovery_ids(effects_db(s.context), active)
   rescue
     error in [DBConnection.ConnectionError, Postgrex.Error] ->
       LogPrivacy.failure("settlement_scan", error, __STACKTRACE__)

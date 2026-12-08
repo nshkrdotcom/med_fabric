@@ -16,7 +16,7 @@ defmodule MedFabric.Exam.Application do
   @asset_revision "0.6.1"
   @asset_hashes %{
     "exam.js" => "8b7e524c9977f53641aa345e421382761d4fb8e498af2b539f3260091560cfbc",
-    "acquisition.js" => "df809ffbf349fcda14e87eb13f2effe33ce2867d7381abaae0e3937988290d7c",
+    "acquisition.js" => "457b9779559cb189512805a861ff78127ab6fb791a7a34ed06b57a57e8a4ba43",
     "acquisition_worklet.js" => "60490d56a062445d66606f9f6a4839c4b853833ed021e62d482bf86378c46f4b"
   }
 

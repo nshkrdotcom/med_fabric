@@ -275,7 +275,7 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
     channels = length(spec.channels)
     channel = hd(spec.channels)
     rows = max(1, div(byte_size(raw) * 8, bits * channels))
-    step = max(1, div(rows, 800))
+    step = max(1, div(rows + 799, 800))
 
     points =
       for i <- 0..(rows - 1)//step do
@@ -288,7 +288,7 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
         end
       end
 
-    {low, high} = points |> Enum.map(&elem(&1, 1)) |> Enum.min_max()
+    {{_, low}, {_, high}} = Enum.min_max_by(points, &elem(&1, 1))
 
     plotted =
       Enum.map_join(points, " ", fn {i, v} ->

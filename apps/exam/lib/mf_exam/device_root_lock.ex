@@ -351,12 +351,15 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call({:source_quiescent, id}, {caller, _}, s) do
+    assert_root_trusted!(s)
+
     cond do
       not runtime_admission?(s, caller) ->
         {:reply, {:error, :runtime_fenced}, s}
 
       Ledger.source_quiescent?(s, id) and not acquisition_scope_live?(s, id) and
-          not Enum.any?(s.openings, fn {{other, _}, _} -> other == id end) ->
+        not Enum.any?(s.openings, fn {{other, _}, _} -> other == id end) and
+          not Enum.any?(s.gates, fn {{other, _}, _} -> other == id end) ->
         demonitor_owner(s.sessions[id])
         if s.sessions[id], do: demonitor_owner(s.sessions[id].retained)
         {:reply, :ok, drop_latest(%{s | sessions: Map.delete(s.sessions, id)}, id)}
@@ -1414,9 +1417,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   defp rearm_active_obligations?(s, id) do
     acquisition_scope_live?(s, id) or
       Enum.any?(s.openings, fn {{other, _}, _} -> other == id end) or
-      Enum.any?(s.gates, fn {{other, _}, v} ->
-        other == id and (not v.poisoned or Process.alive?(v.owner))
-      end) or
+      Enum.any?(s.gates, fn {{other, _}, _} -> other == id end) or
       Enum.any?(s.resources, fn {_, v} ->
         v.id == id and (v.active or Process.alive?(v.owner))
       end)

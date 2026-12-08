@@ -53,6 +53,80 @@ defmodule MedFabric.Store.DeviceAdmissionTest do
              )
   end
 
+  @tag timeout: 120_000
+  test "due recovery page excludes tracked acquisitions before the 64-row limit", c do
+    ids =
+      for n <- 1..65 do
+        enc = "due_encounter_#{n}"
+        id = "due_acquisition_#{n}"
+        F.encounter(c.db, enc)
+
+        assert {:ok, :ok} =
+                 DeviceSessions.authorize(
+                   c.db,
+                   enc,
+                   "gateway",
+                   "plx_spot_check",
+                   "Synthetic site",
+                   "clinician"
+                 )
+
+        hello = Map.put(F.hello("plx_spot_check", id), "encounter", enc)
+        assert {:ok, _} = AcquisitionSessions.admit(c.db, c.principal, hello)
+        assert {:ok, _} = AcquisitionSessions.stop(c.db, enc, id, "clinician")
+        id
+      end
+
+    assert {:ok, _} =
+             Postgres.write(c.db, fn tx ->
+               Postgrex.query!(
+                 tx,
+                 """
+                 UPDATE acquisitions SET settlement_next_due_at=clock_timestamp() - interval '1 second'
+                 WHERE id=ANY($1::text[])
+                 """,
+                 [ids]
+               )
+             end)
+
+    page = AcquisitionSessions.recovery_ids(c.db)
+    assert length(page) == 64
+    assert [last] = ids -- page
+    assert AcquisitionSessions.recovery_ids(c.db, page) == [last]
+    assert length(AcquisitionSessions.recovery_ids(c.db, Enum.take(page, 63))) == 2
+
+    for id <- ids do
+      token = AcquisitionSessions.nonce()
+      assert {:ok, ^token} = AcquisitionSessions.begin_settlement_work(c.db, id, token)
+    end
+
+    assert AcquisitionSessions.recovery_ids(c.db) == []
+    assert :ok = AcquisitionSessions.recover_interrupted_runs(c.db)
+    refute AcquisitionSessions.stranded_runs?(c.db)
+
+    readback = fn ->
+      AcquisitionSessions.rows(
+        c.db,
+        """
+        SELECT id,settlement_run_id,settlement_failure_class,settlement_failures,
+               verification_attempts,settlement_next_due_at
+        FROM acquisitions WHERE id=ANY($1::text[]) ORDER BY id
+        """,
+        [ids]
+      )
+    end
+
+    assert length(image = readback.()) == 65
+
+    assert Enum.all?(image, fn [_, token, class, failures, attempts, due] ->
+             is_nil(token) and class == "interrupted_worker" and failures == 1 and attempts == 0 and
+               not is_nil(due)
+           end)
+
+    assert :ok = AcquisitionSessions.recover_interrupted_runs(c.db)
+    assert readback.() == image
+  end
+
   test "paired, PLX and browser profiles coexist while same-profile admission remains exclusive",
        c do
     assert {:ok, paired} =

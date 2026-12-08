@@ -24,7 +24,7 @@ defmodule MedFabric.Interop.HapiIntegrationTest do
     native = NativeFHIRFixture.native(ctx, "pulse_rate", %{"mantissa" => "70", "exponent" => "0"})
     assert {:ok, resource} = FhirClient.resource_checked(native, ctx.identifier, ctx.refs)
 
-    assert {:unknown, :possible_remote_effect} =
+    assert {:unknown, :transport_retirement_unconfirmed} =
              FhirClient.deliver(resource, base_url: ctx.url, adapter: DropCreatedResponse)
 
     [remote] = NativeFHIRFixture.observations(ctx)
