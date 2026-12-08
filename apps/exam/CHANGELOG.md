@@ -2,6 +2,8 @@
 
 ## [0.6.1] - 2026-12-06
 
+- Retain exact stream charges and fences through uncertain effects, retry
+  checked manifest retirement, and distinguish bounded evidence inspection.
 - After checked writer retirement, fence only the stream with an unsubmitted
   or commit-unknown settlement projection; retain its resource charge until
   exact prefix reconciliation and fail-stop for unproved custody.

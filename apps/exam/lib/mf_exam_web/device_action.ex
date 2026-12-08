@@ -30,7 +30,7 @@ defmodule MedFabric.ExamWeb.DeviceAction do
              :clinician,
              :read
            ),
-         {:ok, result} <- action(body, context, enc, id, actor) do
+         {:ok, result} <- dispatch(body, context, enc, id, actor, get_session(conn, :exam_session)) do
       conn
       |> put_resp_header("cache-control", "no-store")
       |> put_resp_content_type("application/json")
@@ -50,6 +50,11 @@ defmodule MedFabric.ExamWeb.DeviceAction do
         send_resp(conn, 409, "Action refused")
     end
   end
+
+  defp dispatch(%{"action" => "retry_settlement"} = b, c, e, id, actor, session),
+    do: AcquisitionWorkflow.retry_verification(c, e, id, {actor, session}, b)
+
+  defp dispatch(body, c, e, id, actor, _session), do: action(body, c, e, id, actor)
 
   defp action(%{"action" => "review_status", "digest" => digest}, c, e, id, a),
     do: Records.review_for_source(Context.reads(c), e, a, :acquisition, id, digest)
@@ -77,9 +82,6 @@ defmodule MedFabric.ExamWeb.DeviceAction do
 
   defp action(%{"action" => "stop"}, c, e, id, a),
     do: AcquisitionWorkflow.stop(c, e, id, a)
-
-  defp action(%{"action" => "retry_settlement"} = b, c, e, id, a),
-    do: AcquisitionWorkflow.retry_verification(c, e, id, a, b)
 
   defp action(
          %{"action" => "settle_delivery", "attempt_id" => attempt, "evidence" => evidence},

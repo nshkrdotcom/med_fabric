@@ -374,7 +374,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     result =
       with :ok <- before_deadline(deadline),
            {:ok, prepared} <-
-             prepare_successor(dir, Keyword.put(opts, :admit_by, deadline)),
+             prepare_successor(dir, Keyword.put(opts, :admit_by, deadline), {id, name}),
            :ok <- before_deadline(deadline) do
         settlement_terminal(
           context,
@@ -391,7 +391,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
 
       result ->
         outcome =
-          if match?({:projection_unconfirmed, _, _}, result),
+          if match?({:retired_effect, _, _}, result),
             do: :retired_unknown,
             else: :completed
 
@@ -402,10 +402,16 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     end
   end
 
-  defp prepare_successor(dir, opts) do
+  defp prepare_successor(dir, opts, key) do
     case Storage.prepare_successor(dir, opts) do
       {:ok, _} = success -> success
       {:error, :admission_expired} = refusal -> refusal
+      {:error, {:retired_unknown, reason}} = error
+      when reason in [:root_ownership_lost, :root_owner_unavailable, :root_owner_required, :untrusted_root] ->
+        {:unproved, error}
+
+      {:error, {:retired_unknown, reason}} ->
+        {:retired_effect, key, {:error, {:retired_unknown, reason}}}
       error -> {:unproved, error}
     end
   end
@@ -456,7 +462,9 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         end
 
       case StreamWriter.retire(writer, attempt.fence, 30_000) do
-        :ok -> physical_outcome(result)
+        :ok -> physical_outcome(result, key)
+        {:error, :chunk_changed} ->
+          {:retired_effect, key, {:error, {:retired_unknown, :chunk_changed}}}
         error -> {:unproved, error}
       end
     end
@@ -468,10 +476,10 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         :ok
 
       {:error, {:not_submitted, :unavailable}} = error ->
-        {:projection_unconfirmed, {authorization.id, authorization.stream}, error}
+        {:retired_effect, {authorization.id, authorization.stream}, error}
 
       {:error, :commit_unknown} ->
-        {:projection_unconfirmed, {authorization.id, authorization.stream},
+        {:retired_effect, {authorization.id, authorization.stream},
          {:error, {:projection_unknown, :commit_unknown}}}
 
       error ->
@@ -490,6 +498,15 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   # The SDK distinguishes ambiguous effects from checked pre-effect and read
   # failures. Projection uncertainty carries its exact stream until checked
   # writer and gate retirement; the reservation stays charged until recovery.
+  defp physical_outcome({:error, {:unknown, reason}} = error, _key)
+       when reason in [:root_ownership_lost, :root_owner_unavailable, :root_scope_unavailable],
+       do: {:unproved, error}
+
+  defp physical_outcome({:error, {:unknown, reason}}, key),
+    do: {:retired_effect, key, {:error, {:retired_unknown, reason}}}
+
+  defp physical_outcome(result, _key), do: physical_outcome(result)
+
   defp physical_outcome({:error, {:unknown, _}} = error), do: {:unproved, error}
   defp physical_outcome({:error, :commit_unknown} = error), do: {:unproved, error}
   defp physical_outcome(result), do: result
@@ -591,7 +608,11 @@ defmodule MedFabric.Exam.AcquisitionManifest do
            to_string(prefix.index.terminal) == latest["terminal_status"] and
              prefix.index.terminal_reason == latest["terminal_reason"],
          index = Serialization.to_map(prefix.index),
-         true <- byte_size(CanonicalJSON.encode(index)) <= @index_bytes do
+         :ok <-
+           if(byte_size(CanonicalJSON.encode(index)) <= @index_bytes,
+             do: :ok,
+             else: index_capacity(operation)
+           ) do
       entry = %{
         "digest" => prefix.index_digest,
         "index" => index,
@@ -613,6 +634,9 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     end
   end
 
+  defp index_capacity(:read), do: {:error, {:read_failed, :index_capacity}}
+  defp index_capacity(:install), do: {:error, :manifest_capacity}
+
   defp verify_terminal(:install, dir, opts),
     do: physical_outcome(Storage.reconcile_terminal(dir, opts))
 
@@ -622,10 +646,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     deadline = System.monotonic_time(:millisecond) + @verification_ms
 
     with {:ok, value} <-
-           CanonicalJSON.decode(frozen.bytes, CanonicalJSON.limits(16_777_216, 8_388_608)),
-         true <-
-           CanonicalJSON.encode(value) == frozen.bytes and
-             Serialization.sha256(frozen.bytes) == frozen.digest,
+           CanonicalJSON.decode_evidence(frozen.bytes, CanonicalJSON.limits(16_777_216, 8_388_608)),
+         true <- Serialization.sha256(frozen.bytes) == frozen.digest,
          {:ok, verified} <-
            verify_inputs(
              context,
@@ -643,12 +665,15 @@ defmodule MedFabric.Exam.AcquisitionManifest do
              :writer_active,
              :root_owner_unavailable,
              :root_scope_unavailable,
+             :root_ownership_lost,
+             :root_owner_required,
              :change_stamp_unavailable,
-             :manifest_capacity
+             :manifest_capacity,
+             :mej1_capacity
            ] ->
         {:error, reason}
 
-      {:error, {:read_failed, _}} = error ->
+      {:error, {kind, _}} = error when kind in [:read_failed, :unknown] ->
         error
 
       _ ->
@@ -804,11 +829,12 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          {:ok, bytes, _stamp} <- Storage.read_bounded_regular_file(path, @manifest_bytes),
          true <- Serialization.sha256(bytes) == digest,
          {:ok, value} <-
-           CanonicalJSON.decode(bytes, CanonicalJSON.limits(@manifest_bytes, 32_000_000)),
+           CanonicalJSON.decode_evidence(bytes, CanonicalJSON.limits(@manifest_bytes, 32_000_000)),
          true <- CanonicalJSON.encode(value) == bytes do
       {:ok, bytes}
     else
       {:error, {:read_failed, _}} = error -> error
+      {:error, :mej1_capacity} -> {:error, {:read_failed, :mej1_capacity}}
       _ -> {:error, :unsafe_manifest}
     end
   end
@@ -821,10 +847,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
       {outcome, result} = fun.()
       :ok = RootAuthority.finish_consumer(context.root_owner, scope, outcome)
 
-      case outcome do
-        :retired_unknown -> {:unproved, result}
-        _ -> result
-      end
+      result
     end
   rescue
     _ -> System.halt(1)
@@ -852,7 +875,10 @@ defmodule MedFabric.Exam.AcquisitionManifest do
       install_checked(context, id, bytes, digest, dir)
     else
       {:error, :verification_deadline} = error -> {:completed, error}
-      _ -> {:retired_unknown, {:error, :manifest_install_unknown}}
+      {:error, reason} = error
+      when reason in [:root_ownership_lost, :root_owner_unavailable, :root_owner_required, :untrusted_root] ->
+        {:retired_unknown, error}
+      {:error, reason} -> {:retired_unknown, {:error, {:retired_unknown, reason}}}
     end
   end
 
@@ -867,7 +893,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         case read_manifest(context, id, digest) do
           {:ok, ^bytes} -> {:completed, :ok}
           {:error, {:read_failed, _}} = error -> {:completed, error}
-          _ -> {:retired_unknown, {:error, :manifest_install_unknown}}
+          {:error, _} = error -> {:completed, error}
+          _ -> {:completed, {:error, :manifest_conflict}}
         end
 
       {:error, :immutable_conflict} ->
@@ -876,12 +903,11 @@ defmodule MedFabric.Exam.AcquisitionManifest do
       {:error, {:read_failed, _}} = error ->
         {:completed, error}
 
-      {:error, {:not_committed, reason}}
-      when reason in [:enospc, :edquot, :emfile, :enfile, :eacces] ->
-        {:completed, {:error, {:read_failed, reason}}}
+      {:error, {:not_committed, reason}} ->
+        {:retired_unknown, {:error, {:retired_unknown, reason}}}
 
-      {:error, _} ->
-        {:retired_unknown, {:error, :manifest_install_unknown}}
+      {:error, {:unknown, reason}} ->
+        {:retired_unknown, {:error, {:retired_unknown, reason}}}
     end
   end
 
@@ -894,16 +920,21 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         end
       end)
 
-    {result, held} =
-      case acquired do
-        {:ok, held} -> {evaluate_verification(fun), held}
-        {error, held} -> {physical_outcome(error), held}
-      end
+    case acquired do
+      {:ok, held} ->
+        result = evaluate_verification(fun)
 
-    case {finish_gates(context, held, result), result} do
-      {:ok, {:projection_unconfirmed, _, error}} -> error
-      {:ok, result} -> result
-      {error, _} -> {:unproved, error}
+        case {finish_gates(context, held, result), result} do
+          {:ok, {:retired_effect, _, error}} -> error
+          {:ok, result} -> result
+          {error, _} -> {:unproved, error}
+        end
+
+      {error, held} ->
+        case finish_gates(context, held, :not_started) do
+          :ok -> physical_outcome(error)
+          cleanup -> {:unproved, cleanup}
+        end
     end
   end
 
@@ -922,7 +953,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   defp finish_gates(context, held, result) do
     Enum.reduce(held, :ok, fn key, status ->
       reply =
-        if match?({:unproved, _}, result) or match?({:projection_unconfirmed, ^key, _}, result),
+        if match?({:unproved, _}, result) or match?({:retired_effect, ^key, _}, result),
           do: DeviceRootLock.poison(context.root_owner, key),
           else: DeviceRootLock.release(context.root_owner, key)
 

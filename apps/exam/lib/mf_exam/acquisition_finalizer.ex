@@ -21,7 +21,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   def handle_info({:settlement_result, pid, id, token, result}, s) do
     jobs =
       Map.new(s.jobs, fn {ref, job} ->
-        if job.pid == pid and job.id == id and job.token == token,
+        if job.pid == pid and job.id == id and job.token == token and not Map.get(job, :retired, false),
           do: {ref, %{job | result: result}},
           else: {ref, job}
       end)
@@ -60,8 +60,10 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
 
     s = %{s | jobs: jobs}
     active = Enum.map(jobs, fn {_, j} -> j.id end)
-    free = max(0, s.limit - map_size(jobs))
-    ids = if free > 0, do: due_ids(s), else: []
+    free = max(0, s.limit - Enum.count(jobs, fn {_, job} -> not Map.get(job, :retired, false) end))
+    # Pending SQL finishes do not occupy the physical slot. Bound the existing
+    # job map by the recovery poll page; never grow an unbounded retry queue.
+    ids = if free > 0 and map_size(jobs) < 64, do: due_ids(s), else: []
     Enum.reduce(Enum.take(ids -- active, free), s, &launch(&2, &1))
   end
 
@@ -75,11 +77,14 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
       []
   end
 
+  defp retire_job(context, ref, %{retired: true, result: {_, result}} = job, acc, _now),
+    do: finish_retired_job(context, ref, job, result, acc)
+
   defp retire_job(context, ref, job, acc, now) do
     case {job.down, job.result} do
       {true, {kind, result}} when kind in [:not_started, :retired] ->
         if DeviceRootLock.verification_retired?(context.root_owner, job.id, job.pid) do
-          finish_retired_job(context, ref, job, result, acc, now)
+          finish_retired_job(context, ref, Map.put(job, :retired, true), result, acc)
         else
           keep_job(ref, job, acc, now)
         end
@@ -92,7 +97,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     end
   end
 
-  defp finish_retired_job(context, ref, job, result, acc, now) do
+  defp finish_retired_job(context, ref, job, result, acc) do
     outcome =
       if Map.get(job, :reconciling, false) do
         S.reconcile_settlement_work(Context.effects(context), job.id, job.token, result)
@@ -109,13 +114,13 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
         acc
 
       {:error, :commit_unknown} ->
-        keep_job(ref, Map.put(job, :reconciling, true), acc, now)
+        Map.put(acc, ref, Map.put(job, :reconciling, true))
 
       {:error, {:not_submitted, _}} ->
-        keep_job(ref, job, acc, now)
+        Map.put(acc, ref, job)
 
       {:error, {:rollback, kind, _}} when kind in [:contention, :cancelled] ->
-        keep_job(ref, job, acc, now)
+        Map.put(acc, ref, job)
 
       _ ->
         System.halt(1)

@@ -84,6 +84,22 @@ defmodule MedFabric.Exam.ManifestReadFaultTest do
     assert :sys.get_state(context.root_owner).scopes == %{}
   end
 
+  test "exhausted historical manifest parser bound is an inspection failure", %{tmp_dir: root} do
+    context = manifest_context(root)
+    bytes = String.duplicate("[", 17) <> "null" <> String.duplicate("]", 17)
+    digest = MedEx.Serialization.sha256(bytes)
+    path = AcquisitionManifest.manifest_path(context, "acq", digest)
+    File.mkdir_p!(Path.dirname(path))
+    File.chmod!(Path.dirname(path), 0o700)
+    File.write!(path, bytes)
+
+    assert {:error, {:read_failed, :mej1_capacity}} =
+             AcquisitionManifest.read_manifest(context, "acq", digest)
+
+    assert :sys.get_state(context.root_owner).scopes == %{}
+    assert File.read!(path) == bytes
+  end
+
   defp manifest_context(root) do
     owner =
       start_supervised!(

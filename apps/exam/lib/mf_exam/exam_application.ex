@@ -91,6 +91,9 @@ defmodule MedFabric.Exam.Application do
          {:ok, %{recovery_state: "current"}} <- Postgres.identity(db) do
       :ignore
     else
+      {:ok, %{recovery_state: "blocked", deployment_uuid: uuid}} when uuid == lab.deployment_uuid ->
+        System.halt(78)
+
       _ -> {:error, :startup_validation_failed}
     end
   end
@@ -99,7 +102,7 @@ defmodule MedFabric.Exam.Application do
     context = Exam.context()
 
     with {:ok, epoch} <- Exam.DeviceRootLock.reset_for_recovery(context.root_owner),
-         :ok <- AcquisitionRecovery.startup(context),
+         :ok <- AcquisitionRecovery.startup_admission(context),
          :ok <- AcquisitionSessions.recover_interrupted_runs(context.effect_db),
          :ok <- restore_source_reservation(context),
          :ok <- open_encounters(Exam.lab().encounters),

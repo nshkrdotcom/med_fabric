@@ -236,9 +236,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   defp verify_startup_entry(context, catalog, frozen, sealed_ids, {id, bytes}) do
     if MapSet.member?(sealed_ids, id) and s1_eligible_acquisition?(catalog, id) do
-      if verify_s1_promoted_manifest?(frozen[id], bytes),
-        do: :ok,
-        else: {:error, :frozen_manifest_mismatch}
+      verify_s1_promoted_manifest(frozen[id], bytes)
     else
       verify_frozen_manifest(context, frozen, {id, bytes})
     end
@@ -255,11 +253,11 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     end)
   end
 
-  defp verify_s1_promoted_manifest?(nil, _bytes), do: false
+  defp verify_s1_promoted_manifest(nil, _bytes), do: {:error, :frozen_manifest_mismatch}
 
-  defp verify_s1_promoted_manifest?(entry, bytes) do
+  defp verify_s1_promoted_manifest(entry, bytes) do
     with {:ok, manifest} <-
-           CanonicalJSON.decode(bytes, CanonicalJSON.limits(16_777_216, 8_388_608)),
+           CanonicalJSON.decode_evidence(bytes, CanonicalJSON.limits(67_108_864, 32_000_000)),
          true <- CanonicalJSON.encode(manifest) == bytes,
          true <-
            manifest["schema"] == "medfabric.acquisition-manifest.v4" and
@@ -267,9 +265,10 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
              manifest["freeze_id"] == entry.freeze_id and
              manifest["frozen_digest"] == entry.digest and
              Serialization.sha256(entry.bytes) == entry.digest do
-      true
+      :ok
     else
-      _ -> false
+      {:error, :mej1_capacity} = error -> error
+      _ -> {:error, :frozen_manifest_mismatch}
     end
   end
 
@@ -333,6 +332,19 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
        do: {:contradiction, reason}
 
   defp classify_scrub_error(_key, reason), do: {:transient, reason}
+
+  @doc false
+  def startup_admission(context) do
+    case startup(context) do
+      {:error, reason} = error ->
+        case classify_scrub_error(nil, reason) do
+          {:contradiction, ^reason} -> inhibit_on_contradiction!(context, reason)
+          _ -> error
+        end
+
+      :ok -> :ok
+    end
+  end
 
   @doc "Durably block admissions and stop the service with EX_CONFIG (78) on confirmed integrity contradiction."
   @spec inhibit_on_contradiction!(map(), term()) :: no_return()
@@ -588,7 +600,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
         {:error, {:read_failed, _}} = error ->
           {:halt, error}
 
-        {:error, reason} when reason in [:root_owner_unavailable, :root_scope_unavailable] ->
+        {:error, reason}
+        when reason in [:root_owner_unavailable, :root_scope_unavailable, :mej1_capacity, :manifest_capacity] ->
           {:halt, {:error, reason}}
 
         _ ->
@@ -697,7 +710,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
              AcquisitionManifest.manifest_path(context, acquisition.id, digest),
          {:ok, bytes} <- AcquisitionManifest.read_manifest(context, acquisition.id, digest),
          {:ok, manifest} <-
-           CanonicalJSON.decode(bytes, CanonicalJSON.limits(67_108_864, 32_000_000)),
+           CanonicalJSON.decode_evidence(bytes, CanonicalJSON.limits(67_108_864, 32_000_000)),
          true <- CanonicalJSON.encode(manifest) == bytes,
          true <-
            manifest["schema"] == "medfabric.acquisition-manifest.v4" and
@@ -708,17 +721,20 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
          :ok <- AcquisitionManifest.verify_candidate(context, frozen, bytes) do
       {:cont, :ok}
     else
-      {:error, {:read_failed, _}} = error ->
+      {:error, {kind, _}} = error when kind in [:read_failed, :unknown] ->
         {:halt, error}
 
       {:error, reason}
       when reason in [
+             :root_ownership_lost,
+             :root_owner_required,
              :verification_deadline,
              :writer_active,
              :root_owner_unavailable,
              :root_scope_unavailable,
              :change_stamp_unavailable,
-             :manifest_capacity
+             :manifest_capacity,
+             :mej1_capacity
            ] ->
         {:halt, {:error, reason}}
 
@@ -792,11 +808,13 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
                 (prefix.sealed and prefix.index_digest == attempt.index_digest)) do
       {:cont, {:ok, [prefix | found]}}
     else
-      {:error, {:read_failed, _}} = error ->
+      {:error, {kind, _}} = error when kind in [:read_failed, :unknown] ->
         {:halt, error}
 
       {:error, reason}
       when reason in [
+             :root_ownership_lost,
+             :root_owner_required,
              :writer_active,
              :root_owner_unavailable,
              :root_scope_unavailable,
@@ -835,6 +853,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
       end)
     else
       {:error, {:read_failed, _}} = error -> error
+      false -> {:error, :artifact_inventory_capacity}
       _ -> {:error, :untrusted_preparation}
     end
   end

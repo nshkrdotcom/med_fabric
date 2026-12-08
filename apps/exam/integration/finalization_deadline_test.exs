@@ -280,7 +280,9 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     state = %{context: c, jobs: %{ref => job}, limit: 1, verified_clean: true}
 
     IntegrationFixtures.with_held_connections([{c.effect_db, 8}], fn ->
-      assert {:noreply, ^state} = AcquisitionFinalizer.handle_info(:scan, state)
+      assert {:noreply, next} = AcquisitionFinalizer.handle_info(:scan, state)
+      assert next.jobs[ref] == Map.put(job, :retired, true)
+      state = next
 
       assert {:noreply, ^state} =
                AcquisitionFinalizer.handle_info(
@@ -376,7 +378,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     assert {:error, :settlement_run_changed} = S.confirm_settlement_work(c.effect_db, id, token)
   end
 
-  test "a lost finish reply still frees the slot for a different ID in the same scan", %{
+  test "an unresolved finish readback frees the physical slot for a different ID in the same scan", %{
     tmp_dir: root
   } do
     {c, expired_id, _} = frozen(root)
@@ -406,7 +408,7 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
       fn ->
         SourceBarrier.arm(:refill_started, :any)
         readback = finish_readback_anchor()
-        force_lost_reply = "      {:ok, :ok} -> confirm_retired(db, id, result)"
+        force_lost_reply = "      {:ok, :ok} -> {:error, :commit_unknown}"
 
         {state, worker, barrier} =
           SourceBarrier.with_source(
@@ -420,10 +422,10 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
             end
           )
 
-        assert map_size(state.jobs) == 1
-        refute Map.has_key?(state.jobs, ref)
+        assert map_size(state.jobs) == 2
+        assert state.jobs[ref].retired and state.jobs[ref].reconciling
         next_id = next.id
-        [{new_ref, new_job}] = Map.to_list(state.jobs)
+        [{new_ref, new_job}] = Map.to_list(Map.delete(state.jobs, ref))
         assert new_job.pid == worker
 
         assert {:noreply, ^state} =
@@ -481,6 +483,12 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
                    [id]
                  )
 
+        assert {:ok, :retired_no_claim} =
+                 S.reconcile_settlement_work(c.effect_db, id, token, {:error, :manifest_capacity})
+
+        assert [[^successor, "work_started"]] =
+                 S.rows(c.db, "SELECT settlement_run_id,settlement_failure_class FROM acquisitions WHERE id=$1", [id])
+
         assert [[frozen.freeze_id, frozen.digest]] ==
                  S.rows(
                    c.db,
@@ -519,7 +527,8 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
         fn ->
           assert {:noreply, next} = AcquisitionFinalizer.handle_info(:scan, state)
           assert next.jobs[ref].reconciling == true
-          next
+          assert next.jobs[ref].retired == true
+          put_in(next.jobs[ref].retire_by, now() - 1)
         end
       )
 

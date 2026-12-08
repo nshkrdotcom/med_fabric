@@ -24,6 +24,9 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
       {:ok, %{type: :regular}} ->
         {:ok, 1}
 
+      {:error, reason} ->
+        {:error, {:read_failed, reason}}
+
       _ ->
         {:error, :untrusted_artifact_inventory}
     end
@@ -63,7 +66,7 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
   def trusted_path(path) do
     case EffectiveUID.resolve() do
       {:ok, uid} -> trusted_path(path, uid)
-      _ -> {:error, :untrusted_artifact_root}
+      {:error, reason} -> {:error, {:read_failed, reason}}
     end
   end
 
@@ -71,9 +74,12 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
     components = Path.split(Path.expand(path))
     paths = Enum.scan(components, &Path.join(&2, &1))
 
-    if Enum.all?(paths, &trusted_component?(&1, Path.expand(path), uid)),
-      do: :ok,
-      else: {:error, :untrusted_artifact_root}
+    Enum.reduce_while(paths, :ok, fn component, :ok ->
+      case trusted_component(component, Path.expand(path), uid) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
   end
 
   def root_identity(path) do
@@ -83,12 +89,17 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
     end
   end
 
-  defp trusted_component?(p, path, uid) do
+  defp trusted_component(p, path, uid) do
     role = if p == path, do: :private, else: :ancestor
 
     case File.lstat(p) do
-      {:ok, stat} -> RootAuthority.trusted_directory_stat?(stat, uid, role)
-      _ -> false
+      {:ok, stat} ->
+        if RootAuthority.trusted_directory_stat?(stat, uid, role),
+          do: :ok,
+          else: {:error, :untrusted_artifact_root}
+
+      {:error, reason} when reason != :enoent -> {:error, {:read_failed, reason}}
+      _ -> {:error, :untrusted_artifact_root}
     end
   end
 

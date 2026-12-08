@@ -6,8 +6,6 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
 
   alias MedFabric.Exam.{
     AcquisitionManifest,
-    AcquisitionRecovery,
-    DeviceRootLock,
     IntegrationFixtures
   }
 
@@ -66,7 +64,7 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
     %{root: root, filler: filler, fill_limit: marker["max_fill_bytes"]}
   end
 
-  test "actual manifest ENOSPC remains unpromoted and restart retries the identical frozen input",
+  test "actual manifest ENOSPC retires without promotion and retries the identical frozen input",
        f do
     c = IntegrationFixtures.context(f.root)
     {bind, _, _, _} = IntegrationFixtures.browser(c)
@@ -102,7 +100,7 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
 
     try do
       send(worker, :run)
-      assert_receive {:installed, ^worker, {:error, :manifest_install_unknown}}, 10_000
+      assert_receive {:installed, ^worker, {:error, {:retired_unknown, _}}}, 10_000
       assert_receive {:trace, _, :return_from, {:file, _, _}, {:error, :enospc}}
 
       assert [[0]] =
@@ -113,8 +111,10 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
                )
 
       assert {:ok, "finalizing"} = S.phase(c.db, bind.id)
-      assert S.stranded_runs?(c.effect_db)
-      assert Map.has_key?(:sys.get_state(c.root_owner).jobs, bind.id)
+      refute S.stranded_runs?(c.effect_db)
+      refute Map.has_key?(:sys.get_state(c.root_owner).jobs, bind.id)
+      assert [[nil, "capacity", 0]] =
+               S.rows(c.db, "SELECT settlement_run_id,settlement_failure_class,verification_attempts FROM acquisitions WHERE id=$1", [bind.id])
     after
       for mfa <- traced, do: :erlang.trace_pattern(mfa, false, [:local])
       send(worker, :stop)
@@ -125,28 +125,8 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
     assert Path.wildcard(Path.join(AcquisitionManifest.root(c, bind.id), "*.manifest.mej1")) == []
     File.rm!(f.filler)
 
-    # The failed job is never silently freed for a second physical owner.
-    # Retire the actual root guardian, reopen that root, and run normal recovery
-    # before retrying the same immutable frozen digest under a fresh run.
-    stop_supervised!(DeviceRootLock)
-
-    owner =
-      start_supervised!(
-        {DeviceRootLock,
-         name: IntegrationFixtures.Root,
-         root: f.root,
-         deployment_uuid: "00000000-0000-4000-8000-000000000002"}
-      )
-
-    c = %{
-      c
-      | root_owner: owner
-    }
-
-    assert :ok = IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.startup(c) end)
-
-    assert :ok = S.recover_interrupted_runs(c.effect_db)
-    assert :ok = DeviceRootLock.reconciled(c.root_owner)
+    # The verified physical retirement permits the next run without a root
+    # restart; exact frozen bytes remain pinned and no promotion was claimed.
     assert :ok = IntegrationFixtures.make_due(c, bind.id)
 
     assert {:ok, digest} = IntegrationFixtures.run_finalization(c, bind.id)

@@ -582,8 +582,11 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     # Request actual SDK retirement before a normal supervisor shutdown can
     # remove this owner. The root gate still requires storage reconciliation.
     if is_pid(s.writer) and Process.alive?(s.writer) do
-      if StreamWriter.retire(s.writer, s.attempt.fence, @wait) == :ok,
-        do: DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
+      case StreamWriter.retire(s.writer, s.attempt.fence, @wait) do
+        :ok -> DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
+        {:error, :chunk_changed} -> retire_damaged(s)
+        _ -> :ok
+      end
     end
 
     :ok
@@ -665,6 +668,14 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       {:ok, %{receipt: receipt, handoff: handoff(prior, receipt), terminal: false}, writer}
     else
       false -> {:error, :readmission_required}
+      {:error, {:retired_unknown, reason}} = error ->
+        if reason not in [:root_ownership_lost, :root_owner_unavailable, :root_owner_required, :untrusted_root] do
+          :ok = DeviceRootLock.attempt_quiescent(context.root_owner, attempt.fence, :retired_unknown)
+          :ok = DeviceRootLock.poison(context.root_owner, {bind.id, name})
+        end
+
+        error
+
       error -> error
     end
   end
@@ -757,8 +768,11 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   defp quiesce_closed(s) do
-    with :ok <- StreamWriter.retire(s.writer, s.attempt.fence, @wait),
-         do: DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
+    case StreamWriter.retire(s.writer, s.attempt.fence, @wait) do
+      :ok -> DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
+      {:error, :chunk_changed} -> retire_damaged(s)
+      error -> error
+    end
   end
 
   defp retire_writer(%{writer: nil}), do: :ok
@@ -767,6 +781,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     if Process.alive?(s.writer) do
       case StreamWriter.retire_with_prefix(s.writer, s.attempt.fence, @wait) do
         {:ok, prefix} -> DeviceRootLock.remember_handoff(s.context.root_owner, s.key, prefix)
+        {:error, :chunk_changed} -> throw({:retirement_unknown, retire_damaged(s)})
         error -> throw({:retirement_unknown, error})
       end
     end
@@ -788,6 +803,12 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     :exit, reason ->
       LogPrivacy.failure("ingress_retire", reason, __STACKTRACE__)
       {:error, :prior_effect_not_quiescent}
+  end
+
+  defp retire_damaged(s) do
+    :ok = DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence, :retired_unknown)
+    :ok = DeviceRootLock.poison(s.context.root_owner, s.key)
+    {:error, :prior_effect_not_quiescent}
   end
 
   def recover_previous(
@@ -834,12 +855,12 @@ defmodule MedFabric.Exam.AcquisitionIngress do
              timeout: max(1, min(30_000, deadline - System.monotonic_time(:millisecond)))
            ),
          :ok <- AcquisitionRecovery.unpublished_preparation(dir),
-         :ok <-
-           DeviceRootLock.unpublished_quiescent(context.root_owner, {id, name}, attempt.fence),
          {:ok, _} <-
            S.settlement(Context.effects(context), id, fn tx, current ->
              mark_unpublished_quiescent(tx, current, attempt.fence)
-           end) do
+           end),
+         :ok <-
+           DeviceRootLock.unpublished_quiescent(context.root_owner, {id, name}, attempt.fence) do
       recover_previous(context, id, name, spec, rest, deadline)
     end
   end
@@ -930,14 +951,26 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   defp recover_gate(context, id, name, key, deadline) do
-    with :ok <- DeviceRootLock.recover_gate(context.root_owner, key),
-         {:ok, {spec, history}} <-
-           S.settlement(Context.effects(context), id, fn tx, s ->
-             {:ok, spec} = Serialization.stream_spec(s.descriptors[name])
-             {spec, S.attempts(tx, id, name)}
-           end),
-         {:ok, prefix} <- recover_previous(context, id, name, spec, history, deadline),
-         do: DeviceRootLock.settle_gate(context.root_owner, key, prefix)
+    with :ok <- DeviceRootLock.recover_gate(context.root_owner, key) do
+      result =
+        with {:ok, {spec, history}} <-
+               S.settlement(Context.effects(context), id, fn tx, s ->
+                 {:ok, spec} = Serialization.stream_spec(s.descriptors[name])
+                 {spec, S.attempts(tx, id, name)}
+               end),
+             {:ok, prefix} <- recover_previous(context, id, name, spec, history, deadline),
+             do: DeviceRootLock.settle_gate(context.root_owner, key, prefix)
+
+      case result do
+        :ok -> :ok
+        {:error, :commit_unknown} ->
+          :ok = DeviceRootLock.poison(context.root_owner, key)
+          {:error, {:projection_unknown, :commit_unknown}}
+        error ->
+          :ok = DeviceRootLock.poison(context.root_owner, key)
+          error
+      end
+    end
   end
 
   def quiesce(context, id, streams, deadline \\ System.monotonic_time(:millisecond) + 300_000) do

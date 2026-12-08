@@ -21,6 +21,13 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
   alias MedFabric.Store.Encounters
   setup context, do: IntegrationFixtures.trusted_tmp(context)
 
+  defp retry_authority(c, actor) do
+    assert {:ok, :ok} =
+             Encounters.browser_session(c.db, "retry_clinician", "encounter", "clinician", :clinician)
+    {:ok, uuid} = GenServer.call(c.root_owner, :deployment_identity)
+    {actor, "retry_clinician", uuid}
+  end
+
   test "staging, terminal recording and independent promotion have distinct durable boundaries",
        %{tmp_dir: root} do
     c = IntegrationFixtures.context(root)
@@ -320,7 +327,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
              )
 
     assert {:error, :retry_denied} =
-             S.retry_verification(c.db, "encounter", bind.id, "clinician", nil)
+             S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "clinician"), nil)
 
     assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
   end
@@ -370,19 +377,19 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
              )
 
     assert {:error, :retry_denied} =
-             S.retry_verification(c.db, "encounter", bind.id, "clinician", nil)
+             S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "clinician"), nil)
 
     assert {:error, :retry_denied} =
              S.retry_verification(
                c.db,
                "encounter",
                bind.id,
-               "clinician",
+               retry_authority(c, "clinician"),
                String.duplicate("0", 64)
              )
 
     assert {:ok, :ok} =
-             S.retry_verification(c.db, "encounter", bind.id, "clinician", frozen.digest)
+             S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "clinician"), frozen.digest)
 
     assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
 
@@ -429,24 +436,31 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
       exact = {:parked, phase, identity}
 
       assert {:error, :unauthorized} =
-               S.retry_verification(c.db, "encounter", bind.id, "patient", exact)
+               S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "patient"), exact)
 
       assert {:error, :retry_denied} =
-               S.retry_verification(c.db, "encounter", bind.id, "clinician", nil)
+               S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "clinician"), nil)
 
       assert {:error, :retry_denied} =
                S.retry_verification(
                  c.db,
                  "encounter",
                  bind.id,
-                 "clinician",
+                 retry_authority(c, "clinician"),
                  {:parked, phase, :wrong}
                )
 
-      assert {:ok, :ok} = S.retry_verification(c.db, "encounter", bind.id, "clinician", exact)
+      authority = retry_authority(c, "clinician")
+      callers =
+        for _ <- 1..2 do
+          Task.async(fn -> S.retry_verification(c.db, "encounter", bind.id, authority, exact) end)
+        end
+
+      results = Enum.map(callers, &Task.await/1)
+      assert Enum.sort(results) == Enum.sort([{:ok, :ok}, {:error, :retry_denied}])
 
       assert {:error, :retry_denied} =
-               S.retry_verification(c.db, "encounter", bind.id, "clinician", exact)
+               S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "clinician"), exact)
 
       assert [[^phase, nil, 0, 0, nil, true]] =
                S.rows(
@@ -496,13 +510,14 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
       end)
 
     assert_receive :slot_held
+    _ = retry_authority(c, "clinician")
 
     assert {:error, :prior_effect_not_quiescent} =
              AcquisitionWorkflow.retry_verification(
                c,
                "encounter",
                bind.id,
-               "clinician",
+               {"clinician", "retry_clinician"},
                %{"mode" => "parked", "phase" => "settlement_pending"}
              )
 
@@ -514,7 +529,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
                c,
                "encounter",
                bind.id,
-               "clinician",
+               {"clinician", "retry_clinician"},
                %{"mode" => "parked", "phase" => "settlement_pending"}
              )
 

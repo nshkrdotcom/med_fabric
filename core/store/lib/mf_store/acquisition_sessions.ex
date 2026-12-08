@@ -77,7 +77,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   @doc "Normalize interrupted runs after cold physical reconciliation."
   defdelegate recover_interrupted_runs(db), to: Settlement
   @doc "Request verification again for the expected frozen digest."
-  defdelegate retry_verification(db, enc, id, actor, expected_digest), to: Settlement
+  defdelegate retry_verification(db, enc, id, authority, expected_digest), to: Settlement
   @doc "Promote verified native evidence into the acquisition manifest."
   defdelegate promote(db, id, proof, deadline), to: Settlement
   @doc "Block acquisition progress pending reconciliation."

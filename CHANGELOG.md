@@ -2,6 +2,8 @@
 
 ## [0.6.1] - 2026-12-06
 
+- Separate checked settlement retirement from SQL finish reconciliation; bind
+  operator rearm to the exact session and deployment.
 - Prepare the coordinated six-package release and align SDK requirements.
 - Improve settlement run-arm readback, sealed candidate identity checks and
   finalizer polling state preservation; exact parked-run rearm at the Store layer.

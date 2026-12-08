@@ -96,17 +96,25 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
 
   def stop(context, enc, id, actor), do: S.stop(Context.urgent(context), enc, id, actor)
 
-  def retry_verification(context, enc, id, actor, expected) do
+  def retry_verification(context, enc, id, {actor, session}, expected) do
     with {:ok, target} <- normalize_retry_expected(expected),
-         :ok <- DeviceRootLock.rearm_eligible(context.root_owner, id) do
-      S.retry_verification(Context.urgent(context), enc, id, actor, target)
+         {:ok, uuid} <- rearm_eligible(context.root_owner, id) do
+      submit_retry(context, enc, id, {actor, session, uuid}, target)
     end
-  rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
-      {:error, {:not_submitted, :unavailable}}
+  end
+
+  defp rearm_eligible(owner, id) do
+    DeviceRootLock.rearm_eligible(owner, id)
   catch
-    :exit, _ ->
-      {:error, :root_owner_unavailable}
+    :exit, _ -> {:error, :root_owner_unavailable}
+  end
+
+  defp submit_retry(context, enc, id, authority, target) do
+    S.retry_verification(Context.urgent(context), enc, id, authority, target)
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :commit_unknown}
+  catch
+    :exit, _ -> {:error, :commit_unknown}
   end
 
   defp normalize_retry_expected(%{"mode" => "verification_blocked", "frozen_digest" => digest}) do

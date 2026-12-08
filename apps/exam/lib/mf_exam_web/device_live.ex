@@ -174,7 +174,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
              Exam.context(),
              s.assigns.enc,
              id,
-             s.assigns.actor,
+             {s.assigns.actor, s.assigns.session},
              p
            ) do
         {:ok, :ok} -> "Settlement retry requested"

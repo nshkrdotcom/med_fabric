@@ -439,7 +439,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
       s.unsafe_consumer -> {:reply, {:error, :untrusted_root}, s}
       s.maintenance != nil -> {:reply, {:error, :root_maintenance}, s}
       not rearm_quiescent?(s, id) -> {:reply, {:error, :prior_effect_not_quiescent}, s}
-      true -> {:reply, :ok, s}
+      true -> {:reply, {:ok, s.uuid}, s}
     end
   end
 

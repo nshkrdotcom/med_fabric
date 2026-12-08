@@ -2,6 +2,8 @@
 
 ## [0.6.1] - 2026-12-06
 
+- Preserve successor tokens during retired-run reconciliation; authorize rearm
+  in the mutation transaction and preserve the durable inhibit cut point.
 - Check sealed candidate identity and exact run-arm/promotion readback.
 - Guard parked rearm and retired settlement updates against stale run tokens.
 - Exercise real PostgreSQL rollback and dropped COMMIT replies for arm,
