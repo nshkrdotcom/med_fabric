@@ -1611,9 +1611,14 @@ defmodule MedFabric.Handheld.Spool do
 
   defp read_metadata!(path, limit) do
     case MedEx.Storage.File.read_bounded_regular_file(path, limit) do
-      {:ok, bytes, _} -> Metadata.decode!(bytes, limit)
-      {:error, {:read_failed, reason}} -> raise File.Error, reason: reason, action: "read", path: path
-      _ -> raise ArgumentError, "metadata changed or invalid"
+      {:ok, bytes, _} ->
+        Metadata.decode!(bytes, limit)
+
+      {:error, {:read_failed, reason}} ->
+        raise File.Error, reason: reason, action: "read", path: path
+
+      _ ->
+        raise ArgumentError, "metadata changed or invalid"
     end
   end
 

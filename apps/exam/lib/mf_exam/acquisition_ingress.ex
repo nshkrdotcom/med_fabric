@@ -841,7 +841,10 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       case S.phase(s.context.db, s.bind.id) do
         {:ok, phase}
         when phase in [
-               "settlement_pending", "finalizing", "sealed", "verification_blocked",
+               "settlement_pending",
+               "finalizing",
+               "sealed",
+               "verification_blocked",
                "integrity_blocked"
              ] ->
           DeviceRootLock.source_quiescent(s.context.root_owner, s.bind.id)

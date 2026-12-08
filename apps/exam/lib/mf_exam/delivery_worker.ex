@@ -100,7 +100,10 @@ defmodule MedFabric.Exam.DeliveryWorker do
       observed = snapshot.intent
 
       result = FhirClient.reconcile(observed.resource, base_url: observed.destination)
-      persist_transport_result(result, fn -> Deliveries.reconcile(context.db, snapshot, result) end)
+
+      persist_transport_result(result, fn ->
+        Deliveries.reconcile(context.db, snapshot, result)
+      end)
     end
   end
 

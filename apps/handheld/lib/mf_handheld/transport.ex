@@ -252,6 +252,7 @@ defmodule MedFabric.Handheld.Transport do
   defp match_reply(_, _, _, _), do: {:error, :stale_operation}
 
   def operation_id, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
+
   def close({pid, _}) do
     ref = Process.monitor(pid)
 

@@ -11,7 +11,8 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
 
   def allocation(owner, root, token, deadline) do
     with :ok <- before_deadline(deadline),
-         {:ok, scope} <- RootAuthority.begin_consumer(owner, root, %{root: root, token: token}, :read) do
+         {:ok, scope} <-
+           RootAuthority.begin_consumer(owner, root, %{root: root, token: token}, :read) do
       result =
         with :ok <- before_deadline(deadline),
              {:ok, {_, entries}} <- measure(root, deadline, :entries),
@@ -98,20 +99,24 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
 
   defp records(bytes, tail, root, mode, deadline, state) do
     with :ok <- before_deadline(deadline) do
-      case :binary.match(bytes, <<0>>) do
-        :nomatch when byte_size(tail) + byte_size(bytes) <= @record_limit ->
-          {:ok, tail <> bytes, state}
+      parse_records(bytes, tail, root, mode, deadline, state)
+    end
+  end
 
-        {size, 1} when byte_size(tail) + size <= @record_limit ->
-          <<record::binary-size(size), 0, rest::binary>> = bytes
+  defp parse_records(bytes, tail, root, mode, deadline, state) do
+    case :binary.match(bytes, <<0>>) do
+      :nomatch when byte_size(tail) + byte_size(bytes) <= @record_limit ->
+        {:ok, tail <> bytes, state}
 
-          with {:ok, next} <- record(tail <> record, root, mode, state) do
-            records(rest, <<>>, root, mode, deadline, next)
-          end
+      {size, 1} when byte_size(tail) + size <= @record_limit ->
+        <<record::binary-size(^size), 0, rest::binary>> = bytes
 
-        _ ->
-          {:error, :root_allocation_unknown}
-      end
+        with {:ok, next} <- record(tail <> record, root, mode, state) do
+          records(rest, <<>>, root, mode, deadline, next)
+        end
+
+      _ ->
+        {:error, :root_allocation_unknown}
     end
   end
 

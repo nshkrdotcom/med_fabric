@@ -30,8 +30,10 @@ defmodule MedFabric.Exam.PreviewGatewayConcurrencyTest do
     state = %{workers: %{pid => worker}, signals: %{token => signal}, owners: %{}}
 
     assert {:noreply, ^state} = Gateway.handle_info({:feed_done, pid, token, version, :ok}, state)
+
     assert {:reply, {:error, :request_cleanup_unknown}, ^state} =
              Gateway.handle_call({:signal_returned, token}, {pid, make_ref()}, state)
+
     assert {:noreply, ^state} =
              Gateway.handle_info({:DOWN, make_ref(), :process, pid, :normal}, state)
   end

@@ -452,7 +452,9 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
 
   defp block_inventory_target(context, path) do
     case File.lstat(path) do
-      {:error, :enoent} -> :ok
+      {:error, :enoent} ->
+        :ok
+
       {:ok, %{type: :regular}} ->
         # A prior publication can be retried only under already-established
         # exclusion and blocked identity. Inventory.write compares exact frames.
@@ -461,8 +463,11 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
           error -> error
         end
 
-      {:ok, _} -> {:error, :untrusted_inventory_file}
-      {:error, reason} -> {:error, {:read_failed, reason}}
+      {:ok, _} ->
+        {:error, :untrusted_inventory_file}
+
+      {:error, reason} ->
+        {:error, {:read_failed, reason}}
     end
   end
 

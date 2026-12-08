@@ -2,6 +2,7 @@ defmodule MedFabric.Exam.RootOwnershipTest do
   use ExUnit.Case, async: true
   alias MedEx.Storage.EffectiveUID
   alias MedFabric.Exam.{AcquisitionRecovery, AcquisitionWire, DeviceRootLock}
+  alias MedFabric.Exam.DeviceRootLock.Filesystem
   alias MedFabric.ExamWeb.AcquisitionSocket
   alias MedFabric.Store.Postgres
   @uuid "00000000-0000-4000-8000-000000000002"
@@ -49,7 +50,10 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     assert_receive {:reserved, :ok}
     assert_receive {:DOWN, ^ref, :process, ^source, :normal}
     assert {:error, :root_source_capacity} = DeviceRootLock.admit_source(owner, "pending", self())
-    assert {:error, :prior_effect_not_quiescent} = DeviceRootLock.source_quiescent(owner, "pending")
+
+    assert {:error, :prior_effect_not_quiescent} =
+             DeviceRootLock.source_quiescent(owner, "pending")
+
     assert {:error, _} = DeviceRootLock.rearm_eligible(owner, "pending")
   end
 
@@ -57,14 +61,22 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
     {:ok, ^root, token, _} = GenServer.call(owner, :allocation_context)
     deadline = System.monotonic_time(:millisecond) + 10_000
-    assert {:ok, _, before_count} = MedFabric.Exam.DeviceRootLock.Filesystem.allocation(owner, root, token, deadline)
+
+    assert {:ok, _, before_count} =
+             Filesystem.allocation(owner, root, token, deadline)
+
     file = Path.join(root, "with-tab\tname")
     File.write!(file, "data")
     File.ln!(file, Path.join(root, "second-name"))
-    assert {:ok, _, count} = MedFabric.Exam.DeviceRootLock.Filesystem.allocation(owner, root, token, deadline)
+
+    assert {:ok, _, count} =
+             Filesystem.allocation(owner, root, token, deadline)
+
     assert count == before_count + 2
     File.ln_s!(file, Path.join(root, "symlink"))
-    assert {:error, :untrusted_artifact_inventory} = MedFabric.Exam.DeviceRootLock.Filesystem.allocation(owner, root, token, deadline)
+
+    assert {:error, :untrusted_artifact_inventory} =
+             Filesystem.allocation(owner, root, token, deadline)
   end
 
   test "unavailable SQL pool closes clock and status requests for reconciliation" do
