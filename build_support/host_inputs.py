@@ -788,12 +788,16 @@ def probe_input(name, args, evidence):
         return {"path": str(path), "available_bytes": space.f_bavail * space.f_frsize, "available_inodes": space.f_favail}
     if name == "weld":
         lock = root / "tools/maintainer/mix.lock"
-        require('"0.20.3"' in lock.read_text(), "Weld lock pin differs")
+        locked = lock.read_text()
+        require(re.search(r'(?m)^\s*"weld": \{:hex, :weld, "0\.20\.4",', locked),
+                "Weld lock pin differs")
+        require(re.search(r'(?m)^\s*"hex_core": \{:hex, :hex_core, "0\.22\.0",', locked),
+                "Hex Core lock pin differs")
         maintainer = root / "tools/maintainer"
         run(["mix", "weld", "help", "prepare"], cwd=maintainer)
         version = run(["mix", "run", "--no-start", "-e",
                        'IO.write(Application.spec(:weld, :vsn))'], cwd=maintainer)
-        require(version == "0.20.3", "Loaded Weld version differs")
+        require(version == "0.20.4", "Loaded Weld version differs")
         return {"lock_sha256": sha(lock), "version": version}
     raise InputError("Undeclared probe: " + name)
 

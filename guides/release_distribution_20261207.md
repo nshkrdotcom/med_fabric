@@ -18,3 +18,7 @@ The existing detached `examples/hex_smoke` consumer resolved all six exact offic
 The coordinated release qualification remains incomplete. The integrated run failed the Opus hard-BEAM-kill guardian-retirement test (a focused rerun passed; intermittent failure/root cause unresolved) and Preview formatting (pre-existing formatting corrected). The run was interrupted in the leaf graph. Both long soaks and remaining unexecuted native/installed gates were not run. The focused Opus rerun also emitted a build clock-skew warning. This distribution is not a qualified clinical deployment, physical durability result, or owner/DBA approval. Existing fail-closed recovery and authority requirements remain binding. Open source and deployment findings remain recorded in the reliability specification and implementation status.
 
 The maintainer dependency advisory warnings for `hex_core` 0.21.1 remain open; no dependency security fix is claimed.
+
+## Maintainer tooling security follow-up
+
+The repository maintainer tooling now uses Weld 0.20.4 and Hex Core 0.22.0, addressing CVE-2026-141137 and CVE-2026-141265 in the former tooling dependency. The six published MED package artifacts, versions, release tags and clinical qualification boundaries are unchanged.

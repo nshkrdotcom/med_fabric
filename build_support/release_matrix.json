@@ -426,7 +426,7 @@
         "remediation": "Pass --volume /absolute/owned/disposable/ext4/directory."
       },
       "weld": {
-        "expected": "Locked tools/maintainer Weld 0.20.3 inputs",
+        "expected": "Locked tools/maintainer Weld 0.20.4 inputs",
         "requires": [
           "beam",
           "hex-rebar"

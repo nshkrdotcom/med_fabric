@@ -65,7 +65,7 @@ D3: initial local ext4/barriers/protected SSD, 2+2+8 pool sizing, 30/45/90s cust
 
 ## 6. Environment and preparation
 
-Use separate clean committed checkouts, private qualification account on Linux with `/proc`, GNU coreutils (`stat`, `du`), `flock --no-fork`, util-linux, Git, Bash, Python 3, jq, curl, trusted CA roots, C compiler/make/ar/pkg-config, OpenSSL 3 headers, e2fsprogs and appropriate device/loop privileges on a disposable fixture. Follow exact distro commands and service prerequisites in SDK `guides/releasing.md` and Fabric `guides/releasing_exam.md`. Pinned Erlang 29.1.2, Elixir 1.20.5-otp-29, Node 24.19.0, Hex/Rebar and Weld 0.20.3. Example setup with installed mise:
+Use separate clean committed checkouts, private qualification account on Linux with `/proc`, GNU coreutils (`stat`, `du`), `flock --no-fork`, util-linux, Git, Bash, Python 3, jq, curl, trusted CA roots, C compiler/make/ar/pkg-config, OpenSSL 3 headers, e2fsprogs and appropriate device/loop privileges on a disposable fixture. Follow exact distro commands and service prerequisites in SDK `guides/releasing.md` and Fabric `guides/releasing_exam.md`. Pinned Erlang 29.1.2, Elixir 1.20.5-otp-29, Node 24.19.0, Hex/Rebar and Weld 0.20.4. Example setup with installed mise:
 
 ```sh
 mise install erlang@29.1.2 elixir@1.20.5-otp-29 node@24.19.0
