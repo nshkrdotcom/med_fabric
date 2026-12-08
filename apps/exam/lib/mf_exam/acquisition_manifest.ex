@@ -404,15 +404,26 @@ defmodule MedFabric.Exam.AcquisitionManifest do
 
   defp prepare_successor(dir, opts, key) do
     case Storage.prepare_successor(dir, opts) do
-      {:ok, _} = success -> success
-      {:error, :admission_expired} = refusal -> refusal
+      {:ok, _} = success ->
+        success
+
+      {:error, :admission_expired} = refusal ->
+        refusal
+
       {:error, {:retired_unknown, reason}} = error
-      when reason in [:root_ownership_lost, :root_owner_unavailable, :root_owner_required, :untrusted_root] ->
+      when reason in [
+             :root_ownership_lost,
+             :root_owner_unavailable,
+             :root_owner_required,
+             :untrusted_root
+           ] ->
         {:unproved, error}
 
       {:error, {:retired_unknown, reason}} ->
         {:retired_effect, key, {:error, {:retired_unknown, reason}}}
-      error -> {:unproved, error}
+
+      error ->
+        {:unproved, error}
     end
   end
 
@@ -462,10 +473,14 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         end
 
       case StreamWriter.retire(writer, attempt.fence, 30_000) do
-        :ok -> physical_outcome(result, key)
+        :ok ->
+          physical_outcome(result, key)
+
         {:error, :chunk_changed} ->
           {:retired_effect, key, {:error, {:retired_unknown, :chunk_changed}}}
-        error -> {:unproved, error}
+
+        error ->
+          {:unproved, error}
       end
     end
   end
@@ -646,7 +661,10 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     deadline = System.monotonic_time(:millisecond) + @verification_ms
 
     with {:ok, value} <-
-           CanonicalJSON.decode_evidence(frozen.bytes, CanonicalJSON.limits(16_777_216, 8_388_608)),
+           CanonicalJSON.decode_evidence(
+             frozen.bytes,
+             CanonicalJSON.limits(16_777_216, 8_388_608)
+           ),
          true <- Serialization.sha256(frozen.bytes) == frozen.digest,
          {:ok, verified} <-
            verify_inputs(
@@ -874,11 +892,20 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          :ok <- before_deadline(deadline) do
       install_checked(context, id, bytes, digest, dir)
     else
-      {:error, :verification_deadline} = error -> {:completed, error}
+      {:error, :verification_deadline} = error ->
+        {:completed, error}
+
       {:error, reason} = error
-      when reason in [:root_ownership_lost, :root_owner_unavailable, :root_owner_required, :untrusted_root] ->
+      when reason in [
+             :root_ownership_lost,
+             :root_owner_unavailable,
+             :root_owner_required,
+             :untrusted_root
+           ] ->
         {:retired_unknown, error}
-      {:error, reason} -> {:retired_unknown, {:error, {:retired_unknown, reason}}}
+
+      {:error, reason} ->
+        {:retired_unknown, {:error, {:retired_unknown, reason}}}
     end
   end
 
@@ -890,12 +917,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
            max_bytes: @manifest_bytes
          ) do
       :ok ->
-        case read_manifest(context, id, digest) do
-          {:ok, ^bytes} -> {:completed, :ok}
-          {:error, {:read_failed, _}} = error -> {:completed, error}
-          {:error, _} = error -> {:completed, error}
-          _ -> {:completed, {:error, :manifest_conflict}}
-        end
+        {:completed, confirm_installed_manifest(context, id, digest, bytes)}
 
       {:error, :immutable_conflict} ->
         {:completed, {:error, :manifest_conflict}}
@@ -911,6 +933,14 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     end
   end
 
+  defp confirm_installed_manifest(context, id, digest, bytes) do
+    case read_manifest(context, id, digest) do
+      {:ok, ^bytes} -> :ok
+      {:error, _} = error -> error
+      _ -> {:error, :manifest_conflict}
+    end
+  end
+
   defp gated(context, id, names, deadline, fun) do
     acquired =
       Enum.reduce_while(Enum.sort(names), {:ok, []}, fn name, {:ok, held} ->
@@ -920,21 +950,23 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         end
       end)
 
-    case acquired do
-      {:ok, held} ->
-        result = evaluate_verification(fun)
+    finish_acquired_gates(context, acquired, fun)
+  end
 
-        case {finish_gates(context, held, result), result} do
-          {:ok, {:retired_effect, _, error}} -> error
-          {:ok, result} -> result
-          {error, _} -> {:unproved, error}
-        end
+  defp finish_acquired_gates(context, {:ok, held}, fun) do
+    result = evaluate_verification(fun)
 
-      {error, held} ->
-        case finish_gates(context, held, :not_started) do
-          :ok -> physical_outcome(error)
-          cleanup -> {:unproved, cleanup}
-        end
+    case {finish_gates(context, held, result), result} do
+      {:ok, {:retired_effect, _, error}} -> error
+      {:ok, result} -> result
+      {error, _} -> {:unproved, error}
+    end
+  end
+
+  defp finish_acquired_gates(context, {error, held}, _fun) do
+    case finish_gates(context, held, :not_started) do
+      :ok -> physical_outcome(error)
+      cleanup -> {:unproved, cleanup}
     end
   end
 

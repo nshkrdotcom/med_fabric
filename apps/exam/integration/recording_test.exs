@@ -23,7 +23,14 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
 
   defp retry_authority(c, actor) do
     assert {:ok, :ok} =
-             Encounters.browser_session(c.db, "retry_clinician", "encounter", "clinician", :clinician)
+             Encounters.browser_session(
+               c.db,
+               "retry_clinician",
+               "encounter",
+               "clinician",
+               :clinician
+             )
+
     {:ok, uuid} = GenServer.call(c.root_owner, :deployment_identity)
     {actor, "retry_clinician", uuid}
   end
@@ -327,7 +334,13 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
              )
 
     assert {:error, :retry_denied} =
-             S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "clinician"), nil)
+             S.retry_verification(
+               c.db,
+               "encounter",
+               bind.id,
+               retry_authority(c, "clinician"),
+               nil
+             )
 
     assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
   end
@@ -377,7 +390,13 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
              )
 
     assert {:error, :retry_denied} =
-             S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "clinician"), nil)
+             S.retry_verification(
+               c.db,
+               "encounter",
+               bind.id,
+               retry_authority(c, "clinician"),
+               nil
+             )
 
     assert {:error, :retry_denied} =
              S.retry_verification(
@@ -389,7 +408,13 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
              )
 
     assert {:ok, :ok} =
-             S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "clinician"), frozen.digest)
+             S.retry_verification(
+               c.db,
+               "encounter",
+               bind.id,
+               retry_authority(c, "clinician"),
+               frozen.digest
+             )
 
     assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
 
@@ -436,10 +461,22 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
       exact = {:parked, phase, identity}
 
       assert {:error, :unauthorized} =
-               S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "patient"), exact)
+               S.retry_verification(
+                 c.db,
+                 "encounter",
+                 bind.id,
+                 retry_authority(c, "patient"),
+                 exact
+               )
 
       assert {:error, :retry_denied} =
-               S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "clinician"), nil)
+               S.retry_verification(
+                 c.db,
+                 "encounter",
+                 bind.id,
+                 retry_authority(c, "clinician"),
+                 nil
+               )
 
       assert {:error, :retry_denied} =
                S.retry_verification(
@@ -451,6 +488,7 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
                )
 
       authority = retry_authority(c, "clinician")
+
       callers =
         for _ <- 1..2 do
           Task.async(fn -> S.retry_verification(c.db, "encounter", bind.id, authority, exact) end)
@@ -460,7 +498,13 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
       assert Enum.sort(results) == Enum.sort([{:ok, :ok}, {:error, :retry_denied}])
 
       assert {:error, :retry_denied} =
-               S.retry_verification(c.db, "encounter", bind.id, retry_authority(c, "clinician"), exact)
+               S.retry_verification(
+                 c.db,
+                 "encounter",
+                 bind.id,
+                 retry_authority(c, "clinician"),
+                 exact
+               )
 
       assert [[^phase, nil, 0, 0, nil, true]] =
                S.rows(

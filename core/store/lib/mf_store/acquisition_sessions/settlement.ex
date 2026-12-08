@@ -485,14 +485,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
       [[successor]] when is_binary(successor) ->
         # A different authorized run can only be observed after the old token
         # was cleared. Never finish the successor or claim a promotion.
-        case result do
-          {:error, {:promotion_unknown, _}} -> S.abort(tx, :unconfirmed_settlement_result)
-          {:error, _} ->
-            if failed_terminal?(tx, s.id),
-              do: S.abort(tx, :unconfirmed_settlement_result),
-              else: :retired_no_claim
-          _ -> S.abort(tx, :unconfirmed_settlement_result)
-        end
+        reconcile_successor!(tx, s.id, result)
 
       _ ->
         S.abort(tx, :settlement_run_changed)
@@ -501,6 +494,18 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
 
   defp reconcile_retired_run!(tx, _s, _run_id, _result),
     do: S.abort(tx, :settlement_run_changed)
+
+  defp reconcile_successor!(tx, _id, {:error, {:promotion_unknown, _}}),
+    do: S.abort(tx, :unconfirmed_settlement_result)
+
+  defp reconcile_successor!(tx, id, {:error, _}) do
+    if failed_terminal?(tx, id),
+      do: S.abort(tx, :unconfirmed_settlement_result),
+      else: :retired_no_claim
+  end
+
+  defp reconcile_successor!(tx, _id, _result),
+    do: S.abort(tx, :unconfirmed_settlement_result)
 
   # The caller has positively retired the worker. Read current disposition
   # under the acquisition lock; relinquishing the slot makes no history claim.
@@ -648,8 +653,9 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
        when is_binary(digest),
        do: finish_run!(tx, s, run_id, {:error, :database_unavailable})
 
-  defp finish_run!(tx, s, run_id, {:error, {kind, _}}) when kind in [:read_failed, :retired_unknown],
-    do: finish_run!(tx, s, run_id, {:error, :database_unavailable})
+  defp finish_run!(tx, s, run_id, {:error, {kind, _}})
+       when kind in [:read_failed, :retired_unknown],
+       do: finish_run!(tx, s, run_id, {:error, :database_unavailable})
 
   defp finish_run!(tx, s, run_id, {:error, {:not_committed, reason}})
        when reason in [
@@ -894,7 +900,8 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
         {:error, :commit_unknown} ->
           confirm_retried(db, enc, id, authority, expected, Process.get(ref))
 
-        outcome -> outcome
+        outcome ->
+          outcome
       end
     after
       Process.delete(ref)
@@ -907,7 +914,11 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
     S.authorize_browser!(tx, session, enc, actor, :clinician, :mutate, :share)
 
     unless s.encounter == enc and not failed_terminal?(tx, s.id) and
-             S.rows(tx, "SELECT deployment_uuid::text FROM deployment_identity WHERE singleton AND revision=3 FOR SHARE", []) == [[uuid]],
+             S.rows(
+               tx,
+               "SELECT deployment_uuid::text FROM deployment_identity WHERE singleton AND revision=3 FOR SHARE",
+               []
+             ) == [[uuid]],
            do: S.abort(tx, :retry_denied)
   end
 
@@ -997,13 +1008,13 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
            do: S.abort(tx, :retry_denied)
 
     case S.rows(
-             tx,
-             "UPDATE acquisitions SET state='finalizing',verification_attempts=0,blocked_reason=NULL," <>
-               "settlement_next_due_at=clock_timestamp(),settlement_failures=0,settlement_failure_class=NULL " <>
-               "WHERE id=$1 AND state='verification_blocked' AND settlement_run_id IS NULL " <>
-               "AND settlement_next_due_at IS NULL RETURNING settlement_next_due_at",
-             [s.id]
-           ) do
+           tx,
+           "UPDATE acquisitions SET state='finalizing',verification_attempts=0,blocked_reason=NULL," <>
+             "settlement_next_due_at=clock_timestamp(),settlement_failures=0,settlement_failure_class=NULL " <>
+             "WHERE id=$1 AND state='verification_blocked' AND settlement_run_id IS NULL " <>
+             "AND settlement_next_due_at IS NULL RETURNING settlement_next_due_at",
+           [s.id]
+         ) do
       [[%DateTime{} = due]] -> due
       _ -> S.abort(tx, :retry_denied)
     end
@@ -1034,13 +1045,13 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
     unless exact, do: S.abort(tx, :retry_denied)
 
     case S.rows(
-             tx,
-             "UPDATE acquisitions SET settlement_failures=0,settlement_failure_class=NULL," <>
-               "settlement_next_due_at=clock_timestamp() WHERE id=$1 AND state=$2 " <>
-               "AND settlement_failure_class='operator_retry_required' " <>
-               "AND settlement_run_id IS NULL AND settlement_next_due_at IS NULL RETURNING settlement_next_due_at",
-             [s.id, phase]
-           ) do
+           tx,
+           "UPDATE acquisitions SET settlement_failures=0,settlement_failure_class=NULL," <>
+             "settlement_next_due_at=clock_timestamp() WHERE id=$1 AND state=$2 " <>
+             "AND settlement_failure_class='operator_retry_required' " <>
+             "AND settlement_run_id IS NULL AND settlement_next_due_at IS NULL RETURNING settlement_next_due_at",
+           [s.id, phase]
+         ) do
       [[%DateTime{} = due]] -> due
       _ -> S.abort(tx, :retry_denied)
     end

@@ -30,7 +30,8 @@ defmodule MedFabric.ExamWeb.DeviceAction do
              :clinician,
              :read
            ),
-         {:ok, result} <- dispatch(body, context, enc, id, actor, get_session(conn, :exam_session)) do
+         {:ok, result} <-
+           dispatch(body, context, enc, id, actor, get_session(conn, :exam_session)) do
       conn
       |> put_resp_header("cache-control", "no-store")
       |> put_resp_content_type("application/json")

@@ -21,9 +21,10 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   def handle_info({:settlement_result, pid, id, token, result}, s) do
     jobs =
       Map.new(s.jobs, fn {ref, job} ->
-        if job.pid == pid and job.id == id and job.token == token and not Map.get(job, :retired, false),
-          do: {ref, %{job | result: result}},
-          else: {ref, job}
+        if job.pid == pid and job.id == id and job.token == token and
+             not Map.get(job, :retired, false),
+           do: {ref, %{job | result: result}},
+           else: {ref, job}
       end)
 
     {:noreply, %{s | jobs: jobs}}
@@ -60,7 +61,10 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
 
     s = %{s | jobs: jobs}
     active = Enum.map(jobs, fn {_, j} -> j.id end)
-    free = max(0, s.limit - Enum.count(jobs, fn {_, job} -> not Map.get(job, :retired, false) end))
+
+    free =
+      max(0, s.limit - Enum.count(jobs, fn {_, job} -> not Map.get(job, :retired, false) end))
+
     # Pending SQL finishes do not occupy the physical slot. Bound the existing
     # job map by the recovery poll page; never grow an unbounded retry queue.
     ids = if free > 0 and map_size(jobs) < 64, do: due_ids(s), else: []

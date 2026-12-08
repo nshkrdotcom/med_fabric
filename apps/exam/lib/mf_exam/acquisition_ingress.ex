@@ -667,16 +667,26 @@ defmodule MedFabric.Exam.AcquisitionIngress do
            open_writer(context, bind, attempt.fence, opts) do
       {:ok, %{receipt: receipt, handoff: handoff(prior, receipt), terminal: false}, writer}
     else
-      false -> {:error, :readmission_required}
+      false ->
+        {:error, :readmission_required}
+
       {:error, {:retired_unknown, reason}} = error ->
-        if reason not in [:root_ownership_lost, :root_owner_unavailable, :root_owner_required, :untrusted_root] do
-          :ok = DeviceRootLock.attempt_quiescent(context.root_owner, attempt.fence, :retired_unknown)
+        if reason not in [
+             :root_ownership_lost,
+             :root_owner_unavailable,
+             :root_owner_required,
+             :untrusted_root
+           ] do
+          :ok =
+            DeviceRootLock.attempt_quiescent(context.root_owner, attempt.fence, :retired_unknown)
+
           :ok = DeviceRootLock.poison(context.root_owner, {bind.id, name})
         end
 
         error
 
-      error -> error
+      error ->
+        error
     end
   end
 
@@ -806,7 +816,9 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   defp retire_damaged(s) do
-    :ok = DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence, :retired_unknown)
+    :ok =
+      DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence, :retired_unknown)
+
     :ok = DeviceRootLock.poison(s.context.root_owner, s.key)
     {:error, :prior_effect_not_quiescent}
   end
@@ -952,25 +964,31 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
   defp recover_gate(context, id, name, key, deadline) do
     with :ok <- DeviceRootLock.recover_gate(context.root_owner, key) do
-      result =
-        with {:ok, {spec, history}} <-
-               S.settlement(Context.effects(context), id, fn tx, s ->
-                 {:ok, spec} = Serialization.stream_spec(s.descriptors[name])
-                 {spec, S.attempts(tx, id, name)}
-               end),
-             {:ok, prefix} <- recover_previous(context, id, name, spec, history, deadline),
-             do: DeviceRootLock.settle_gate(context.root_owner, key, prefix)
+      result = reconcile_adopted_gate(context, id, name, key, deadline)
 
       case result do
-        :ok -> :ok
+        :ok ->
+          :ok
+
         {:error, :commit_unknown} ->
           :ok = DeviceRootLock.poison(context.root_owner, key)
           {:error, {:projection_unknown, :commit_unknown}}
+
         error ->
           :ok = DeviceRootLock.poison(context.root_owner, key)
           error
       end
     end
+  end
+
+  defp reconcile_adopted_gate(context, id, name, key, deadline) do
+    with {:ok, {spec, history}} <-
+           S.settlement(Context.effects(context), id, fn tx, s ->
+             {:ok, spec} = Serialization.stream_spec(s.descriptors[name])
+             {spec, S.attempts(tx, id, name)}
+           end),
+         {:ok, prefix} <- recover_previous(context, id, name, spec, history, deadline),
+         do: DeviceRootLock.settle_gate(context.root_owner, key, prefix)
   end
 
   def quiesce(context, id, streams, deadline \\ System.monotonic_time(:millisecond) + 300_000) do

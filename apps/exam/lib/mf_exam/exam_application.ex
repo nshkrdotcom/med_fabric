@@ -91,10 +91,12 @@ defmodule MedFabric.Exam.Application do
          {:ok, %{recovery_state: "current"}} <- Postgres.identity(db) do
       :ignore
     else
-      {:ok, %{recovery_state: "blocked", deployment_uuid: uuid}} when uuid == lab.deployment_uuid ->
+      {:ok, %{recovery_state: "blocked", deployment_uuid: uuid}}
+      when uuid == lab.deployment_uuid ->
         System.halt(78)
 
-      _ -> {:error, :startup_validation_failed}
+      _ ->
+        {:error, :startup_validation_failed}
     end
   end
 

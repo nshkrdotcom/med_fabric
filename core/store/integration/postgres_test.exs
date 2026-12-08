@@ -755,18 +755,42 @@ defmodule MedFabric.Store.PostgresTest do
              settlement_image(c.db, id)
 
     assert {:ok, :ok} =
-             Encounters.browser_session(c.db, "retry_clinician", "encounter", "clinician", :clinician)
+             Encounters.browser_session(
+               c.db,
+               "retry_clinician",
+               "encounter",
+               "clinician",
+               :clinician
+             )
 
     assert {:error, :session_expired} =
-             S.retry_verification(c.db, "encounter", id, {"clinician", "missing_session", c.uuid}, frozen_digest)
+             S.retry_verification(
+               c.db,
+               "encounter",
+               id,
+               {"clinician", "missing_session", c.uuid},
+               frozen_digest
+             )
 
     assert {:error, :retry_denied} =
-             S.retry_verification(c.db, "encounter", id, {"clinician", "retry_clinician", "wrong"}, frozen_digest)
+             S.retry_verification(
+               c.db,
+               "encounter",
+               id,
+               {"clinician", "retry_clinician", "wrong"},
+               frozen_digest
+             )
 
     :atomics.put(drop_flag, 1, 3)
 
     assert {:error, :commit_unknown} =
-             S.retry_verification(proxy_db, "encounter", id, {"clinician", "retry_clinician", c.uuid}, frozen_digest)
+             S.retry_verification(
+               proxy_db,
+               "encounter",
+               id,
+               {"clinician", "retry_clinician", c.uuid},
+               frozen_digest
+             )
 
     assert_receive :proxy_discarded_commit, 3_000
 
@@ -778,7 +802,13 @@ defmodule MedFabric.Store.PostgresTest do
     :atomics.put(drop_flag, 1, 1)
 
     assert {:ok, :ok} =
-             S.retry_verification(proxy_db, "encounter", id, {"clinician", "retry_clinician", c.uuid}, frozen_digest)
+             S.retry_verification(
+               proxy_db,
+               "encounter",
+               id,
+               {"clinician", "retry_clinician", c.uuid},
+               frozen_digest
+             )
 
     assert_receive :proxy_dropped_commit_reply, 3_000
     assert [["finalizing", nil, nil, 0, 0, true, ^freeze_id, nil]] = settlement_image(c.db, id)
@@ -827,7 +857,13 @@ defmodule MedFabric.Store.PostgresTest do
     :atomics.put(drop_flag, 1, 3)
 
     assert {:error, :commit_unknown} =
-             S.retry_verification(proxy_db, "encounter", id, {"clinician", "retry_clinician", c.uuid}, parked)
+             S.retry_verification(
+               proxy_db,
+               "encounter",
+               id,
+               {"clinician", "retry_clinician", c.uuid},
+               parked
+             )
 
     assert_receive :proxy_discarded_commit, 3_000
 
@@ -837,7 +873,16 @@ defmodule MedFabric.Store.PostgresTest do
     assert_proxy_spare_connection(proxy_db)
 
     :atomics.put(drop_flag, 1, 1)
-    assert {:ok, :ok} = S.retry_verification(proxy_db, "encounter", id, {"clinician", "retry_clinician", c.uuid}, parked)
+
+    assert {:ok, :ok} =
+             S.retry_verification(
+               proxy_db,
+               "encounter",
+               id,
+               {"clinician", "retry_clinician", c.uuid},
+               parked
+             )
+
     assert_receive :proxy_dropped_commit_reply, 3_000
     assert [["finalizing", nil, nil, 0, 0, true, ^freeze_id, nil]] = settlement_image(c.db, id)
     assert_proxy_spare_connection(proxy_db)
@@ -996,8 +1041,13 @@ defmodule MedFabric.Store.PostgresTest do
     assert {:error, :commit_unknown} = Recovery.block_integrity(proxy_db, c.uuid)
     assert_receive :proxy_dropped_commit_reply, 3_000
     assert {:ok, :ok} = Recovery.confirm_integrity_blocked(c.db, c.uuid)
-    [[cut]] = S.rows(c.db, "SELECT restored_cut_point FROM deployment_identity WHERE singleton", [])
-    assert {:ok, %{deployment_uuid: uuid, cut_point: ^cut}} = Recovery.block_integrity(c.db, c.uuid)
+
+    [[cut]] =
+      S.rows(c.db, "SELECT restored_cut_point FROM deployment_identity WHERE singleton", [])
+
+    assert {:ok, %{deployment_uuid: uuid, cut_point: ^cut}} =
+             Recovery.block_integrity(c.db, c.uuid)
+
     assert uuid == c.uuid
 
     assert {:error, :restore_identity_conflict} =

@@ -378,9 +378,10 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
     assert {:error, :settlement_run_changed} = S.confirm_settlement_work(c.effect_db, id, token)
   end
 
-  test "an unresolved finish readback frees the physical slot for a different ID in the same scan", %{
-    tmp_dir: root
-  } do
+  test "an unresolved finish readback frees the physical slot for a different ID in the same scan",
+       %{
+         tmp_dir: root
+       } do
     {c, expired_id, _} = frozen(root)
     run_id = IntegrationFixtures.arm(c, expired_id)
     {next, _hello} = IntegrationFixtures.device(c, "plx_spot_check")
@@ -487,7 +488,11 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
                  S.reconcile_settlement_work(c.effect_db, id, token, {:error, :manifest_capacity})
 
         assert [[^successor, "work_started"]] =
-                 S.rows(c.db, "SELECT settlement_run_id,settlement_failure_class FROM acquisitions WHERE id=$1", [id])
+                 S.rows(
+                   c.db,
+                   "SELECT settlement_run_id,settlement_failure_class FROM acquisitions WHERE id=$1",
+                   [id]
+                 )
 
         assert [[frozen.freeze_id, frozen.digest]] ==
                  S.rows(

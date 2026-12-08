@@ -113,8 +113,13 @@ defmodule MedFabric.Exam.ManifestENOSPCTest do
       assert {:ok, "finalizing"} = S.phase(c.db, bind.id)
       refute S.stranded_runs?(c.effect_db)
       refute Map.has_key?(:sys.get_state(c.root_owner).jobs, bind.id)
+
       assert [[nil, "capacity", 0]] =
-               S.rows(c.db, "SELECT settlement_run_id,settlement_failure_class,verification_attempts FROM acquisitions WHERE id=$1", [bind.id])
+               S.rows(
+                 c.db,
+                 "SELECT settlement_run_id,settlement_failure_class,verification_attempts FROM acquisitions WHERE id=$1",
+                 [bind.id]
+               )
     after
       for mfa <- traced, do: :erlang.trace_pattern(mfa, false, [:local])
       send(worker, :stop)

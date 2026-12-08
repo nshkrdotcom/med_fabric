@@ -452,8 +452,11 @@ defmodule MedFabric.Store.Recovery do
              "UPDATE deployment_identity SET recovery_state='blocked',restored_cut_point=CASE WHEN recovery_state='blocked' THEN restored_cut_point ELSE pg_current_wal_lsn()::text END,reconciliation_digest=NULL WHERE singleton AND revision=3 AND deployment_uuid::text=$1 RETURNING deployment_uuid::text,restored_cut_point",
              [expected_uuid]
            ) do
-        [[^expected_uuid, cut]] when is_binary(cut) -> %{deployment_uuid: expected_uuid, cut_point: cut}
-        _ -> S.abort(tx, :restore_identity_conflict)
+        [[^expected_uuid, cut]] when is_binary(cut) ->
+          %{deployment_uuid: expected_uuid, cut_point: cut}
+
+        _ ->
+          S.abort(tx, :restore_identity_conflict)
       end
     end)
   end

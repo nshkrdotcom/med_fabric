@@ -98,8 +98,11 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
           do: :ok,
           else: {:error, :untrusted_artifact_root}
 
-      {:error, reason} when reason != :enoent -> {:error, {:read_failed, reason}}
-      _ -> {:error, :untrusted_artifact_root}
+      {:error, reason} when reason != :enoent ->
+        {:error, {:read_failed, reason}}
+
+      _ ->
+        {:error, :untrusted_artifact_root}
     end
   end
 

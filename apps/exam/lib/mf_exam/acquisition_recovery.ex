@@ -342,7 +342,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
           _ -> error
         end
 
-      :ok -> :ok
+      :ok ->
+        :ok
     end
   end
 
@@ -601,7 +602,12 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
           {:halt, error}
 
         {:error, reason}
-        when reason in [:root_owner_unavailable, :root_scope_unavailable, :mej1_capacity, :manifest_capacity] ->
+        when reason in [
+               :root_owner_unavailable,
+               :root_scope_unavailable,
+               :mej1_capacity,
+               :manifest_capacity
+             ] ->
           {:halt, {:error, reason}}
 
         _ ->
