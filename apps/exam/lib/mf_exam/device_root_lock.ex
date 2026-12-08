@@ -27,6 +27,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def release(pid, key), do: GenServer.call(pid, {:release, key}, 5_000)
+
   def recover_gate(pid, key, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
     request = {:recover_gate, key, deadline}
 
@@ -875,11 +876,20 @@ defmodule MedFabric.Exam.DeviceRootLock do
     assert_root_trusted!(s)
 
     cond do
-      not runtime_admission?(s, pid) -> {:reply, {:error, :runtime_fenced}, s}
-      s.maintenance -> {:reply, {:error, :root_maintenance}, s}
-      Gate.acquire(s.gates[key], pid) == :owned -> {:reply, :ok, s}
-      System.monotonic_time(:millisecond) >= deadline -> {:reply, {:error, :verification_deadline}, s}
-      true -> reply_gate(s, key, pid)
+      not runtime_admission?(s, pid) ->
+        {:reply, {:error, :runtime_fenced}, s}
+
+      s.maintenance ->
+        {:reply, {:error, :root_maintenance}, s}
+
+      Gate.acquire(s.gates[key], pid) == :owned ->
+        {:reply, :ok, s}
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        {:reply, {:error, :verification_deadline}, s}
+
+      true ->
+        reply_gate(s, key, pid)
     end
   end
 
@@ -887,11 +897,20 @@ defmodule MedFabric.Exam.DeviceRootLock do
     assert_root_trusted!(s)
 
     cond do
-      not runtime_admission?(s, pid) -> {:reply, {:error, :runtime_fenced}, s}
-      s.maintenance -> {:reply, {:error, :root_maintenance}, s}
-      match?(%{owner: ^pid, poisoned: true}, s.gates[key]) -> {:reply, :ok, s}
-      System.monotonic_time(:millisecond) >= deadline -> {:reply, {:error, :verification_deadline}, s}
-      true -> recover_gate_current(s, key, pid)
+      not runtime_admission?(s, pid) ->
+        {:reply, {:error, :runtime_fenced}, s}
+
+      s.maintenance ->
+        {:reply, {:error, :root_maintenance}, s}
+
+      match?(%{owner: ^pid, poisoned: true}, s.gates[key]) ->
+        {:reply, :ok, s}
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        {:reply, {:error, :verification_deadline}, s}
+
+      true ->
+        recover_gate_current(s, key, pid)
     end
   end
 

@@ -659,7 +659,12 @@ defmodule MedFabric.Store.PostgresTest do
     due = settlement_due(c.db, id)
 
     assert {:ok, :retired_no_claim} =
-             S.reconcile_settlement_work(c.db, id, token, {:error, :settlement_reservation_unconfirmed})
+             S.reconcile_settlement_work(
+               c.db,
+               id,
+               token,
+               {:error, :settlement_reservation_unconfirmed}
+             )
 
     assert settlement_due(c.db, id) == due
     assert_proxy_spare_connection(proxy_db)

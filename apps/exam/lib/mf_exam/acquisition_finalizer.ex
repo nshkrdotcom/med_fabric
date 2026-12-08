@@ -69,13 +69,14 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     # job map by the recovery poll page; never grow an unbounded retry queue.
     slots = min(free, 64 - map_size(jobs))
     ids = if slots > 0, do: due_ids(s), else: []
+
     Enum.reduce_while(ids -- active, s, fn id, acc ->
       next = launch(acc, id)
 
       if map_size(next.jobs) > map_size(acc.jobs) or
            System.monotonic_time(:millisecond) - now >= 2_000,
-        do: {:halt, next},
-        else: {:cont, next}
+         do: {:halt, next},
+         else: {:cont, next}
     end)
   end
 

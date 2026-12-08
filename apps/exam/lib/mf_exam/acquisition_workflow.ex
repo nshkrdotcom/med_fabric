@@ -1,5 +1,6 @@
 defmodule MedFabric.Exam.AcquisitionWorkflow do
   @moduledoc "Authorized acquisition read models and bounded immutable-index playback."
+  alias MedEx.Storage.RootAuthority
   alias MedEx.Wire.FrameV1
 
   alias MedFabric.Exam.{
@@ -98,15 +99,11 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
 
   def retry_verification(context, enc, id, {actor, session}, expected) do
     with {:ok, target} <- normalize_retry_expected(expected),
-         {:ok, uuid, proof} <- rearm_eligible(context.root_owner, id) do
-      case submit_retry(context, enc, id, {actor, session, uuid}, target) do
-        {:ok, :ok} = ok ->
-          case MedEx.Storage.RootAuthority.check(context.root_owner, context.artifact_dir, proof) do
-            :ok -> ok
-            _ -> {:error, :commit_unknown}
-          end
-
-        error -> error
+         {:ok, uuid, proof} <- rearm_eligible(context.root_owner, id),
+         {:ok, :ok} <- submit_retry(context, enc, id, {actor, session, uuid}, target) do
+      case RootAuthority.check(context.root_owner, context.artifact_dir, proof) do
+        :ok -> {:ok, :ok}
+        _ -> {:error, :commit_unknown}
       end
     end
   end

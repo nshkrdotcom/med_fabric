@@ -576,7 +576,11 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
       MedFabric.Store.AcquisitionSessions.Settlement,
       [{anchor, "Process.sleep(1000)\n            " <> anchor}],
       fn ->
-        S.rows(c.db, "UPDATE browser_sessions SET expires_at=clock_timestamp()+interval '800 milliseconds' WHERE id=$1", ["retry_clinician"])
+        IntegrationFixtures.mutate(
+          c.db,
+          "UPDATE browser_sessions SET expires_at=clock_timestamp()+interval '800 milliseconds' WHERE id=$1",
+          ["retry_clinician"]
+        )
 
         assert {:error, :retry_denied} =
                  AcquisitionWorkflow.retry_verification(
@@ -588,11 +592,19 @@ defmodule MedFabric.Exam.AcquisitionRuntimeTest do
                  )
 
         assert [["operator_retry_required", nil, nil]] =
-                 S.rows(c.db, "SELECT settlement_failure_class,settlement_run_id,settlement_next_due_at FROM acquisitions WHERE id=$1", [bind.id])
+                 S.rows(
+                   c.db,
+                   "SELECT settlement_failure_class,settlement_run_id,settlement_next_due_at FROM acquisitions WHERE id=$1",
+                   [bind.id]
+                 )
       end
     )
 
-    S.rows(c.db, "UPDATE browser_sessions SET expires_at=clock_timestamp()+interval '1 hour' WHERE id=$1", ["retry_clinician"])
+    IntegrationFixtures.mutate(
+      c.db,
+      "UPDATE browser_sessions SET expires_at=clock_timestamp()+interval '1 hour' WHERE id=$1",
+      ["retry_clinician"]
+    )
 
     assert {:ok, :ok} =
              AcquisitionWorkflow.retry_verification(

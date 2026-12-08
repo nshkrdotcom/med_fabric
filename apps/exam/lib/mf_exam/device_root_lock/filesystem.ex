@@ -42,7 +42,8 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
           count_child(Path.join(path, name), remaining, total)
         end)
 
-      {:error, reason} -> {:error, {:read_failed, reason}}
+      {:error, reason} ->
+        {:error, {:read_failed, reason}}
     end
   end
 
@@ -129,8 +130,11 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
               max_bytes: 1024
             )
 
-          {:error, reason} -> {:error, {:read_failed, reason}}
-          _ -> {:error, :unmarked_artifact_namespace}
+          {:error, reason} ->
+            {:error, {:read_failed, reason}}
+
+          _ ->
+            {:error, :unmarked_artifact_namespace}
         end
 
       {:ok, _} ->

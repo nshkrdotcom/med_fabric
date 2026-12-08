@@ -1,7 +1,7 @@
 defmodule MedFabric.Exam.RootOwnershipTest do
   use ExUnit.Case, async: true
   alias MedEx.Storage.EffectiveUID
-  alias MedFabric.Exam.{AcquisitionWire, DeviceRootLock}
+  alias MedFabric.Exam.{AcquisitionRecovery, AcquisitionWire, DeviceRootLock}
   alias MedFabric.ExamWeb.AcquisitionSocket
   alias MedFabric.Store.Postgres
   @uuid "00000000-0000-4000-8000-000000000002"
@@ -86,7 +86,9 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     end
   end
 
-  test "deadline refuses new gate and exact slot readback does not retire another owner", %{root: root} do
+  test "deadline refuses new gate and exact slot readback does not retire another owner", %{
+    root: root
+  } do
     owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
     key = {"job", "audio"}
     expired = System.monotonic_time(:millisecond) - 1
@@ -145,7 +147,9 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     GenServer.stop(owner)
   end
 
-  test "oversized unpublished evidence is capacity, not proved preparation corruption", %{root: root} do
+  test "oversized unpublished evidence is capacity, not proved preparation corruption", %{
+    root: root
+  } do
     path = Path.join(root, "partial")
     {:ok, fd} = :file.open(path, [:raw, :binary, :write])
     assert {:ok, 67_108_865} = :file.position(fd, 67_108_865)
@@ -153,7 +157,7 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     assert :ok = :file.close(fd)
 
     assert {:error, :artifact_inventory_capacity} =
-             MedFabric.Exam.AcquisitionRecovery.unpublished_preparation(root)
+             AcquisitionRecovery.unpublished_preparation(root)
 
     assert File.stat!(path).size == 67_108_865
   end

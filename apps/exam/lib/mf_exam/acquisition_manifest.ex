@@ -870,12 +870,17 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          true <- CanonicalJSON.encode(value) == bytes do
       {:ok, bytes}
     else
-      {:error, :mej1_capacity} -> {:error, {:read_failed, :mej1_capacity}}
+      {:error, :mej1_capacity} ->
+        {:error, {:read_failed, :mej1_capacity}}
+
       {:error, reason} when reason in [:invalid_regular_file, :invalid_mej1] ->
         {:error, :unsafe_manifest}
 
-      {:error, _} = error -> error
-      false -> {:error, :unsafe_manifest}
+      {:error, _} = error ->
+        error
+
+      false ->
+        {:error, :unsafe_manifest}
     end
   end
 

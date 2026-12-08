@@ -475,19 +475,14 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
 
   defp reconcile_retired_run!(tx, %{state: "sealed"} = s, run_id, result) do
     case result do
-      {:error, {:promotion_unknown, _}} -> finish_retired_run!(tx, s, run_id, result)
+      {:error, {:promotion_unknown, _}} ->
+        finish_retired_run!(tx, s, run_id, result)
+
       {:error, _} ->
-        case S.rows(tx, "SELECT digest FROM acquisition_manifests WHERE acquisition_id=$1", [s.id]) do
-          [[digest]] ->
-            unless sealed_candidate?(tx, s.id, digest),
-              do: S.abort(tx, :unconfirmed_settlement_result)
+        reconcile_sealed_successor!(tx, s.id, result)
 
-            reconcile_successor!(tx, s.id, result)
-
-          _ ->
-            S.abort(tx, :unconfirmed_settlement_result)
-        end
-      _ -> finish_retired_run!(tx, s, run_id, result)
+      _ ->
+        finish_retired_run!(tx, s, run_id, result)
     end
   end
 
@@ -501,8 +496,8 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
              (s.state in ["settlement_pending", "finalizing", "verification_blocked"] and
                 result == {:error, :settlement_reservation_unconfirmed} and
                 not failed_terminal?(tx, s.id)),
-          do: :retired_no_claim,
-          else: S.abort(tx, :unconfirmed_settlement_result)
+           do: :retired_no_claim,
+           else: S.abort(tx, :unconfirmed_settlement_result)
 
       [[successor]] when is_binary(successor) ->
         # A different authorized run can only be observed after the old token
@@ -516,6 +511,16 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
 
   defp reconcile_retired_run!(tx, _s, _run_id, _result),
     do: S.abort(tx, :settlement_run_changed)
+
+  defp reconcile_sealed_successor!(tx, id, result) do
+    with [[digest]] <-
+           S.rows(tx, "SELECT digest FROM acquisition_manifests WHERE acquisition_id=$1", [id]),
+         true <- sealed_candidate?(tx, id, digest) do
+      reconcile_successor!(tx, id, result)
+    else
+      _ -> S.abort(tx, :unconfirmed_settlement_result)
+    end
+  end
 
   defp reconcile_successor!(tx, _id, {:error, {:promotion_unknown, _}}),
     do: S.abort(tx, :unconfirmed_settlement_result)
@@ -983,7 +988,11 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
 
   defp retried_disposition?(tx, %{state: "finalizing"} = s, {:blocked, freeze_id, digest}, due) do
     not is_nil(s.frozen_at) and
-      S.rows(tx, "SELECT freeze_id,digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [s.id]) ==
+      S.rows(
+        tx,
+        "SELECT freeze_id,digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
+        [s.id]
+      ) ==
         [[freeze_id, digest]] and
       S.rows(
         tx,
@@ -1032,7 +1041,11 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   defp retry_locked!(tx, %{state: "verification_blocked"} = s, digest, session)
        when is_binary(digest) do
     freeze_id =
-      case S.rows(tx, "SELECT freeze_id,digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1", [s.id]) do
+      case S.rows(
+             tx,
+             "SELECT freeze_id,digest FROM acquisition_frozen_inputs WHERE acquisition_id=$1",
+             [s.id]
+           ) do
         [[freeze_id, ^digest]] when not is_nil(s.frozen_at) -> freeze_id
         _ -> S.abort(tx, :retry_denied)
       end
