@@ -77,22 +77,35 @@ defmodule MedFabric.Store.Recovery.Inventory do
       {:ok, digest} ->
         # Hard-link publication is no-replace; never overwrite a prior cut.
         case Elixir.File.ln(temp, target) do
-          :ok -> finish_publication(temp, target, digest)
+          :ok ->
+            finish_publication(temp, target, digest)
 
           {:error, :eexist} ->
-            case compare(target, producer) do
-              {:ok, ^digest} -> finish_publication(temp, target, digest)
-              {:ok, _} -> {:error, :inventory_publication_conflict}
-              {:error, reason} when reason in [:inventory_frame_mismatch, :inventory_trailing_data] ->
-                {:error, :inventory_publication_conflict}
-              _ -> {:error, :inventory_publication_unknown}
-            end
+            confirm_existing_inventory(temp, target, digest, producer)
 
-          _ -> {:error, :inventory_publication_unknown}
+          _ ->
+            {:error, :inventory_publication_unknown}
         end
 
       error ->
         error
+    end
+  end
+
+  defp confirm_existing_inventory(temp, target, digest, producer) do
+    case compare(target, producer) do
+      {:ok, ^digest} ->
+        finish_publication(temp, target, digest)
+
+      {:ok, _} ->
+        {:error, :inventory_publication_conflict}
+
+      {:error, reason}
+      when reason in [:inventory_frame_mismatch, :inventory_trailing_data] ->
+        {:error, :inventory_publication_conflict}
+
+      _ ->
+        {:error, :inventory_publication_unknown}
     end
   end
 

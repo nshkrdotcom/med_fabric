@@ -47,6 +47,7 @@ defmodule MedFabric.Exam.RootOwnershipTest do
 
     state = %{
       context: %{
+        urgent_db: %Postgres{pool: nil, lane: :urgent},
         db: %Postgres{
           pool: nil,
           lane: :ordinary

@@ -11,8 +11,20 @@ defmodule MedFabric.Handheld.Diagnostics do
   def exit_status(%{"status" => "interrupted", "failure_class" => "permanent"}), do: 78
   def exit_status(_), do: 1
 
-  defp permanent?({:error, {phase, _}}) when phase in ~w(verification_blocked integrity_blocked), do: true
-  defp permanent?({:error, reason}) when reason in [:final_inventory_missing, :final_inventory_conflict, :invalid_final_inventory, :invalid_admission_phase, :phase_regression, :permanent_source_refusal], do: true
+  defp permanent?({:error, {phase, _}}) when phase in ~w(verification_blocked integrity_blocked),
+    do: true
+
+  defp permanent?({:error, reason})
+       when reason in [
+              :final_inventory_missing,
+              :final_inventory_conflict,
+              :invalid_final_inventory,
+              :invalid_admission_phase,
+              :phase_regression,
+              :permanent_source_refusal
+            ],
+       do: true
+
   defp permanent?(_), do: false
 
   # Only local codes and exception classes are diagnostic data. Replies, call
@@ -105,7 +117,11 @@ defmodule MedFabric.Handheld.Diagnostics do
     do: %{"status" => "complete", "manifest_digest" => digest}
 
   def outcome(failure) do
-    %{"status" => "interrupted", "manifest_digest" => nil, "failure" => reason(failure),
-      "failure_class" => if(permanent?(failure), do: "permanent", else: "retryable")}
+    %{
+      "status" => "interrupted",
+      "manifest_digest" => nil,
+      "failure" => reason(failure),
+      "failure_class" => if(permanent?(failure), do: "permanent", else: "retryable")
+    }
   end
 end

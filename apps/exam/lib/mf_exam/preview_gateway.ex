@@ -250,7 +250,14 @@ defmodule MedFabric.Exam.PreviewGateway do
         # retirement still requires pinned dependency qualification; a retired slot never revives here.
         s = %{
           s
-          | workers: Map.put(s.workers, pid, %{worker | token: nil, version: nil, timer: nil, retired: not Process.alive?(pid)}),
+          | workers:
+              Map.put(s.workers, pid, %{
+                worker
+                | token: nil,
+                  version: nil,
+                  timer: nil,
+                  retired: not Process.alive?(pid)
+              }),
             busy: MapSet.delete(s.busy, token)
         }
 
@@ -375,14 +382,19 @@ defmodule MedFabric.Exam.PreviewGateway do
 
     if :ets.member(@slots, token) and now() < deadline do
       timer =
-        Process.send_after(self(), {:feed_deadline, pid, token, version}, max(1, deadline - now()))
+        Process.send_after(
+          self(),
+          {:feed_deadline, pid, token, version},
+          max(1, deadline - now())
+        )
 
       send(pid, {:feed, token, version, row, at, raw, deadline, s.context})
 
       dispatch(%{
         s
         | busy: MapSet.put(s.busy, token),
-          workers: Map.put(s.workers, pid, %{worker | token: token, version: version, timer: timer})
+          workers:
+            Map.put(s.workers, pid, %{worker | token: token, version: version, timer: timer})
       })
     else
       dispatch(s)
@@ -415,7 +427,8 @@ defmodule MedFabric.Exam.PreviewGateway do
 
   defp worker_loop(parent, parent_ref, config) do
     receive do
-      {:feed, token, version, {token, _key, bind, spec, _owner, expires}, at, raw, deadline, context} ->
+      {:feed, token, version, {token, _key, bind, spec, _owner, expires}, at, raw, deadline,
+       context} ->
         result =
           with true <- now() < min(expires, deadline) and now() - at <= 200,
                :ok <- authorize_candidate(context, bind, deadline),

@@ -10,6 +10,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defdelegate authorize_browser!(tx, id, enc, actor, role, access, mode \\ :update), to: Authority
   @doc "Run a transaction under current capture authority and the requested lock scope."
   defdelegate scoped(db, bind, fun, mode \\ :share), to: Authority
+  @doc "Run a capture transaction with explicit transaction options."
   defdelegate scoped(db, bind, fun, mode, opts), to: Authority
   @doc "Check whether the capture binding still has current authority."
   defdelegate current?(db, bind), to: Authority
@@ -20,6 +21,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
   @doc "Run a status transaction under the requested lock mode."
   defdelegate status_scoped(db, bind, fun, mode), to: Authority
+  @doc "Run a status transaction with explicit transaction options."
   defdelegate status_scoped(db, bind, fun, mode, opts), to: Authority
   @doc "Read the acquisition and session snapshot under the requested lock mode."
   defdelegate snapshot!(tx, id, mode), to: Authority

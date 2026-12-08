@@ -257,6 +257,7 @@ defmodule MedFabric.Interop.FhirClient do
     after
       :erlang.unalias(tag)
       Process.demonitor(monitor, [:flush])
+
       receive do
         {^tag, _} -> :ok
       after

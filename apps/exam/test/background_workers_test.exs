@@ -10,10 +10,23 @@ defmodule MedFabric.Exam.BackgroundWorkerLogTest do
     pid = self()
     job = %{pid: pid, id: "a", token: "t", result: nil, retired: false}
     state = %{jobs: %{ref => job}}
-    assert {:noreply, ^state} = AcquisitionFinalizer.handle_info({:settlement_result, pid, "a", "other", :wrong}, state)
-    assert {:noreply, accepted} = AcquisitionFinalizer.handle_info({:settlement_result, pid, "a", "t", :first}, state)
+
+    assert {:noreply, ^state} =
+             AcquisitionFinalizer.handle_info(
+               {:settlement_result, pid, "a", "other", :wrong},
+               state
+             )
+
+    assert {:noreply, accepted} =
+             AcquisitionFinalizer.handle_info({:settlement_result, pid, "a", "t", :first}, state)
+
     assert accepted.jobs[ref].result == :first
-    assert {:noreply, ^accepted} = AcquisitionFinalizer.handle_info({:settlement_result, pid, "a", "t", :late}, accepted)
+
+    assert {:noreply, ^accepted} =
+             AcquisitionFinalizer.handle_info(
+               {:settlement_result, pid, "a", "t", :late},
+               accepted
+             )
   end
 
   test "due-query failure is handled by the real worker without a crash report or busy loop" do

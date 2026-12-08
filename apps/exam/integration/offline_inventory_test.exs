@@ -94,8 +94,8 @@ defmodule MedFabric.Exam.OfflineInventoryIntegrationTest do
              Postgres.start_link(url: f.target, pool_size: 1, ready_timeout: 500)
   end
 
-  test "reconcile_file requires exact cluster, timeline and cut LSN before unblocking", f do
-    assert {:ok, %{identity: identity, semantic_inventory_sha256: digest}} =
+  test "reconcile_file checks cut identity and refuses scalar-only restore proof", f do
+    assert {:ok, %{identity: identity, semantic_inventory_sha256: _digest}} =
              AcquisitionRecovery.block_inventory(f.c, f.maintenance, f.path)
 
     cut_path = Path.join(Path.dirname(f.path), "backup-cut.json")
@@ -114,6 +114,8 @@ defmodule MedFabric.Exam.OfflineInventoryIntegrationTest do
     # Wrong cluster system_identifier refused even when LSN matches
     File.write!(cut_path, JSON.encode!(%{valid_cut | "system_identifier" => "999999999999999"}))
 
+    File.chmod!(cut_path, 0o600)
+
     assert {:error, :backup_cut_cluster_mismatch} =
              AcquisitionRecovery.reconcile_file(f.c, f.path, cut_path)
 
@@ -127,18 +129,13 @@ defmodule MedFabric.Exam.OfflineInventoryIntegrationTest do
 
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(f.c.db)
 
-    # Matching native cluster, timeline, cut LSN and full streaming + cold proof unblocks atomically
+    # A matching scalar cut still cannot authorize native restore.
     File.write!(cut_path, JSON.encode!(valid_cut))
 
-    assert {:ok,
-            %{
-              recovery_state: "current",
-              reconciliation_digest: ^digest,
-              system_identifier: sys_id
-            }} = AcquisitionRecovery.reconcile_file(f.c, f.path, cut_path)
+    assert {:error, :native_backup_manifest_proof_required} =
+             AcquisitionRecovery.reconcile_file(f.c, f.path, cut_path)
 
-    assert sys_id == identity["cluster_system_identifier"]
-    assert {:ok, %{recovery_state: "current"}} = Postgres.identity(f.c.db)
+    assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(f.c.db)
   end
 
   test "S1 startup accepts sealed layout while async scrub catches latent interior flip and inhibits admissions",

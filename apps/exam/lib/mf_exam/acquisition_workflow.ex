@@ -167,6 +167,9 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
     end)
   end
 
+  # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
+  def with_segment(_, _, _, _, _, _, _, _, _), do: {:error, :unknown_stream}
+
   @doc false
   def acquire_read_admission(context) do
     owner = context.root_owner
@@ -204,9 +207,6 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
       end
     end
   end
-
-  # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
-  def with_segment(_, _, _, _, _, _, _, _, _), do: {:error, :unknown_stream}
 
   defp read_segment(
          %{

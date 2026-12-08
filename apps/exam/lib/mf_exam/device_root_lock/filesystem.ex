@@ -41,16 +41,20 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
 
   defp count_directory(path, remaining, deadline) do
     with :ok <- before_deadline(deadline), {:ok, names} <- File.ls(path) do
-      Enum.reduce_while(names, {:ok, 1}, fn name, {:ok, total} ->
-        case entry_count(Path.join(path, name), remaining - total, deadline) do
-          {:ok, n} -> {:cont, {:ok, total + n}}
-          error -> {:halt, error}
-        end
-      end)
+      count_entries(path, names, remaining, deadline)
     else
       {:error, :admission_expired} = error -> error
       {:error, reason} -> {:error, {:read_failed, reason}}
     end
+  end
+
+  defp count_entries(path, names, remaining, deadline) do
+    Enum.reduce_while(names, {:ok, 1}, fn name, {:ok, total} ->
+      case entry_count(Path.join(path, name), remaining - total, deadline) do
+        {:ok, n} -> {:cont, {:ok, total + n}}
+        error -> {:halt, error}
+      end
+    end)
   end
 
   def ensure_lock_file(root, uid),

@@ -252,8 +252,9 @@ defmodule MedFabric.Handheld.Spool do
          {:ok, %{type: :directory, uid: ^uid, mode: mode, major_device: device, inode: inode}} <-
            File.lstat(state.root),
          true <- band(mode, 0o022) == 0 and {device, inode} == state.root_identity,
-         true <- RootLock.file_identity(Path.join(state.root, "spool.lock"), uid) ==
-                   {:ok, state.lock_identity},
+         true <-
+           RootLock.file_identity(Path.join(state.root, "spool.lock"), uid) ==
+             {:ok, state.lock_identity},
          :ok <- trusted_ancestors(state.root, uid) do
       true
     else
@@ -543,8 +544,12 @@ defmodule MedFabric.Handheld.Spool do
 
   defp handle_owned_call({:install_metadata, name, bytes}, _, %{owns_lock: true} = state)
        when name in @immutable_metadata and is_binary(bytes) do
-    result = MedEx.Storage.File.install_immutable(state.root, name, bytes,
-      namespace: :spool, max_bytes: 16_384)
+    result =
+      MedEx.Storage.File.install_immutable(state.root, name, bytes,
+        namespace: :spool,
+        max_bytes: 16_384
+      )
+
     case result do
       {:error, {:unknown, {:close_failed, _, _}}} -> System.halt(1)
       _ -> {:reply, result, state}
@@ -572,7 +577,10 @@ defmodule MedFabric.Handheld.Spool do
   defp handle_owned_call(_, _, state), do: {:reply, {:error, :invalid_spool_operation}, state}
 
   defp queue_ownership(state, token),
-    do: state |> Map.take([:root, :root_identity, :lock_identity, :owner, :uid]) |> Map.put(:queue_token, token)
+    do:
+      state
+      |> Map.take([:root, :root_identity, :lock_identity, :owner, :uid])
+      |> Map.put(:queue_token, token)
 
   defp initialize(%{root: root} = ownership, limit) do
     namespace = Path.join(root, "namespace.json")

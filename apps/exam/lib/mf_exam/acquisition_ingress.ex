@@ -434,7 +434,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     if now() >= authorization.admit_by do
       {:error, {:not_committed, :admission_expired}}
     else
-      deadlines = %{admit_by: authorization.admit_by, wait_until: deadline + @wait}
+      deadlines = %{admit_by: authorization.admit_by, wait_until: authorization.admit_by + @wait}
       started = System.monotonic_time(:microsecond)
       operation_timing(:submission, started, s, operation, :submitted)
 
@@ -671,7 +671,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       try do
         {:ok, %{receipt: receipt, handoff: handoff(prior, receipt), terminal: false}, writer}
       catch
-        kind, reason -> retire_partial_open(writer, attempt.fence, opts[:wait_until], {kind, reason})
+        kind, reason ->
+          retire_partial_open(writer, attempt.fence, opts[:wait_until], {kind, reason})
       end
     else
       false ->
@@ -780,7 +781,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       {:error, {:unknown, {:open, writer, _}}} = error when is_pid(writer) ->
         retire_partial_open(writer, fence, opts[:wait_until], error)
 
-      error -> error
+      error ->
+        error
     end
   end
 
@@ -1048,12 +1050,19 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     end
   end
 
-  defp bind_open_connection(owner, key, connection, socket) do
-    try do
-      DeviceRootLock.bind_connection(owner, key, connection, socket)
-    catch
-      kind, reason -> {:error, {kind, reason}}
+  defp retire_failed_bind(owned, writer, fence, deadline, error) when is_pid(writer) do
+    case retire_partial_open(writer, fence, deadline + @wait, error) do
+      {:error, {:retired_unknown, _}} -> retire_damaged(owned)
+      _ -> :ok
     end
+  end
+
+  defp retire_failed_bind(_, _, _, _, _), do: :ok
+
+  defp bind_open_connection(owner, key, connection, socket) do
+    DeviceRootLock.bind_connection(owner, key, connection, socket)
+  catch
+    kind, reason -> {:error, {kind, reason}}
   end
 
   defp open_with_gate(s, event, bind, name, digest, socket, deadline) do
@@ -1068,19 +1077,21 @@ defmodule MedFabric.Exam.AcquisitionIngress do
            timed(:successor_open, %{event | attempt: attempt}, :open, fn ->
              open_reserved(s.context, bind, name, attempt, spec, prior, deadline)
            end) do
-      owned = %{s | writer: writer, bind: bind, attempt: attempt, spec: spec, receipt: result.receipt}
+      owned = %{
+        s
+        | writer: writer,
+          bind: bind,
+          attempt: attempt,
+          spec: spec,
+          receipt: result.receipt
+      }
 
       with :ok <- before_open_deadline(deadline),
            :ok <- bind_open_connection(s.context.root_owner, s.key, bind.connection, socket) do
         finish_open(owned, bind, socket, attempt, spec, result, writer)
       else
         error ->
-          if is_pid(writer) do
-            case retire_partial_open(writer, attempt.fence, deadline + @wait, error) do
-              {:error, {:retired_unknown, _}} -> retire_damaged(owned)
-              _ -> :ok
-            end
-          end
+          retire_failed_bind(owned, writer, attempt.fence, deadline, error)
 
           {:stop, :normal, error, %{owned | retiring: true}}
       end

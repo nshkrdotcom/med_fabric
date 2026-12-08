@@ -7,9 +7,15 @@ defmodule MedFabric.OfflineRecoveryCLI do
 
   def run(argv) do
     case OptionParser.parse(Enum.reject(argv, &(&1 == "--")),
-           strict: [config: :string, inventory: :string, backup_cut: :string, expected_digest: :string]
+           strict: [
+             config: :string,
+             inventory: :string,
+             backup_cut: :string,
+             expected_digest: :string
+           ]
          ) do
-      {opts, [command], []} when command in ~w(status block inventory verify reconcile confirm_reconciled) ->
+      {opts, [command], []}
+      when command in ~w(status block inventory verify reconcile confirm_reconciled) ->
         with {:ok, path} <- Keyword.fetch(opts, :config),
              {:ok, bytes} <- File.read(path),
              {:ok, config} <- JSON.decode(bytes),

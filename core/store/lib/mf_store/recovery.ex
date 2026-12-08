@@ -5,8 +5,11 @@ defmodule MedFabric.Store.Recovery do
   """
   import Bitwise
   alias MedEx.{CanonicalJSON, Serialization}
+  alias MedEx.Storage.EffectiveUID
+  alias MedEx.Storage.File, as: Storage
   alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedFabric.Store.Postgres
+  alias MedFabric.Store.Recovery.Inventory
   @maximum_inventory 268_435_456
   @catalog_tables ~w(deployment_identity encounters browser_sessions encounter_exports device_credentials device_grants acquisitions browser_creations acquisition_sessions stream_attempts acquisition_facts measurement_events device_commands acquisition_frozen_inputs acquisition_manifests manual_evidence reviews observations outbox_deliveries delivery_attempts)
 
@@ -479,15 +482,15 @@ defmodule MedFabric.Store.Recovery do
   @backup_cut_keys ~w(schema deployment_uuid system_identifier timeline_id cut_lsn manifest_sha256)
 
   def parse_backup_cut(path) when is_binary(path) do
-    with :ok <- MedFabric.Store.Recovery.Inventory.validate_path(path),
-         {:ok, uid} <- MedEx.Storage.EffectiveUID.resolve(),
+    with :ok <- Inventory.validate_path(path),
+         {:ok, uid} <- EffectiveUID.resolve(),
          {:ok, bytes, %{uid: ^uid, mode: mode}} <-
-           MedEx.Storage.File.read_bounded_regular_file(path, 65_536),
+           Storage.read_bounded_regular_file(path, 65_536),
          true <- band(mode, 0o077) == 0,
          true <- String.valid?(bytes) and not String.contains?(bytes, "\\"),
          # Native cut fields are scalar and use literal ASCII keys. Count them
          # before decoding so duplicate or escaped key spellings cannot be lost.
-         keys = Enum.map(Regex.scan(~r/"([a-z_]+)"[[:space:]]*:/, bytes), &List.last/1),
+         keys = Enum.map(Regex.scan(~r/"([a-z0-9_]+)"[[:space:]]*:/, bytes), &List.last/1),
          true <- Enum.sort(keys) == Enum.sort(@backup_cut_keys),
          {:ok, cut} <- JSON.decode(bytes),
          :ok <- validate_backup_cut(cut) do
@@ -499,25 +502,34 @@ defmodule MedFabric.Store.Recovery do
 
   def parse_backup_cut(_), do: {:error, :invalid_native_backup_cut}
 
-  defp validate_backup_cut(%{
-         "schema" => "medfabric.native-backup-cut.v1",
-         "deployment_uuid" => uuid,
-         "system_identifier" => system_id,
-         "timeline_id" => timeline_id,
-         "cut_lsn" => cut_lsn,
-         "manifest_sha256" => manifest_sha
-       } = cut) do
+  defp validate_backup_cut(
+         %{
+           "schema" => "medfabric.native-backup-cut.v1",
+           "deployment_uuid" => uuid,
+           "system_identifier" => system_id,
+           "timeline_id" => timeline_id,
+           "cut_lsn" => cut_lsn,
+           "manifest_sha256" => manifest_sha
+         } = cut
+       ) do
     if Enum.sort(Map.keys(cut)) == Enum.sort(@backup_cut_keys) and
-         is_binary(uuid) and Regex.match?(~r/\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/, uuid) and
-         is_binary(system_id) and Regex.match?(~r/\A[1-9][0-9]{0,19}\z/, system_id) and
-         String.to_integer(system_id) <= 18_446_744_073_709_551_615 and
+         backup_uuid?(uuid) and
+         backup_system_id?(system_id) and
          is_integer(timeline_id) and timeline_id in 1..4_294_967_295 and lsn?(cut_lsn) and
          is_binary(manifest_sha) and Regex.match?(~r/\A[0-9a-f]{64}\z/, manifest_sha),
-      do: :ok,
-      else: {:error, :invalid_native_backup_cut}
+       do: :ok,
+       else: {:error, :invalid_native_backup_cut}
   end
 
   defp validate_backup_cut(_), do: {:error, :invalid_native_backup_cut}
+
+  defp backup_uuid?(uuid),
+    do: is_binary(uuid) and Regex.match?(~r/\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/, uuid)
+
+  defp backup_system_id?(id),
+    do:
+      is_binary(id) and Regex.match?(~r/\A[1-9][0-9]{0,19}\z/, id) and
+        String.to_integer(id) <= 18_446_744_073_709_551_615
 
   @doc "Refuse a scalar backup cut as native restore authorization."
   def reconcile_offline(%Postgres{lane: :offline} = db, digest, backup_cut)

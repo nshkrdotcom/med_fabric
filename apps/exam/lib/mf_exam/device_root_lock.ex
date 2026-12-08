@@ -422,7 +422,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
-  def handle_call({:verification_slot, id, token, epoch, disk_bytes, disk_entries, deadline}, {owner, _}, s) do
+  def handle_call(
+        {:verification_slot, id, token, epoch, disk_bytes, disk_entries, deadline},
+        {owner, _},
+        s
+      ) do
     assert_root_trusted!(s)
 
     prior = s.jobs[id]
@@ -430,9 +434,14 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
     result =
       cond do
-        System.monotonic_time(:millisecond) >= deadline -> {:error, :admission_expired}
-        runtime_admission?(s, owner) -> Ledger.verification(s, id, token, epoch, disk_bytes, disk_entries, alive)
-        true -> {:error, :runtime_fenced}
+        System.monotonic_time(:millisecond) >= deadline ->
+          {:error, :admission_expired}
+
+        runtime_admission?(s, owner) ->
+          Ledger.verification(s, id, token, epoch, disk_bytes, disk_entries, alive)
+
+        true ->
+          {:error, :runtime_fenced}
       end
 
     case result do
@@ -999,23 +1008,31 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def handle_call({:release, key}, {pid, _}, s) do
     case s.gates[key] do
       %{owner: ^pid, ref: ref, poisoned: false} ->
-        {id, name} = key
-        path = Path.join([s.root, "acquisitions-v4", MedEx.Serialization.sha256(id), name])
-
-        if Enum.any?(s.scopes, fn {_, scope} ->
-             scope.path == path or String.starts_with?(scope.path, path <> "/")
-           end) do
-          {:reply, {:error, :gate_cleanup_unknown}, s}
-        else
-          Process.demonitor(ref, [:flush])
-          if opening = s.openings[key], do: Process.demonitor(opening.ref, [:flush])
-          next = %{s | gates: Map.delete(s.gates, key), openings: Map.delete(s.openings, key)}
-          {:reply, :ok, next}
-        end
+        release_owned_gate(s, key, ref)
 
       _ ->
         {:reply, {:error, :gate_owner_required}, s}
     end
+  end
+
+  defp release_owned_gate(s, key, ref) do
+    {id, name} = key
+    path = Path.join([s.root, "acquisitions-v4", MedEx.Serialization.sha256(id), name])
+
+    if Enum.any?(s.scopes, fn {_, scope} ->
+         scope.path == path or String.starts_with?(scope.path, path <> "/")
+       end) do
+      {:reply, {:error, :gate_cleanup_unknown}, s}
+    else
+      release_gate(s, key, ref)
+    end
+  end
+
+  defp release_gate(s, key, ref) do
+    Process.demonitor(ref, [:flush])
+    if opening = s.openings[key], do: Process.demonitor(opening.ref, [:flush])
+    next = %{s | gates: Map.delete(s.gates, key), openings: Map.delete(s.openings, key)}
+    {:reply, :ok, next}
   end
 
   defp dependencies_live?(s) do
@@ -1251,8 +1268,15 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def rearm_eligible(pid, id), do: GenServer.call(pid, {:rearm_eligible, id}, 1_000)
 
-  def reserve_attempt(pid, id, fence, bytes, entries, purpose \\ :capture,
-        deadline \\ System.monotonic_time(:millisecond) + 300_000) do
+  def reserve_attempt(
+        pid,
+        id,
+        fence,
+        bytes,
+        entries,
+        purpose \\ :capture,
+        deadline \\ System.monotonic_time(:millisecond) + 300_000
+      ) do
     reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, deadline, 2)
   end
 
@@ -1262,12 +1286,17 @@ defmodule MedFabric.Exam.DeviceRootLock do
            {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, timeout),
            {:ok, allocated, count} <- Filesystem.allocation(root, deadline),
            {:ok, timeout} <- allocation_budget(deadline) do
-        GenServer.call(pid, {:reserve_resources, id, fence, bytes, entries, token, epoch,
-          allocated, count, purpose, deadline}, timeout)
+        GenServer.call(
+          pid,
+          {:reserve_resources, id, fence, bytes, entries, token, epoch, allocated, count, purpose,
+           deadline},
+          timeout
+        )
       end
 
     if Ledger.remeasure?(result, retries),
-      do: reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, deadline, retries - 1),
+      do:
+        reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, deadline, retries - 1),
       else: result
   end
 
@@ -1283,7 +1312,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
            {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, timeout),
            {:ok, bytes, entries} <- Filesystem.allocation(root, deadline),
            {:ok, timeout} <- allocation_budget(deadline) do
-        GenServer.call(pid, {:verification_slot, id, token, epoch, bytes, entries, deadline}, timeout)
+        GenServer.call(
+          pid,
+          {:verification_slot, id, token, epoch, bytes, entries, deadline},
+          timeout
+        )
       end
 
     if Ledger.remeasure?(result, retries),

@@ -67,16 +67,20 @@ defmodule MedFabric.ExamWeb.DeviceLive do
       rows = acquisition_rows(s.assigns.enc, s.assigns.actor, s.assigns.rows)
 
       s =
-        if Enum.all?(Map.keys(s.assigns.opened_evidence), fn {id, digest} ->
-             Enum.any?(rows, &(&1.id == id and &1.digest == digest))
-           end),
-          do: s,
-          else: close_evidence(s)
+        retain_current_evidence(s, rows)
 
       {:noreply, assign(s, :rows, rows)}
     else
       {:noreply, redirect(close_evidence(s), to: "/")}
     end
+  end
+
+  defp retain_current_evidence(s, rows) do
+    if Enum.all?(Map.keys(s.assigns.opened_evidence), fn {id, digest} ->
+         Enum.any?(rows, &(&1.id == id and &1.digest == digest))
+       end),
+       do: s,
+       else: close_evidence(s)
   end
 
   defp acquisition_rows(enc, actor, previous) do
@@ -127,13 +131,20 @@ defmodule MedFabric.ExamWeb.DeviceLive do
     with %{digest: digest} when is_binary(digest) <- Enum.find(s.assigns.rows, &(&1.id == id)),
          {:ok, admission} <- AcquisitionWorkflow.acquire_read_admission(context) do
       case AcquisitionManifest.promoted(
-             context, s.assigns.enc, id, s.assigns.actor, digest,
+             context,
+             s.assigns.enc,
+             id,
+             s.assigns.actor,
+             digest,
              AcquisitionSessions.manifest_body_limit()
            ) do
         {:ok, manifest} ->
           {:noreply,
-           assign(s, opened_evidence: %{{id, digest} => manifest},
-             evidence_admission: admission, message: nil)}
+           assign(s,
+             opened_evidence: %{{id, digest} => manifest},
+             evidence_admission: admission,
+             message: nil
+           )}
 
         _ ->
           AcquisitionWorkflow.release_read_admission(admission)
@@ -142,11 +153,6 @@ defmodule MedFabric.ExamWeb.DeviceLive do
     else
       _ -> {:noreply, assign(s, message: "Evidence unavailable or busy")}
     end
-  end
-
-  defp close_evidence(s) do
-    AcquisitionWorkflow.release_read_admission(s.assigns.evidence_admission)
-    assign(s, opened_evidence: %{}, evidence_admission: nil)
   end
 
   defp event("close-evidence", _, s), do: {:noreply, close_evidence(s)}
@@ -158,16 +164,10 @@ defmodule MedFabric.ExamWeb.DeviceLive do
            true <- is_binary(row.digest) and row.profile == "paired_exam" do
         case s.assigns.opened_evidence[{id, row.digest}] do
           nil ->
-            AcquisitionWorkflow.with_read_admission(Exam.context(), fn ->
-              with {:ok, manifest} <-
-                     AcquisitionManifest.promoted(
-                       Exam.context(), s.assigns.enc, id, s.assigns.actor, row.digest,
-                       AcquisitionSessions.manifest_body_limit()
-                     ),
-                   do: AcquisitionWorkflow.band(manifest, index)
-            end)
+            read_band(s, id, row.digest, index)
 
-          manifest -> AcquisitionWorkflow.band(manifest, index)
+          manifest ->
+            AcquisitionWorkflow.band(manifest, index)
         end
       else
         _ -> :unavailable
@@ -257,6 +257,26 @@ defmodule MedFabric.ExamWeb.DeviceLive do
 
   defp band_text(ranges) when is_list(ranges),
     do: "Possible ECG ranges: " <> Enum.map_join(ranges, ", ", fn {a, b} -> "#{a}–#{b}" end)
+
+  defp close_evidence(s) do
+    AcquisitionWorkflow.release_read_admission(s.assigns.evidence_admission)
+    assign(s, opened_evidence: %{}, evidence_admission: nil)
+  end
+
+  defp read_band(s, id, digest, index) do
+    AcquisitionWorkflow.with_read_admission(Exam.context(), fn ->
+      with {:ok, manifest} <-
+             AcquisitionManifest.promoted(
+               Exam.context(),
+               s.assigns.enc,
+               id,
+               s.assigns.actor,
+               digest,
+               AcquisitionSessions.manifest_body_limit()
+             ),
+           do: AcquisitionWorkflow.band(manifest, index)
+    end)
+  end
 
   def render(assigns) do
     ~H"""

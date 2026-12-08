@@ -11,8 +11,12 @@ defmodule MedFabric.Exam.PreviewGatewayConcurrencyTest do
     version = make_ref()
     worker = %{token: token, version: version, retired: false, timer: make_ref()}
     state = %{workers: %{pid => worker}}
-    assert {:noreply, ^state} = Gateway.handle_info({:feed_done, pid, token, make_ref(), :ok}, state)
-    assert {:noreply, ^state} = Gateway.handle_info({:feed_deadline, pid, token, make_ref()}, state)
+
+    assert {:noreply, ^state} =
+             Gateway.handle_info({:feed_done, pid, token, make_ref(), :ok}, state)
+
+    assert {:noreply, ^state} =
+             Gateway.handle_info({:feed_deadline, pid, token, make_ref()}, state)
   end
 
   for disposition <- [:resume, :kill] do

@@ -1148,7 +1148,11 @@ defmodule MedFabric.Handheld.Session do
   end
 
   defp invalidate_spools(spools, binding) do
-    results = Enum.map(spools, fn {_, pid} -> checked_cleanup(fn -> Spool.invalidate(pid, binding) end) end)
+    results =
+      Enum.map(spools, fn {_, pid} ->
+        checked_cleanup(fn -> Spool.invalidate(pid, binding) end)
+      end)
+
     if Enum.all?(results, &(&1 == :ok)), do: :ok, else: throw(:connection_retirement_unconfirmed)
   end
 

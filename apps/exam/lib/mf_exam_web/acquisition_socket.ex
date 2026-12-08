@@ -387,11 +387,15 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
     with {:ok, status} <-
            retry.run(:renewal, deadline, fn ->
-             S.heartbeat(Context.urgent(s.context), s.bind, msg["nonce"], timeout: remaining(deadline))
+             S.heartbeat(Context.urgent(s.context), s.bind, msg["nonce"],
+               timeout: remaining(deadline)
+             )
            end),
          poll_deadline = min(deadline, started + status.remaining_ms),
          {:ok, command} <-
-           retry.run(:command_poll, poll_deadline, fn -> command_poll(s, msg["nonce"], poll_deadline) end),
+           retry.run(:command_poll, poll_deadline, fn ->
+             command_poll(s, msg["nonce"], poll_deadline)
+           end),
          true <- System.monotonic_time(:millisecond) < poll_deadline do
       elapsed = System.monotonic_time(:millisecond) - started
 
@@ -507,7 +511,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   defp remaining(deadline), do: max(1, deadline - System.monotonic_time(:millisecond))
 
   defp command_poll(%{principal: %{kind: :device}} = s, nonce, deadline),
-    do: DeviceCommands.poll(Context.urgent(s.context), s.bind, nonce, timeout: remaining(deadline))
+    do:
+      DeviceCommands.poll(Context.urgent(s.context), s.bind, nonce, timeout: remaining(deadline))
 
   defp command_poll(s, nonce, _deadline),
     do:
@@ -717,7 +722,12 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
          true <- is_nil(deadline) or System.monotonic_time(:millisecond) < deadline do
       fields =
         if deadline && is_integer(fields["remaining_ms"]),
-          do: Map.update!(fields, "remaining_ms", &max(0, &1 - (System.monotonic_time(:millisecond) - started))),
+          do:
+            Map.update!(
+              fields,
+              "remaining_ms",
+              &max(0, &1 - (System.monotonic_time(:millisecond) - started))
+            ),
           else: fields
 
       encode_reply(type, fields, s)
@@ -752,6 +762,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp reply_authority(scope, type, s, deadline) do
     opts = if deadline, do: [timeout: remaining(deadline)], else: []
+
     db =
       if s.binding && s.binding["stream"],
         do: Context.effects(s.context),

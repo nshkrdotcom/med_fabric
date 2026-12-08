@@ -41,6 +41,7 @@ defmodule MedFabric.Handheld.SpoolOwnershipTest do
 
     for fault <- [:root, :lock] do
       target = Path.join(root, Atom.to_string(fault))
+
       script = """
       root = #{inspect(target)}
       File.mkdir!(root)
@@ -63,7 +64,9 @@ defmodule MedFabric.Handheld.SpoolOwnershipTest do
       """
 
       {output, status} =
-        System.cmd(executable, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script], stderr_to_stdout: true)
+        System.cmd(executable, ["--erl", "+S 2:2"] ++ paths ++ ["-e", script],
+          stderr_to_stdout: true
+        )
 
       assert output =~ "active spool ready", output
       assert status == 1, output
