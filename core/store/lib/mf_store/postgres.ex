@@ -87,8 +87,10 @@ defmodule MedFabric.Store.Postgres do
     end
   end
 
-  defp setup_transaction!(tx, :read, _policy),
-    do: Postgrex.query!(tx, "SET TRANSACTION READ ONLY", [])
+  defp setup_transaction!(tx, :read, _policy) do
+    Postgrex.query!(tx, "SET TRANSACTION READ ONLY", [])
+    Postgrex.query!(tx, "SELECT set_config('lock_timeout','750ms',true)", [])
+  end
 
   defp invoke_transaction_callback(tx, fun) do
     fun.(tx)

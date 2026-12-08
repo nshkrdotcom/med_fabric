@@ -29,8 +29,13 @@ defmodule MedFabric.Exam.ChunkReclamationWorker do
         System.halt(1)
     end
 
+    Process.send_after(self(), :scrub, 7_500)
+    {:noreply, state}
+  end
+
+  def handle_info(:scrub, state) do
     next = step_scrub(state)
-    Process.send_after(self(), :reclaim, 15_000)
+    Process.send_after(self(), :reclaim, 7_500)
     {:noreply, next}
   end
 
@@ -46,7 +51,10 @@ defmodule MedFabric.Exam.ChunkReclamationWorker do
       {:next, key, :verified} ->
         %{state | scrub_cursor: key}
 
-      {:next, key, :skipped} ->
+      {:next, key, :ineligible} ->
+        %{state | scrub_cursor: key}
+
+      {:next, key, {:refused, _reason}} ->
         %{state | scrub_cursor: key, scrub_complete?: false}
 
       {:transient, _reason} ->

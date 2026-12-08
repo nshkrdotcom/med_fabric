@@ -94,6 +94,20 @@ defmodule MedFabric.Interop.FhirClientTest do
     assert_receive :server_accepted, 1_000
   end
 
+  test "oversized response with a valid JSON prefix is never accepted as matched" do
+    obs = observation()
+    prefix = JSON.encode!(Map.put(obs, "id", "remote-42"))
+    body = prefix <> String.duplicate(" ", 1_048_576)
+
+    base_url = start_tcp_server(fn sock ->
+      {:ok, _req} = :gen_tcp.recv(sock, 0, 2_000)
+      _ = :gen_tcp.send(sock, "HTTP/1.1 201 Created\r\ncontent-type: application/fhir+json\r\ncontent-length: #{byte_size(body)}\r\nconnection: close\r\n\r\n" <> body)
+    end)
+
+    cutoff = System.monotonic_time(:millisecond) + 5_000
+    assert {:unknown, _} = FhirClient.deliver(obs, base_url: base_url, cutoff_ms: cutoff)
+  end
+
   test "stalled headers crossing cutoff abort deterministically as unknown" do
     base_url =
       start_tcp_server(fn sock ->

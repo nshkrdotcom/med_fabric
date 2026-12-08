@@ -150,41 +150,58 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
   # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
   def with_segment(context, enc, id, actor, digest, name, first, sha, respond_fun)
       when name in ["audio", "ecg"] and is_function(respond_fun, 3) do
+    with_read_admission(context, fn ->
+      read_segment(
+        %{
+          context: context,
+          enc: enc,
+          id: id,
+          actor: actor,
+          digest: digest,
+          name: name,
+          first: first,
+          sha: sha
+        },
+        respond_fun
+      )
+    end)
+  end
+
+  @doc false
+  def acquire_read_admission(context) do
     owner = context.root_owner
     token = make_ref()
     deadline = System.monotonic_time(:millisecond) + 1_000
 
     try do
-      admitted =
-        try do
-          DeviceRootLock.acquire_playback(owner, token, deadline)
-        catch
-          :exit, _ -> {:error, :playback_busy}
-        end
-
-      case admitted do
-        :ok ->
-          read_segment(
-            %{
-              context: context,
-              enc: enc,
-              id: id,
-              actor: actor,
-              digest: digest,
-              name: name,
-              first: first,
-              sha: sha
-            },
-            respond_fun
-          )
-
-        _ ->
-          {:error, :playback_busy}
+      case DeviceRootLock.acquire_playback(owner, token, deadline) do
+        :ok -> {:ok, {owner, token}}
+        _ -> {:error, :playback_busy}
       end
-    after
-      # The captured PID and token also cancel a call admitted after our timeout.
-      # A keep-alive HTTP owner need not die to return this reservation.
-      if is_pid(owner), do: send(owner, {:release_playback, self(), token})
+    catch
+      :exit, _ ->
+        # The same owner/token cancels any admission delivered after our timeout.
+        if is_pid(owner), do: send(owner, {:release_playback, self(), token})
+        {:error, :playback_busy}
+    end
+  end
+
+  @doc false
+  def release_read_admission({owner, token}) do
+    send(owner, {:release_playback, self(), token})
+    :ok
+  end
+
+  def release_read_admission(nil), do: :ok
+
+  @doc false
+  def with_read_admission(context, fun) do
+    with {:ok, admission} <- acquire_read_admission(context) do
+      try do
+        fun.()
+      after
+        release_read_admission(admission)
+      end
     end
   end
 

@@ -7,9 +7,9 @@ defmodule MedFabric.OfflineRecoveryCLI do
 
   def run(argv) do
     case OptionParser.parse(Enum.reject(argv, &(&1 == "--")),
-           strict: [config: :string, inventory: :string, backup_cut: :string]
+           strict: [config: :string, inventory: :string, backup_cut: :string, expected_digest: :string]
          ) do
-      {opts, [command], []} when command in ~w(status block inventory verify reconcile) ->
+      {opts, [command], []} when command in ~w(status block inventory verify reconcile confirm_reconciled) ->
         with {:ok, path} <- Keyword.fetch(opts, :config),
              {:ok, bytes} <- File.read(path),
              {:ok, config} <- JSON.decode(bytes),
@@ -69,6 +69,17 @@ defmodule MedFabric.OfflineRecoveryCLI do
   defp with_offline_owner(_, _, _), do: {:error, :invalid_configuration}
 
   defp execute("status", context, _, _), do: Postgres.identity(context.db)
+
+  defp execute("confirm_reconciled", context, opts, _maintenance_url) do
+    with {:ok, digest} <- Keyword.fetch(opts, :expected_digest),
+         {:ok, uuid} <- GenServer.call(context.root_owner, :deployment_identity, 1_000),
+         {:ok, :current} <- Recovery.confirm_reconciled(context.db, uuid, digest) do
+      {:ok, %{historical_reconciliation_digest: digest, deployment_uuid: uuid}}
+    else
+      :error -> {:error, :expected_digest_required}
+      error -> error
+    end
+  end
 
   defp execute("block", context, opts, maintenance_url) do
     with_maintenance(maintenance_url, &block(context, Keyword.fetch(opts, :inventory), &1))

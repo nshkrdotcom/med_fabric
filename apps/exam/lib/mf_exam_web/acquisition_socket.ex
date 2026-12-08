@@ -100,8 +100,12 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
          true <-
            frame.stream_number == 3 and byte_size(raw) == 1968 and frame.sample_count == 960 and
              frame.source_epoch == spec.source_epoch do
-      PreviewGateway.feed(s.preview_token, raw)
-      encode_reply("monitor_credit", %{"credit_frames" => 1, "credit_bytes" => 1968}, s)
+      if PreviewGateway.registered?(s.preview_token) do
+        PreviewGateway.feed(s.preview_token, raw)
+        encode_reply("monitor_credit", %{"credit_frames" => 1, "credit_bytes" => 1968}, s)
+      else
+        recover_connection(s, "monitor_frame", :preview_unavailable)
+      end
     else
       failure -> denied(s, "monitor_frame_validation", failure)
     end
@@ -383,11 +387,11 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
     with {:ok, status} <-
            retry.run(:renewal, deadline, fn ->
-             S.heartbeat(s.context.db, s.bind, msg["nonce"])
+             S.heartbeat(Context.urgent(s.context), s.bind, msg["nonce"], timeout: remaining(deadline))
            end),
          poll_deadline = min(deadline, started + status.remaining_ms),
          {:ok, command} <-
-           retry.run(:command_poll, poll_deadline, fn -> command_poll(s, msg["nonce"]) end),
+           retry.run(:command_poll, poll_deadline, fn -> command_poll(s, msg["nonce"], poll_deadline) end),
          true <- System.monotonic_time(:millisecond) < poll_deadline do
       elapsed = System.monotonic_time(:millisecond) - started
 
@@ -397,7 +401,9 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
           "stop_requested" => status.stop_requested,
           "remaining_ms" => max(0, min(status.remaining_ms - elapsed, command["remaining_ms"]))
         }),
-        s
+        s,
+        :stream,
+        poll_deadline
       )
     else
       false ->
@@ -498,10 +504,12 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     end
   end
 
-  defp command_poll(%{principal: %{kind: :device}} = s, nonce),
-    do: DeviceCommands.poll(s.context.db, s.bind, nonce)
+  defp remaining(deadline), do: max(1, deadline - System.monotonic_time(:millisecond))
 
-  defp command_poll(s, nonce),
+  defp command_poll(%{principal: %{kind: :device}} = s, nonce, deadline),
+    do: DeviceCommands.poll(Context.urgent(s.context), s.bind, nonce, timeout: remaining(deadline))
+
+  defp command_poll(s, nonce, _deadline),
     do:
       {:ok,
        %{
@@ -695,15 +703,23 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     end)
   end
 
-  defp reply(type, fields, s, scope \\ :stream) do
+  defp reply(type, fields, s, scope \\ :stream, deadline \\ nil) do
+    started = System.monotonic_time(:millisecond)
     # This check prevents deliberate submission to a known obsolete binding. A
     # reply already in flight remains historical truth; clients match incarnation.
     # Manifest sealing reacquires retired stream gates while proving quiescence,
     # so its acquisition-scoped reply relies on the current database binding.
-    with true <- active_stream?(scope, s),
+    with true <- is_nil(deadline) or started < deadline,
+         true <- active_stream?(scope, s),
          {:ok, :current} <-
-           sample_request(:reply_authority, s, fn -> reply_authority(scope, type, s) end),
-         true <- active_stream?(scope, s) do
+           sample_request(:reply_authority, s, fn -> reply_authority(scope, type, s, deadline) end),
+         true <- active_stream?(scope, s),
+         true <- is_nil(deadline) or System.monotonic_time(:millisecond) < deadline do
+      fields =
+        if deadline && is_integer(fields["remaining_ms"]),
+          do: Map.update!(fields, "remaining_ms", &max(0, &1 - (System.monotonic_time(:millisecond) - started))),
+          else: fields
+
       encode_reply(type, fields, s)
     else
       {:error, {:not_submitted, _}} ->
@@ -734,13 +750,16 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp active_stream?(_, _), do: true
 
-  defp reply_authority(scope, type, s) do
+  defp reply_authority(scope, type, s, deadline) do
+    opts = if deadline, do: [timeout: remaining(deadline)], else: []
     db =
-      if s.binding && s.binding["stream"], do: Context.effects(s.context), else: s.context.db
+      if s.binding && s.binding["stream"],
+        do: Context.effects(s.context),
+        else: Context.urgent(s.context)
 
     if scope == :acquisition or type in ["admitted", "stream_closed"],
-      do: S.status_scoped(db, s.bind, fn _, _ -> :current end),
-      else: S.scoped(db, s.bind, fn _, _ -> :current end)
+      do: S.status_scoped(db, s.bind, fn _, _ -> :current end, :share, opts),
+      else: S.scoped(db, s.bind, fn _, _ -> :current end, :share, opts)
   end
 
   defp encode_reply(type, fields, s) do

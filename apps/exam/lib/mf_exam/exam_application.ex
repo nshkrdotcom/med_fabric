@@ -70,7 +70,6 @@ defmodule MedFabric.Exam.Application do
           %{id: :schema, start: {__MODULE__, :schema, []}},
           {Registry, keys: :unique, name: MedFabric.Exam.AcquisitionRegistry},
           {DynamicSupervisor, strategy: :one_for_one, name: MedFabric.Exam.Writers},
-          %{id: :recovery, start: {__MODULE__, :recover, []}},
           %{id: :runtime, type: :supervisor, start: {__MODULE__, :runtime, []}}
         ]
 
@@ -100,16 +99,14 @@ defmodule MedFabric.Exam.Application do
     end
   end
 
-  def recover do
-    context = Exam.context()
-
+  defp recover(context) do
     with {:ok, epoch} <- Exam.DeviceRootLock.reset_for_recovery(context.root_owner),
          :ok <- AcquisitionRecovery.startup_admission(context),
          :ok <- AcquisitionSessions.recover_interrupted_runs(context.effect_db),
          :ok <- restore_source_reservation(context),
          :ok <- open_encounters(Exam.lab().encounters),
          :ok <- Exam.DeviceRootLock.reconciled(context.root_owner, epoch) do
-      :ignore
+      {:ok, epoch}
     else
       _ -> {:error, :startup_recovery_failed}
     end
@@ -122,7 +119,7 @@ defmodule MedFabric.Exam.Application do
   def runtime do
     context = Exam.context()
 
-    with {:ok, epoch} <- Exam.DeviceRootLock.runtime_epoch(context.root_owner) do
+    with {:ok, epoch} <- recover(context) do
       Supervisor.start_link(
         __MODULE__.RuntimeSupervisor,
         {context, Application.get_env(:mf_exam, :sidecar), epoch}
@@ -194,14 +191,7 @@ defmodule MedFabric.Exam.Application do
     end
   end
 
-  def background(context \\ Exam.context(), sidecar \\ nil) do
-    preview =
-      if is_nil(sidecar),
-        do: [],
-        else: [
-          %{id: :preview, type: :supervisor, start: {__MODULE__, :preview, [context, sidecar]}}
-        ]
-
+  def background(context \\ Exam.context()) do
     Supervisor.start_link(
       [
         {AcquisitionExpiry, context},
@@ -213,7 +203,7 @@ defmodule MedFabric.Exam.Application do
           shutdown: 90_000,
           start: {__MODULE__, :settlement, [context]}
         }
-      ] ++ preview,
+      ],
       strategy: :one_for_one
     )
   end

@@ -42,6 +42,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
          rows: acquisition_rows(enc, actor, []),
          bands: %{},
          opened_evidence: %{},
+         evidence_admission: nil,
          gain_request: AcquisitionSessions.nonce(),
          message: nil
        )}
@@ -63,10 +64,18 @@ defmodule MedFabric.ExamWeb.DeviceLive do
        ) do
       Process.send_after(self(), :refresh, 1000)
 
-      {:noreply,
-       assign(s, :rows, acquisition_rows(s.assigns.enc, s.assigns.actor, s.assigns.rows))}
+      rows = acquisition_rows(s.assigns.enc, s.assigns.actor, s.assigns.rows)
+
+      s =
+        if Enum.all?(Map.keys(s.assigns.opened_evidence), fn {id, digest} ->
+             Enum.any?(rows, &(&1.id == id and &1.digest == digest))
+           end),
+          do: s,
+          else: close_evidence(s)
+
+      {:noreply, assign(s, :rows, rows)}
     else
-      {:noreply, redirect(s, to: "/")}
+      {:noreply, redirect(close_evidence(s), to: "/")}
     end
   end
 
@@ -87,7 +96,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
          s.assigns.actor,
          :clinician,
          :read
-       ), do: event(event, params, s), else: {:noreply, redirect(s, to: "/")}
+       ), do: event(event, params, s), else: {:noreply, redirect(close_evidence(s), to: "/")}
   end
 
   defp event("grant", p, s) do
@@ -110,43 +119,61 @@ defmodule MedFabric.ExamWeb.DeviceLive do
   end
 
   defp event("open-evidence", %{"id" => id}, s) do
+    # Only one full evidence value may be retained by this owner. The root
+    # monitors the LiveView and keeps its charge until close or process exit.
+    s = close_evidence(s)
+    context = Exam.context()
+
     with %{digest: digest} when is_binary(digest) <- Enum.find(s.assigns.rows, &(&1.id == id)),
-         {:ok, manifest} <-
-           AcquisitionManifest.promoted(
-             Exam.context(),
-             s.assigns.enc,
-             id,
-             s.assigns.actor,
-             digest,
+         {:ok, admission} <- AcquisitionWorkflow.acquire_read_admission(context) do
+      case AcquisitionManifest.promoted(
+             context, s.assigns.enc, id, s.assigns.actor, digest,
              AcquisitionSessions.manifest_body_limit()
            ) do
-      {:noreply, assign(s, opened_evidence: %{{id, digest} => manifest}, message: nil)}
+        {:ok, manifest} ->
+          {:noreply,
+           assign(s, opened_evidence: %{{id, digest} => manifest},
+             evidence_admission: admission, message: nil)}
+
+        _ ->
+          AcquisitionWorkflow.release_read_admission(admission)
+          {:noreply, assign(s, message: "Evidence unavailable")}
+      end
     else
-      _ -> {:noreply, assign(s, opened_evidence: %{}, message: "Evidence unavailable")}
+      _ -> {:noreply, assign(s, message: "Evidence unavailable or busy")}
     end
   end
 
-  defp event("close-evidence", _, s), do: {:noreply, assign(s, :opened_evidence, %{})}
+  defp close_evidence(s) do
+    AcquisitionWorkflow.release_read_admission(s.assigns.evidence_admission)
+    assign(s, opened_evidence: %{}, evidence_admission: nil)
+  end
+
+  defp event("close-evidence", _, s), do: {:noreply, close_evidence(s)}
 
   defp event("band", %{"acquisition_id" => id, "sample" => sample}, s) do
     result =
       with {:ok, index} <- Review.counter(sample),
            row when not is_nil(row) <- Enum.find(s.assigns.rows, &(&1.id == id)),
-           true <- is_binary(row.digest) and row.profile == "paired_exam",
-           {:ok, manifest} <-
-             AcquisitionManifest.promoted(
-               Exam.context(),
-               s.assigns.enc,
-               id,
-               s.assigns.actor,
-               row.digest,
-               AcquisitionSessions.manifest_body_limit()
-             ) do
-        AcquisitionWorkflow.band(manifest, index)
+           true <- is_binary(row.digest) and row.profile == "paired_exam" do
+        case s.assigns.opened_evidence[{id, row.digest}] do
+          nil ->
+            AcquisitionWorkflow.with_read_admission(Exam.context(), fn ->
+              with {:ok, manifest} <-
+                     AcquisitionManifest.promoted(
+                       Exam.context(), s.assigns.enc, id, s.assigns.actor, row.digest,
+                       AcquisitionSessions.manifest_body_limit()
+                     ),
+                   do: AcquisitionWorkflow.band(manifest, index)
+            end)
+
+          manifest -> AcquisitionWorkflow.band(manifest, index)
+        end
       else
         _ -> :unavailable
       end
 
+    result = if match?({:error, _}, result), do: :unavailable, else: result
     {:noreply, assign(s, :bands, Map.put(s.assigns.bands, id, result))}
   end
 

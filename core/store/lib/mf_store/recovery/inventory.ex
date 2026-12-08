@@ -76,19 +76,33 @@ defmodule MedFabric.Store.Recovery.Inventory do
     case result do
       {:ok, digest} ->
         # Hard-link publication is no-replace; never overwrite a prior cut.
-        with :ok <- Elixir.File.ln(temp, target),
-             :ok <- File.sync_directory(Path.dirname(target)),
-             :ok <- Elixir.File.rm(temp),
-             :ok <- File.sync_directory(Path.dirname(target)) do
-          {:ok, digest}
-        else
-          # A link or directory sync could already have taken effect. Keep
-          # all evidence and report uncertainty, never an invented success.
+        case Elixir.File.ln(temp, target) do
+          :ok -> finish_publication(temp, target, digest)
+
+          {:error, :eexist} ->
+            case compare(target, producer) do
+              {:ok, ^digest} -> finish_publication(temp, target, digest)
+              {:ok, _} -> {:error, :inventory_publication_conflict}
+              {:error, reason} when reason in [:inventory_frame_mismatch, :inventory_trailing_data] ->
+                {:error, :inventory_publication_conflict}
+              _ -> {:error, :inventory_publication_unknown}
+            end
+
           _ -> {:error, :inventory_publication_unknown}
         end
 
       error ->
         error
+    end
+  end
+
+  defp finish_publication(temp, target, digest) do
+    with :ok <- File.sync_directory(Path.dirname(target)),
+         :ok <- Elixir.File.rm(temp),
+         :ok <- File.sync_directory(Path.dirname(target)) do
+      {:ok, digest}
+    else
+      _ -> {:error, :inventory_publication_unknown}
     end
   end
 
@@ -165,6 +179,7 @@ defmodule MedFabric.Store.Recovery.Inventory do
   defp exact_io(fd, :read, bytes) do
     case :file.read(fd, byte_size(bytes)) do
       {:ok, ^bytes} -> :ok
+      {:error, reason} -> {:error, {:read_failed, reason}}
       _ -> {:error, :inventory_frame_mismatch}
     end
   end
@@ -172,7 +187,11 @@ defmodule MedFabric.Store.Recovery.Inventory do
   defp finish(_, :write), do: :ok
 
   defp finish(fd, :read) do
-    if :file.read(fd, 1) == :eof, do: :ok, else: {:error, :inventory_trailing_data}
+    case :file.read(fd, 1) do
+      :eof -> :ok
+      {:error, reason} -> {:error, {:read_failed, reason}}
+      _ -> {:error, :inventory_trailing_data}
+    end
   end
 
   defp checked_file(fd, fun) do

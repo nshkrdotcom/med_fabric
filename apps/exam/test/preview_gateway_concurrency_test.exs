@@ -5,6 +5,16 @@ defmodule MedFabric.Exam.PreviewGatewayConcurrencyTest do
   alias MedFabric.Exam.PreviewGateway, as: Gateway
   alias MedFabric.SourceBarrier, as: Barrier
 
+  test "stale feed result and timer cannot retire or release a newer frame" do
+    pid = self()
+    token = make_ref()
+    version = make_ref()
+    worker = %{token: token, version: version, retired: false, timer: make_ref()}
+    state = %{workers: %{pid => worker}}
+    assert {:noreply, ^state} = Gateway.handle_info({:feed_done, pid, token, make_ref(), :ok}, state)
+    assert {:noreply, ^state} = Gateway.handle_info({:feed_deadline, pid, token, make_ref()}, state)
+  end
+
   for disposition <- [:resume, :kill] do
     test "retired source rejects publisher after membership lookup: #{disposition}" do
       path = gateway_source()

@@ -2,6 +2,14 @@
 
 ## [0.6.1] - 2026-12-06
 
+- Fence duplicate settlement results, retain partial-open writer ownership and
+  run structural recovery on runtime startup. Bound allocation admission by
+  the original cutoff and scope scrub/review evidence reads.
+- Carry verified sealed-layout evidence into manifest reconstruction; require
+  native backup proof before offline restore authorization. Preserve exact
+  inventory publication retry and reject incomplete FHIR responses.
+- Move preview authority lookup out of the gateway and attempt both handheld
+  cleanup obligations before reconnect.
 - Separate checked settlement retirement from SQL finish reconciliation; bind
   operator rearm to the exact session and deployment.
 - Prepare the coordinated six-package release and align SDK requirements.

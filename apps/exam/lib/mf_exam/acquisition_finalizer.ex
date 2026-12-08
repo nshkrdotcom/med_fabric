@@ -22,7 +22,7 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
     jobs =
       Map.new(s.jobs, fn {ref, job} ->
         if job.pid == pid and job.id == id and job.token == token and
-             not Map.get(job, :retired, false),
+             is_nil(job.result) and not Map.get(job, :retired, false),
            do: {ref, %{job | result: result}},
            else: {ref, job}
       end)
@@ -147,7 +147,9 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
   end
 
   defp keep_job(ref, job, acc, now) do
-    if now >= job.retire_by, do: System.halt(1), else: Map.put(acc, ref, job)
+    if max(now, System.monotonic_time(:millisecond)) >= job.retire_by,
+      do: System.halt(1),
+      else: Map.put(acc, ref, job)
   end
 
   defp verify_clean(%{verified_clean: true} = s), do: s

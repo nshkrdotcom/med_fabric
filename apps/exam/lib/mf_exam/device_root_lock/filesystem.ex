@@ -5,11 +5,14 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
 
   # Charge allocated chunk blocks plus every retained directory entry.
   # Measurement never deletes evidence to manufacture quota headroom.
-  def allocation(root) do
-    with {output, 0} <-
+  def allocation(root, deadline) do
+    with :ok <- before_deadline(deadline),
+         {output, 0} <-
            System.cmd("du", ["--summarize", "--block-size=1", "--", root], stderr_to_stdout: true),
+         :ok <- before_deadline(deadline),
          {bytes, _} <- Integer.parse(output),
-         {:ok, entries} <- entry_count(root, 4_000_000) do
+         {:ok, entries} <- entry_count(root, 4_000_000, deadline),
+         :ok <- before_deadline(deadline) do
       {:ok, bytes, entries}
     else
       {:error, _} = error -> error
@@ -17,40 +20,36 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
     end
   end
 
-  defp entry_count(path, remaining) when remaining > 0 do
-    case File.lstat(path) do
-      {:ok, %{type: :directory}} ->
-        count_directory(path, remaining)
+  defp before_deadline(deadline) do
+    if System.monotonic_time(:millisecond) < deadline,
+      do: :ok,
+      else: {:error, :admission_expired}
+  end
 
-      {:ok, %{type: :regular}} ->
-        {:ok, 1}
-
-      {:error, reason} ->
-        {:error, {:read_failed, reason}}
-
-      _ ->
-        {:error, :untrusted_artifact_inventory}
+  defp entry_count(path, remaining, deadline) when remaining > 0 do
+    with :ok <- before_deadline(deadline) do
+      case File.lstat(path) do
+        {:ok, %{type: :directory}} -> count_directory(path, remaining, deadline)
+        {:ok, %{type: :regular}} -> {:ok, 1}
+        {:error, reason} -> {:error, {:read_failed, reason}}
+        _ -> {:error, :untrusted_artifact_inventory}
+      end
     end
   end
 
-  defp entry_count(_, _), do: {:error, :root_entry_capacity}
+  defp entry_count(_, _, _), do: {:error, :root_entry_capacity}
 
-  defp count_directory(path, remaining) do
-    case File.ls(path) do
-      {:ok, names} ->
-        Enum.reduce_while(names, {:ok, 1}, fn name, {:ok, total} ->
-          count_child(Path.join(path, name), remaining, total)
-        end)
-
-      {:error, reason} ->
-        {:error, {:read_failed, reason}}
-    end
-  end
-
-  defp count_child(path, remaining, total) do
-    case entry_count(path, remaining - total) do
-      {:ok, n} -> {:cont, {:ok, total + n}}
-      error -> {:halt, error}
+  defp count_directory(path, remaining, deadline) do
+    with :ok <- before_deadline(deadline), {:ok, names} <- File.ls(path) do
+      Enum.reduce_while(names, {:ok, 1}, fn name, {:ok, total} ->
+        case entry_count(Path.join(path, name), remaining - total, deadline) do
+          {:ok, n} -> {:cont, {:ok, total + n}}
+          error -> {:halt, error}
+        end
+      end)
+    else
+      {:error, :admission_expired} = error -> error
+      {:error, reason} -> {:error, {:read_failed, reason}}
     end
   end
 

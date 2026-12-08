@@ -525,6 +525,11 @@ defmodule MedFabric.Handheld.Session do
         reconnect(config, sources, spool, monitor, hub, state, {:retry, failure})
     end
   catch
+    :throw, :connection_retirement_unconfirmed ->
+      :ets.delete(hub, :authority)
+      :ets.insert(hub, {:stop, true})
+      {:error, :connection_retirement_unconfirmed}
+
     :exit, reason ->
       Diagnostics.warning("connection_exit", reason, __STACKTRACE__)
       :ets.delete(hub, :authority)
@@ -703,8 +708,7 @@ defmodule MedFabric.Handheld.Session do
         end
       after
         :ets.delete(hub, :authority)
-        invalidate_spools(spool, admission["binding"])
-        Supervisor.stop(uploads)
+        retire_connection!(spool, admission["binding"], uploads)
       end
     end
   end
@@ -1143,8 +1147,26 @@ defmodule MedFabric.Handheld.Session do
     end
   end
 
-  defp invalidate_spools(spools, binding),
-    do: Enum.each(spools, fn {_, pid} -> Spool.invalidate(pid, binding) end)
+  defp invalidate_spools(spools, binding) do
+    results = Enum.map(spools, fn {_, pid} -> checked_cleanup(fn -> Spool.invalidate(pid, binding) end) end)
+    if Enum.all?(results, &(&1 == :ok)), do: :ok, else: throw(:connection_retirement_unconfirmed)
+  end
+
+  defp retire_connection!(spools, binding, uploads) do
+    invalidated = checked_cleanup(fn -> invalidate_spools(spools, binding) end)
+    stopped = checked_cleanup(fn -> Supervisor.stop(uploads) end)
+
+    unless invalidated == :ok and stopped == :ok and not Process.alive?(uploads),
+      do: throw(:connection_retirement_unconfirmed)
+  end
+
+  defp checked_cleanup(fun) do
+    fun.()
+  rescue
+    _ -> :unknown
+  catch
+    _, _ -> :unknown
+  end
 
   defp stop_capture(hub) do
     :ets.insert(hub, [{:stop, true}, {:finalization_only, true}])

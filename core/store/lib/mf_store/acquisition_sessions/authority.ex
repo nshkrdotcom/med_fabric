@@ -48,7 +48,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
     :ok
   end
 
-  def scoped(db, bind, fun, mode \\ :share) do
+  def scoped(db, bind, fun, mode \\ :share, opts \\ []) do
     S.write(
       db,
       fn tx ->
@@ -56,7 +56,8 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
         snapshot = snapshot!(tx, bind.id, mode)
         remaining = authorize_binding!(tx, bind, snapshot, mode)
         fun.(tx, Map.put(snapshot, :authority_ms, remaining))
-      end
+      end,
+      opts
     )
   end
 
@@ -67,7 +68,7 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
 
   def status_scoped(db, bind, fun), do: status_scoped(db, bind, fun, :share)
 
-  def status_scoped(db, bind, fun, mode) do
+  def status_scoped(db, bind, fun, mode, opts \\ []) do
     S.write(
       db,
       fn tx ->
@@ -88,7 +89,8 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
         end
 
         fun.(tx, s)
-      end
+      end,
+      opts
     )
   end
 
@@ -283,13 +285,14 @@ defmodule MedFabric.Store.AcquisitionSessions.Authority do
     end
   end
 
-  def heartbeat(db, bind, nonce) do
+  def heartbeat(db, bind, nonce, opts \\ []) do
     if S.identifier?(nonce) do
       scoped(
         db,
         bind,
         fn tx, s -> renew(tx, s, nonce) end,
-        :heartbeat
+        :heartbeat,
+        opts
       )
     else
       {:error, :invalid_nonce}

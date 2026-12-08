@@ -46,6 +46,17 @@ defmodule MedFabric.Exam.PlaybackAdmissionTest do
     GenServer.stop(owner)
   end
 
+  test "expired allocation requests cannot create a resource charge or job", %{root: root} do
+    {:ok, owner} = start_owner(root)
+    cutoff = now() - 1
+    assert {:error, :admission_expired} =
+             DeviceRootLock.reserve_attempt(owner, "capture", "fence", 1, 1, :capture, cutoff)
+    assert {:error, :admission_expired} = DeviceRootLock.verification_slot(owner, "job", cutoff)
+    assert :sys.get_state(owner).resources == %{}
+    assert :sys.get_state(owner).jobs == %{}
+    GenServer.stop(owner)
+  end
+
   test "capture headroom is charged at equality and one byte below", %{root: root} do
     for {bytes, second} <- [{4 * @unit, :ok}, {4 * @unit - 1, {:error, :playback_busy}}] do
       dir = Path.join(root, Integer.to_string(bytes))

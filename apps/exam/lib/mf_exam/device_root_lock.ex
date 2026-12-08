@@ -48,7 +48,6 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def reconciled(pid), do: GenServer.call(pid, :reconciled, 5_000)
   def reconciled(pid, epoch), do: GenServer.call(pid, {:reconciled, epoch}, 5_000)
   def reset_for_recovery(pid), do: GenServer.call(pid, :reset_for_recovery, 5_000)
-  def runtime_epoch(pid), do: GenServer.call(pid, :runtime_epoch, 5_000)
 
   def bind_runtime(pid, epoch, runtime),
     do: GenServer.call(pid, {:bind_runtime, epoch, runtime}, 5_000)
@@ -376,7 +375,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def handle_call(
         {:reserve_resources, id, fence, bytes, entries, token, epoch, disk_bytes, disk_entries,
-         purpose},
+         purpose, deadline},
         {owner, _},
         s
       ) do
@@ -394,9 +393,11 @@ defmodule MedFabric.Exam.DeviceRootLock do
       purpose: purpose
     }
 
-    if runtime_admission?(s, owner),
-      do: reply_reserve_resources(s, owner, request),
-      else: {:reply, {:error, :runtime_fenced}, s}
+    cond do
+      System.monotonic_time(:millisecond) >= deadline -> {:reply, {:error, :admission_expired}, s}
+      runtime_admission?(s, owner) -> reply_reserve_resources(s, owner, request)
+      true -> {:reply, {:error, :runtime_fenced}, s}
+    end
   end
 
   def handle_call({:resources_quiescent, fence, outcome}, {owner, _}, s)
@@ -421,16 +422,18 @@ defmodule MedFabric.Exam.DeviceRootLock do
     end
   end
 
-  def handle_call({:verification_slot, id, token, epoch, disk_bytes, disk_entries}, {owner, _}, s) do
+  def handle_call({:verification_slot, id, token, epoch, disk_bytes, disk_entries, deadline}, {owner, _}, s) do
     assert_root_trusted!(s)
 
     prior = s.jobs[id]
     alive = not is_nil(prior) and Process.alive?(prior.owner)
 
     result =
-      if runtime_admission?(s, owner),
-        do: Ledger.verification(s, id, token, epoch, disk_bytes, disk_entries, alive),
-        else: {:error, :runtime_fenced}
+      cond do
+        System.monotonic_time(:millisecond) >= deadline -> {:error, :admission_expired}
+        runtime_admission?(s, owner) -> Ledger.verification(s, id, token, epoch, disk_bytes, disk_entries, alive)
+        true -> {:error, :runtime_fenced}
+      end
 
     case result do
       :ok ->
@@ -642,14 +645,6 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   def handle_call(:reconciled, _, s), do: {:reply, {:error, :recovery_epoch_required}, s}
-
-  def handle_call(:runtime_epoch, {owner, _}, %{creator: owner} = s) do
-    if s.runtime != nil, do: System.halt(1)
-
-    if s.reconciled and dependencies_live?(s),
-      do: {:reply, {:ok, s.token}, s},
-      else: {:reply, {:error, :runtime_fenced}, s}
-  end
 
   def handle_call({:bind_runtime, epoch, pid}, {pid, _}, s) do
     assert_root_trusted!(s)
@@ -1004,10 +999,19 @@ defmodule MedFabric.Exam.DeviceRootLock do
   def handle_call({:release, key}, {pid, _}, s) do
     case s.gates[key] do
       %{owner: ^pid, ref: ref, poisoned: false} ->
-        Process.demonitor(ref, [:flush])
-        if opening = s.openings[key], do: Process.demonitor(opening.ref, [:flush])
-        next = %{s | gates: Map.delete(s.gates, key), openings: Map.delete(s.openings, key)}
-        {:reply, :ok, next}
+        {id, name} = key
+        path = Path.join([s.root, "acquisitions-v4", MedEx.Serialization.sha256(id), name])
+
+        if Enum.any?(s.scopes, fn {_, scope} ->
+             scope.path == path or String.starts_with?(scope.path, path <> "/")
+           end) do
+          {:reply, {:error, :gate_cleanup_unknown}, s}
+        else
+          Process.demonitor(ref, [:flush])
+          if opening = s.openings[key], do: Process.demonitor(opening.ref, [:flush])
+          next = %{s | gates: Map.delete(s.gates, key), openings: Map.delete(s.openings, key)}
+          {:reply, :ok, next}
+        end
 
       _ ->
         {:reply, {:error, :gate_owner_required}, s}
@@ -1247,41 +1251,51 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   def rearm_eligible(pid, id), do: GenServer.call(pid, {:rearm_eligible, id}, 1_000)
 
-  def reserve_attempt(pid, id, fence, bytes, entries, purpose \\ :capture) do
-    reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, 2)
+  def reserve_attempt(pid, id, fence, bytes, entries, purpose \\ :capture,
+        deadline \\ System.monotonic_time(:millisecond) + 300_000) do
+    reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, deadline, 2)
   end
 
-  defp reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, retries) do
+  defp reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, deadline, retries) do
     result =
-      with {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, 1_000),
-           {:ok, allocated, count} <- Filesystem.allocation(root),
-           do:
-             GenServer.call(
-               pid,
-               {:reserve_resources, id, fence, bytes, entries, token, epoch, allocated, count,
-                purpose},
-               1_000
-             )
+      with {:ok, timeout} <- allocation_budget(deadline),
+           {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, timeout),
+           {:ok, allocated, count} <- Filesystem.allocation(root, deadline),
+           {:ok, timeout} <- allocation_budget(deadline) do
+        GenServer.call(pid, {:reserve_resources, id, fence, bytes, entries, token, epoch,
+          allocated, count, purpose, deadline}, timeout)
+      end
 
     if Ledger.remeasure?(result, retries),
-      do: reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, retries - 1),
+      do: reserve_attempt_measured(pid, id, fence, bytes, entries, purpose, deadline, retries - 1),
       else: result
   end
 
   def attempt_quiescent(pid, fence, outcome \\ :completed),
     do: GenServer.call(pid, {:resources_quiescent, fence, outcome}, 5_000)
 
-  def verification_slot(pid, id), do: verification_slot_measured(pid, id, 2)
+  def verification_slot(pid, id, deadline \\ System.monotonic_time(:millisecond) + 300_000),
+    do: verification_slot_measured(pid, id, deadline, 2)
 
-  defp verification_slot_measured(pid, id, retries) do
+  defp verification_slot_measured(pid, id, deadline, retries) do
     result =
-      with {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, 1_000),
-           {:ok, bytes, entries} <- Filesystem.allocation(root),
-           do: GenServer.call(pid, {:verification_slot, id, token, epoch, bytes, entries}, 1_000)
+      with {:ok, timeout} <- allocation_budget(deadline),
+           {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, timeout),
+           {:ok, bytes, entries} <- Filesystem.allocation(root, deadline),
+           {:ok, timeout} <- allocation_budget(deadline) do
+        GenServer.call(pid, {:verification_slot, id, token, epoch, bytes, entries, deadline}, timeout)
+      end
 
     if Ledger.remeasure?(result, retries),
-      do: verification_slot_measured(pid, id, retries - 1),
+      do: verification_slot_measured(pid, id, deadline, retries - 1),
       else: result
+  end
+
+  defp allocation_budget(deadline) do
+    case deadline - System.monotonic_time(:millisecond) do
+      remaining when remaining > 0 -> {:ok, min(1_000, remaining)}
+      _ -> {:error, :admission_expired}
+    end
   end
 
   def verification_done(pid, id), do: GenServer.call(pid, {:verification_done, id}, 1_000)

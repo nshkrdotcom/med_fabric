@@ -223,35 +223,55 @@ defmodule MedFabric.Interop.FhirClient do
   end
 
   defp monitored_request(uri, opts, request_opts, cutoff) do
-    parent = self()
-    tag = make_ref()
+    tag = :erlang.alias()
 
     {pid, monitor} =
       spawn_monitor(fn ->
-        send(parent, {tag, request_with_budget(uri, opts, request_opts, cutoff)})
+        send(tag, {tag, request_with_budget(uri, opts, request_opts, cutoff)})
       end)
 
-    receive do
-      {^tag, result} ->
-        Process.demonitor(monitor, [:flush])
+    try do
+      receive do
+        {^tag, result} ->
+          receive do
+            {:DOWN, ^monitor, :process, ^pid, :normal} ->
+              if System.monotonic_time(:millisecond) < cutoff,
+                do: result,
+                else: {:error, :transport_unknown}
 
-        if System.monotonic_time(:millisecond) < cutoff,
-          do: result,
-          else: {:error, :transport_unknown}
+            {:DOWN, ^monitor, :process, ^pid, _} ->
+              {:error, :transport_unknown}
+          after
+            max(0, cutoff - System.monotonic_time(:millisecond)) ->
+              retire_request(pid, monitor)
+              {:error, :transport_unknown}
+          end
 
-      {:DOWN, ^monitor, :process, ^pid, _} ->
-        {:error, :transport_unknown}
+        {:DOWN, ^monitor, :process, ^pid, _} ->
+          {:error, :transport_unknown}
+      after
+        max(0, cutoff - System.monotonic_time(:millisecond)) ->
+          retire_request(pid, monitor)
+          {:error, :transport_unknown}
+      end
     after
-      max(0, cutoff - System.monotonic_time(:millisecond)) ->
-        Process.exit(pid, :kill)
+      :erlang.unalias(tag)
+      Process.demonitor(monitor, [:flush])
+      receive do
+        {^tag, _} -> :ok
+      after
+        0 -> :ok
+      end
+    end
+  end
 
-        receive do
-          {:DOWN, ^monitor, :process, ^pid, _} -> :ok
-        after
-          1_000 -> Process.demonitor(monitor, [:flush])
-        end
+  defp retire_request(pid, monitor) do
+    Process.exit(pid, :kill)
 
-        {:error, :transport_unknown}
+    receive do
+      {:DOWN, ^monitor, :process, ^pid, _} -> :ok
+    after
+      1_000 -> :unknown
     end
   end
 
@@ -274,7 +294,7 @@ defmodule MedFabric.Interop.FhirClient do
         into: fn event, pair ->
           if System.monotonic_time(:millisecond) < cutoff,
             do: bounded_body(event, pair),
-            else: {:halt, pair}
+            else: abort_body(pair)
         end
       )
       |> Req.merge(Keyword.take(opts, [:adapter]))
@@ -303,10 +323,12 @@ defmodule MedFabric.Interop.FhirClient do
 
     if byte_size(body) + byte_size(data) <= @max_body,
       do: {:cont, {request, %{response | body: body <> data}}},
-      else: {:halt, {request, %{response | status: 502, body: ""}}}
+      else: abort_body({request, response})
   end
 
   defp bounded_body(_, pair), do: {:cont, pair}
+
+  defp abort_body({request, response}), do: {:halt, {request, %{response | body: :aborted}}}
 
   defp decode_response({:ok, %{body: bytes} = response})
        when is_binary(bytes) and byte_size(bytes) <= @max_body do

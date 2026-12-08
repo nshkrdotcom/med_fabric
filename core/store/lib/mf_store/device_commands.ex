@@ -130,7 +130,7 @@ defmodule MedFabric.Store.DeviceCommands do
     S.fact(tx, id, "command_requested", Map.put(request, "fingerprint", fingerprint))
   end
 
-  def poll(db, bind, nonce) do
+  def poll(db, bind, nonce, opts \\ []) do
     S.scoped(
       db,
       bind,
@@ -157,7 +157,8 @@ defmodule MedFabric.Store.DeviceCommands do
             base
         end
       end,
-      :update
+      :update,
+      opts
     )
   end
 

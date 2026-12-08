@@ -8,6 +8,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   alias MedFabric.Exam.{
     AcquisitionIngress,
     AcquisitionManifest,
+    AcquisitionWorkflow,
     Context,
     DeviceRootLock,
     LogPrivacy
@@ -101,7 +102,9 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   end
 
   defp reconcile_startup_attempts(context, catalog) do
-    Enum.reduce_while(catalog.acquisitions, :ok, fn acquisition, :ok ->
+    catalog.acquisitions
+    |> Enum.reject(&(&1.state == "sealed"))
+    |> Enum.reduce_while(:ok, fn acquisition, :ok ->
       result =
         Enum.reduce_while(Enum.sort(acquisition.descriptors), :ok, fn {name, descriptor}, :ok ->
           reconcile_startup_stream(context, acquisition, name, descriptor, catalog.attempts)
@@ -132,22 +135,6 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
            end),
          {:ok, _} <- AcquisitionIngress.recover_previous(context, id, name, spec, attempts),
          do: :ok
-  end
-
-  defp startup_stream_prefix(context, %{state: "sealed"}, _name, spec, entries) do
-    case try_s1_sealed_stream(context, spec, entries) do
-      :ok ->
-        :ok
-
-      :ineligible ->
-        case prefixes(context, entries) do
-          {:ok, _} -> :ok
-          error -> error
-        end
-
-      {:error, _} = error ->
-        error
-    end
   end
 
   defp startup_stream_prefix(context, _acquisition, _name, _spec, entries) do
@@ -184,7 +171,8 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
            Storage.read_verified_index(dir, digest, expected, 268_435_456) do
       if verified_index.index.predecessor == nil and
            verified_index.index.terminal in [:finished, :interrupted] do
-        Storage.inspect_sealed_layout(dir, verified_index, known, context.root_owner)
+        with :ok <- Storage.inspect_sealed_layout(dir, verified_index, known, context.root_owner),
+             do: {:ok, {verified_index, known}}
       else
         :ineligible
       end
@@ -218,6 +206,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
            :ok <- unpublished_preparation(dir) do
         {:cont, :ok}
       else
+        {:ok, _} -> {:halt, {:error, :unaccounted_artifact_prefix}}
         error -> {:halt, error}
       end
     end)
@@ -227,53 +216,77 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     frozen = Map.new(catalog.frozen, &{&1.acquisition, &1})
     sealed_ids = MapSet.new(for a <- catalog.acquisitions, a.state == "sealed", do: a.id)
 
-    with :ok <- verify_frozen_digests(catalog.frozen) do
+    with true <- MapSet.subset?(sealed_ids, MapSet.new(Map.keys(installed))),
+         :ok <- verify_frozen_digests(catalog.frozen) do
       verify_entries(installed, fn entry ->
         verify_startup_entry(context, catalog, frozen, sealed_ids, entry)
       end)
+    else
+      false -> {:error, :unaccounted_manifest}
+      error -> error
     end
   end
 
   defp verify_startup_entry(context, catalog, frozen, sealed_ids, {id, bytes}) do
-    if MapSet.member?(sealed_ids, id) and s1_eligible_acquisition?(catalog, id) do
-      verify_s1_promoted_manifest(frozen[id], bytes)
+    if MapSet.member?(sealed_ids, id) do
+      acquisition = Enum.find(catalog.acquisitions, &(&1.id == id))
+      attempts = Enum.filter(catalog.attempts, &(&1.acquisition == id))
+
+      with {:ok, held} <- gates(context, %{acquisitions: [acquisition]}) do
+        result =
+          case sealed_layout_proof(context, acquisition, attempts) do
+            {:ok, proofs} ->
+              verify_frozen_manifest(context, frozen, {id, bytes}, {:layout, proofs})
+
+            :ineligible ->
+              with {:ok, _} <- prefixes(context, attempts),
+                   do: verify_frozen_manifest(context, frozen, {id, bytes})
+
+            {:error, _} = error ->
+              error
+          end
+
+        case unwind_gates(context, held, read_gate_release?(if(result == :ok, do: {:ok, :verified}, else: result))) do
+          :ok -> result
+          error -> error
+        end
+      end
     else
       verify_frozen_manifest(context, frozen, {id, bytes})
     end
   end
 
-  defp s1_eligible_acquisition?(catalog, id) do
-    attempts = Enum.filter(catalog.attempts, &(&1.acquisition == id and not is_nil(&1.receipt)))
+  defp sealed_layout_proof(_context, %{descriptors: descriptors}, _attempts)
+       when map_size(descriptors) == 0,
+       do: :ineligible
 
-    by_stream = Enum.group_by(attempts, & &1.stream)
+  defp sealed_layout_proof(context, acquisition, attempts) do
+    Enum.reduce_while(Enum.sort(acquisition.descriptors), {:ok, %{}}, fn {name, descriptor}, status ->
+      entries = Enum.filter(attempts, &(&1.stream == name))
 
-    Enum.all?(by_stream, fn
-      {_, [%{state: "terminal", index_digest: d}]} when is_binary(d) -> true
-      _ -> false
+      result =
+        with {:ok, spec} <- Serialization.stream_spec(descriptor),
+             do: try_s1_sealed_stream(context, spec, entries)
+
+      case {status, result} do
+        {{:ok, proofs}, {:ok, proof}} -> {:cont, {:ok, Map.put(proofs, name, proof)}}
+        {_, :ineligible} -> {:cont, :ineligible}
+        {:ineligible, {:ok, _}} -> {:cont, :ineligible}
+        {_, {:error, _} = error} -> {:halt, error}
+        _ -> {:halt, {:error, :unaccounted_artifact_prefix}}
+      end
     end)
-  end
-
-  defp verify_s1_promoted_manifest(nil, _bytes), do: {:error, :frozen_manifest_mismatch}
-
-  defp verify_s1_promoted_manifest(entry, bytes) do
-    with {:ok, manifest} <-
-           CanonicalJSON.decode_evidence(bytes, CanonicalJSON.limits(67_108_864, 32_000_000)),
-         true <- CanonicalJSON.encode(manifest) == bytes,
-         true <-
-           manifest["schema"] == "medfabric.acquisition-manifest.v4" and
-             manifest["acquisition"] == entry.acquisition and
-             manifest["freeze_id"] == entry.freeze_id and
-             manifest["frozen_digest"] == entry.digest and
-             Serialization.sha256(entry.bytes) == entry.digest do
-      :ok
-    else
-      {:error, :mej1_capacity} = error -> error
-      _ -> {:error, :frozen_manifest_mismatch}
-    end
   end
 
   @doc "Bounded post-readiness async read-only scrub of one sealed acquisition page."
   def scrub_next(context, cursor) do
+    case AcquisitionWorkflow.with_read_admission(context, fn -> scrub_admitted(context, cursor) end) do
+      {:error, reason} -> {:transient, reason}
+      result -> result
+    end
+  end
+
+  defp scrub_admitted(context, cursor) do
     case Recovery.artifact_catalog_page(Context.reads(context), :startup, cursor) do
       {:ok, :end} ->
         :end
@@ -282,7 +295,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
         if Enum.all?(catalog.acquisitions, &(&1.state == "sealed")) do
           scrub_catalog_page(context, key, catalog)
         else
-          {:next, key, :skipped}
+          {:next, key, :ineligible}
         end
 
       {:ok, _} ->
@@ -331,6 +344,9 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
               :untrusted_preparation
             ],
        do: {:contradiction, reason}
+
+  defp classify_scrub_error(key, {:read_failed, _} = reason),
+    do: {:next, key, {:refused, reason}}
 
   defp classify_scrub_error(_key, reason), do: {:transient, reason}
 
@@ -532,13 +548,13 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     end)
   end
 
-  defp verify_frozen_manifest(context, frozen, {id, bytes}) do
+  defp verify_frozen_manifest(context, frozen, {id, bytes}, operation \\ :read) do
     case frozen[id] do
       nil ->
         {:error, :frozen_manifest_mismatch}
 
       entry ->
-        case AcquisitionManifest.verify_candidate(context, entry, bytes) do
+        case AcquisitionManifest.verify_candidate(context, entry, bytes, operation) do
           :ok -> :ok
           {:error, :unaccounted_manifest} -> {:error, :frozen_manifest_mismatch}
           {:error, _} = error -> error

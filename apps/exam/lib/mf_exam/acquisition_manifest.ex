@@ -58,7 +58,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   def run(context, id, run_id, deadline) do
     with :ok <- before_deadline(deadline),
          :ok <- confirm_armed_run(context, id, run_id),
-         :ok <- DeviceRootLock.verification_slot(context.root_owner, id) do
+         :ok <- DeviceRootLock.verification_slot(context.root_owner, id, deadline) do
       finish_verification_slot(context, id, run_admitted(context, id, run_id, deadline))
     else
       {:error, _} = error -> {:not_started, error}
@@ -345,7 +345,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
              attempt.fence,
              536_870_912,
              120_000,
-             {:settlement, name}
+             {:settlement, name},
+             deadline
            ) do
       # From this boundary any exit/timeout may have admitted a physical owner.
       settle_reserved(context, id, name, spec, prefix, attempt, deadline)
@@ -495,6 +496,9 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         {:error, :chunk_changed} ->
           {:retired_effect, key, {:error, {:retired_unknown, :chunk_changed}}}
 
+        {:error, {:retired_unknown, _}} = error ->
+          {:retired_effect, key, error}
+
         error ->
           {:unproved, error}
       end
@@ -626,26 +630,25 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          {:ok, known} <- Receipt.parse(latest["receipt"]),
          remaining = deadline - System.monotonic_time(:millisecond),
          :ok <- before_deadline(deadline),
-         {:ok, prefix} <-
-           verify_terminal(operation, attempt_dir(context, id, name, latest["fence"]),
+         {:ok, {terminal_index, index_digest}} <-
+           verified_terminal_index(operation, attempt_dir(context, id, name, latest["fence"]),
              stream: spec,
              fence: latest["fence"],
              known_receipt: known,
              root_owner: context.root_owner,
              timeout: remaining
            ),
-         true <- prefix.sealed and Receipt.exact_prefix?(known, prefix.receipt),
          true <-
-           to_string(prefix.index.terminal) == latest["terminal_status"] and
-             prefix.index.terminal_reason == latest["terminal_reason"],
-         index = Serialization.to_map(prefix.index),
+           to_string(terminal_index.terminal) == latest["terminal_status"] and
+             terminal_index.terminal_reason == latest["terminal_reason"],
+         index = Serialization.to_map(terminal_index),
          :ok <-
            if(byte_size(CanonicalJSON.encode(index)) <= @index_bytes,
              do: :ok,
              else: index_capacity(operation)
            ) do
       entry = %{
-        "digest" => prefix.index_digest,
+        "digest" => index_digest,
         "index" => index,
         "clock" => ClockObservations.freeze(name, spec, facts)
       }
@@ -654,7 +657,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         fence: latest["fence"],
         receipt: latest["receipt"],
         index: index,
-        digest: prefix.index_digest
+        digest: index_digest
       }
 
       {:cont, {:ok, Map.put(entries, name, entry), Map.put(outputs, name, output)}}
@@ -666,6 +669,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   end
 
   defp index_capacity(:read), do: {:error, {:read_failed, :index_capacity}}
+  defp index_capacity({:layout, _}), do: index_capacity(:read)
   defp index_capacity(:install), do: {:error, :manifest_capacity}
 
   defp verify_terminal(:install, dir, opts),
@@ -673,7 +677,37 @@ defmodule MedFabric.Exam.AcquisitionManifest do
 
   defp verify_terminal(:read, dir, opts), do: Storage.recover(dir, opts)
 
-  def verify_candidate(context, frozen, bytes) do
+  defp verified_terminal_index({:layout, proofs}, dir, opts) do
+    with {%MedEx.Storage.VerifiedIndex{artifact_dir: ^dir} = proof, receipt} <-
+           Map.get(proofs, opts[:stream].stream_id),
+         true <- proof.index.stream == opts[:stream] and proof.index.fence == opts[:fence],
+         true <- Receipt.exact_prefix?(opts[:known_receipt], receipt) do
+      {:ok, {proof.index, proof.index_digest}}
+    else
+      _ -> {:error, :unverified_stream}
+    end
+  end
+
+  defp verified_terminal_index(operation, dir, opts) do
+    with {:ok, prefix} <- verify_terminal(operation, dir, opts),
+         true <- prefix.sealed and Receipt.exact_prefix?(opts[:known_receipt], prefix.receipt) do
+      {:ok, {prefix.index, prefix.index_digest}}
+    else
+      false -> {:error, :unverified_stream}
+      error -> error
+    end
+  end
+
+  defp layout_covers_inputs?({:layout, proofs}, value) do
+    MapSet.new(Map.keys(proofs)) == MapSet.new(Map.keys(value["streams"])) and
+      Enum.all?(value["streams"], fn {_, stream} ->
+        not no_stream_evidence?(Enum.find(stream["attempts"], &(!is_nil(&1["receipt"]))))
+      end)
+  end
+
+  defp layout_covers_inputs?(_, _), do: true
+
+  def verify_candidate(context, frozen, bytes, operation \\ :read) do
     deadline = System.monotonic_time(:millisecond) + @verification_ms
 
     with {:ok, value} <-
@@ -682,11 +716,12 @@ defmodule MedFabric.Exam.AcquisitionManifest do
              CanonicalJSON.limits(16_777_216, 8_388_608)
            ),
          true <- Serialization.sha256(frozen.bytes) == frozen.digest,
+         true <- layout_covers_inputs?(operation, value),
          {:ok, verified} <-
            verify_inputs(
              context,
              %{value: value, freeze_id: frozen.freeze_id, digest: frozen.digest},
-             :read,
+             operation,
              deadline
            ),
          {:ok, built} <- build(verified),

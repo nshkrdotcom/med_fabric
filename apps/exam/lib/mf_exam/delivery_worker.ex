@@ -13,7 +13,8 @@ defmodule MedFabric.Exam.DeliveryWorker do
 
   def handle_info(:work, context) do
     case due(context) do
-      {:ok, ids} -> Enum.each(ids, &work_one(context, &1))
+      {:ok, []} -> :ok
+      {:ok, [id]} -> work_one(context, id)
       {:error, _} -> Logger.warning("delivery_poll_failed")
     end
 
@@ -22,7 +23,7 @@ defmodule MedFabric.Exam.DeliveryWorker do
   end
 
   defp due(context) do
-    {:ok, Deliveries.due(context.db, 4)}
+    {:ok, Deliveries.due(context.db, 1)}
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :database_unavailable}
   catch

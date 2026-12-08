@@ -182,13 +182,13 @@ defmodule MedFabric.Exam.ChunkReclamationTest do
     cursor =
       case AcquisitionRecovery.scrub_next(c, "") do
         {:next, ^sealed_key, :verified} -> ""
-        {:next, key, :skipped} -> key
+        {:next, key, :ineligible} -> key
       end
 
     File.chmod!(path, 0o000)
 
     try do
-      assert {:transient, {:read_failed, :eacces}} =
+      assert {:next, ^sealed_key, {:refused, {:read_failed, :eacces}}} =
                IntegrationFixtures.run_owned(fn -> AcquisitionRecovery.scrub_next(c, cursor) end)
 
       assert :sys.get_state(c.root_owner).gates == %{}

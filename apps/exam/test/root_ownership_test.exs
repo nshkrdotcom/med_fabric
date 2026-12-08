@@ -30,7 +30,8 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     assert {:error, :resource_measurement_changed} =
              GenServer.call(
                owner,
-               {:reserve_resources, "paired", "new", 1, 1, token, epoch, 0, 0, :capture}
+               {:reserve_resources, "paired", "new", 1, 1, token, epoch, 0, 0, :capture,
+                System.monotonic_time(:millisecond) + 1_000}
              )
 
     assert :ok = DeviceRootLock.reserve_attempt(owner, "paired", "new", 1, 1)

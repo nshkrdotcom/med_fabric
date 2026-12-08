@@ -434,7 +434,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     if now() >= authorization.admit_by do
       {:error, {:not_committed, :admission_expired}}
     else
-      deadlines = %{admit_by: authorization.admit_by, wait_until: now() + @wait}
+      deadlines = %{admit_by: authorization.admit_by, wait_until: deadline + @wait}
       started = System.monotonic_time(:microsecond)
       operation_timing(:submission, started, s, operation, :submitted)
 
@@ -585,6 +585,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       case StreamWriter.retire(s.writer, s.attempt.fence, @wait) do
         :ok -> DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
         {:error, :chunk_changed} -> retire_damaged(s)
+        {:error, {:retired_unknown, _}} -> retire_damaged(s)
         _ -> :ok
       end
     end
@@ -660,12 +661,18 @@ defmodule MedFabric.Exam.AcquisitionIngress do
              bind.id,
              attempt.fence,
              536_870_912,
-             120_000
+             120_000,
+             :capture,
+             deadline
            ),
          {:ok, opts} <- prepare_successor(opts, prior),
          {:ok, %{writer: writer, receipt: receipt}} <-
            open_writer(context, bind, attempt.fence, opts) do
-      {:ok, %{receipt: receipt, handoff: handoff(prior, receipt), terminal: false}, writer}
+      try do
+        {:ok, %{receipt: receipt, handoff: handoff(prior, receipt), terminal: false}, writer}
+      catch
+        kind, reason -> retire_partial_open(writer, attempt.fence, opts[:wait_until], {kind, reason})
+      end
     else
       false ->
         {:error, :readmission_required}
@@ -745,21 +752,47 @@ defmodule MedFabric.Exam.AcquisitionIngress do
          {:ok, %{writer: writer, receipt: receipt}} <-
            timed(:physical_commit, event, :open, fn ->
              start_writer(opts, fence, authorization.admit_by)
-           end),
-         {:ok, _} <-
-           timed(:projection, event, :open, fn ->
-             S.project_effect(db, authorization, receipt)
            end) do
-      {:ok, %{writer: writer, receipt: receipt}}
+      projection =
+        try do
+          timed(:projection, event, :open, fn -> S.project_effect(db, authorization, receipt) end)
+        catch
+          kind, reason -> {:error, {kind, reason}}
+        end
+
+      case projection do
+        {:ok, _} -> {:ok, %{writer: writer, receipt: receipt}}
+        error -> retire_partial_open(writer, fence, opts[:wait_until], error)
+      end
     end
   end
 
   defp start_writer(opts, fence, cutoff) do
-    opts = Keyword.merge(opts, admit_by: cutoff, wait_until: now() + @wait)
+    opts = Keyword.put(opts, :admit_by, cutoff)
 
-    with {:ok, writer} <- StreamWriter.start_link(opts),
-         {:ok, receipt} <- StreamWriter.receipt(writer, fence, @wait),
-         do: {:ok, %{writer: writer, receipt: receipt}}
+    case StreamWriter.start_link(opts) do
+      {:ok, writer} ->
+        case StreamWriter.receipt(writer, fence, max(1, opts[:wait_until] - now())) do
+          {:ok, receipt} -> {:ok, %{writer: writer, receipt: receipt}}
+          error -> retire_partial_open(writer, fence, opts[:wait_until], error)
+        end
+
+      {:error, {:unknown, {:open, writer, _}}} = error when is_pid(writer) ->
+        retire_partial_open(writer, fence, opts[:wait_until], error)
+
+      error -> error
+    end
+  end
+
+  defp retire_partial_open(writer, fence, wait_until, failure) do
+    LogPrivacy.failure("ingress_partial_open", failure)
+
+    case StreamWriter.retire(writer, fence, max(1, wait_until - now())) do
+      :ok -> {:error, {:retired_unknown, :partial_open}}
+      {:error, :chunk_changed} -> {:error, {:retired_unknown, :chunk_changed}}
+      {:error, {:retired_unknown, reason}} -> {:error, {:retired_unknown, reason}}
+      _ -> {:error, {:unknown, :partial_open_retirement}}
+    end
   end
 
   defp prepare_successor(opts, nil), do: {:ok, opts}
@@ -781,6 +814,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     case StreamWriter.retire(s.writer, s.attempt.fence, @wait) do
       :ok -> DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
       {:error, :chunk_changed} -> retire_damaged(s)
+      {:error, {:retired_unknown, _}} -> retire_damaged(s)
       error -> error
     end
   end
@@ -792,6 +826,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       case StreamWriter.retire_with_prefix(s.writer, s.attempt.fence, @wait) do
         {:ok, prefix} -> DeviceRootLock.remember_handoff(s.context.root_owner, s.key, prefix)
         {:error, :chunk_changed} -> throw({:retirement_unknown, retire_damaged(s)})
+        {:error, {:retired_unknown, _}} -> throw({:retirement_unknown, retire_damaged(s)})
         error -> throw({:retirement_unknown, error})
       end
     end
@@ -1013,6 +1048,14 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     end
   end
 
+  defp bind_open_connection(owner, key, connection, socket) do
+    try do
+      DeviceRootLock.bind_connection(owner, key, connection, socket)
+    catch
+      kind, reason -> {:error, {kind, reason}}
+    end
+  end
+
   defp open_with_gate(s, event, bind, name, digest, socket, deadline) do
     with :ok <- timed(:retirement, event, :open, fn -> retire_writer(s) end),
          :ok <- before_open_deadline(deadline),
@@ -1024,11 +1067,23 @@ defmodule MedFabric.Exam.AcquisitionIngress do
          {:ok, result, writer} <-
            timed(:successor_open, %{event | attempt: attempt}, :open, fn ->
              open_reserved(s.context, bind, name, attempt, spec, prior, deadline)
-           end),
-         :ok <- before_open_deadline(deadline),
-         :ok <-
-           DeviceRootLock.bind_connection(s.context.root_owner, s.key, bind.connection, socket) do
-      finish_open(s, bind, socket, attempt, spec, result, writer)
+           end) do
+      owned = %{s | writer: writer, bind: bind, attempt: attempt, spec: spec, receipt: result.receipt}
+
+      with :ok <- before_open_deadline(deadline),
+           :ok <- bind_open_connection(s.context.root_owner, s.key, bind.connection, socket) do
+        finish_open(owned, bind, socket, attempt, spec, result, writer)
+      else
+        error ->
+          if is_pid(writer) do
+            case retire_partial_open(writer, attempt.fence, deadline + @wait, error) do
+              {:error, {:retired_unknown, _}} -> retire_damaged(owned)
+              _ -> :ok
+            end
+          end
+
+          {:stop, :normal, error, %{owned | retiring: true}}
+      end
     else
       {:reservation_refused, error} ->
         operation_timing(

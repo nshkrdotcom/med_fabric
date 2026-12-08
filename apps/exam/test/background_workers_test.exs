@@ -2,8 +2,19 @@ defmodule MedFabric.Exam.BackgroundWorkerLogTest do
   # Logger capture observes the VM-wide background workers.
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
-  alias MedFabric.Exam.DeliveryWorker
+  alias MedFabric.Exam.{AcquisitionFinalizer, DeliveryWorker}
   alias MedFabric.Store.Postgres
+
+  test "only the first exact non-retired settlement result is retained" do
+    ref = make_ref()
+    pid = self()
+    job = %{pid: pid, id: "a", token: "t", result: nil, retired: false}
+    state = %{jobs: %{ref => job}}
+    assert {:noreply, ^state} = AcquisitionFinalizer.handle_info({:settlement_result, pid, "a", "other", :wrong}, state)
+    assert {:noreply, accepted} = AcquisitionFinalizer.handle_info({:settlement_result, pid, "a", "t", :first}, state)
+    assert accepted.jobs[ref].result == :first
+    assert {:noreply, ^accepted} = AcquisitionFinalizer.handle_info({:settlement_result, pid, "a", "t", :late}, accepted)
+  end
 
   test "due-query failure is handled by the real worker without a crash report or busy loop" do
     dead = spawn(fn -> :ok end)
@@ -58,8 +69,7 @@ defmodule MedFabric.Exam.BackgroundWorkersTest do
                root_owner: dead,
                finalizer: nil,
                settlement_tasks: tasks_name
-             },
-             nil
+             }
            ]},
         type: :supervisor
       })

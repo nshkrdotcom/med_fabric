@@ -119,10 +119,10 @@ defmodule MedFabric.Exam.BackgroundIsolationTest do
   test "rest_for_one repeats schema and recovery before exposing an endpoint", c do
     module = MedFabric.Exam.Application
     supervisor = Process.whereis(MedFabric.Exam.Supervisor)
-    needle = ":ok <- AcquisitionRecovery.startup(context)"
+    needle = ":ok <- AcquisitionRecovery.startup_admission(context)"
 
     replacement =
-      ":ok <- MedFabric.SourceBarrier.pause(:recovery_ready, AcquisitionRecovery.startup(context))"
+      ":ok <- MedFabric.SourceBarrier.pause(:recovery_ready, AcquisitionRecovery.startup_admission(context))"
 
     MedFabric.SourceBarrier.with_source(module, [{needle, replacement}], fn ->
       MedFabric.SourceBarrier.arm(:recovery_ready, supervisor)

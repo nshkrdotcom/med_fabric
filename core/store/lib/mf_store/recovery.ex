@@ -3,6 +3,7 @@ defmodule MedFabric.Store.Recovery do
   Checksummed current-revision recovery inventory. Missing later native facts never become an
   operator-approved absence.
   """
+  import Bitwise
   alias MedEx.{CanonicalJSON, Serialization}
   alias MedFabric.Store.AcquisitionSessions, as: S
   alias MedFabric.Store.Postgres
@@ -475,23 +476,21 @@ defmodule MedFabric.Store.Recovery do
   end
 
   @doc "Parse and validate a native PostgreSQL backup-cut proof JSON file."
+  @backup_cut_keys ~w(schema deployment_uuid system_identifier timeline_id cut_lsn manifest_sha256)
+
   def parse_backup_cut(path) when is_binary(path) do
-    with true <- Path.type(path) == :absolute and path == Path.expand(path),
-         {:ok, %{type: :regular, size: size}} when size in 2..65_536 <- File.lstat(path),
-         {:ok, bytes} <- File.read(path),
-         {:ok,
-          %{
-            "schema" => "medfabric.native-backup-cut.v1",
-            "deployment_uuid" => uuid,
-            "system_identifier" => system_id,
-            "timeline_id" => timeline_id,
-            "cut_lsn" => cut_lsn,
-            "manifest_sha256" => manifest_sha
-          } = cut} <- JSON.decode(bytes),
-         true <-
-           is_binary(uuid) and is_binary(system_id) and Regex.match?(~r/\A[0-9]+\z/, system_id) and
-             is_integer(timeline_id) and timeline_id >= 1 and lsn?(cut_lsn) and
-             is_binary(manifest_sha) and Regex.match?(~r/\A[0-9a-f]{64}\z/, manifest_sha) do
+    with :ok <- MedFabric.Store.Recovery.Inventory.validate_path(path),
+         {:ok, uid} <- MedEx.Storage.EffectiveUID.resolve(),
+         {:ok, bytes, %{uid: ^uid, mode: mode}} <-
+           MedEx.Storage.File.read_bounded_regular_file(path, 65_536),
+         true <- band(mode, 0o077) == 0,
+         true <- String.valid?(bytes) and not String.contains?(bytes, "\\"),
+         # Native cut fields are scalar and use literal ASCII keys. Count them
+         # before decoding so duplicate or escaped key spellings cannot be lost.
+         keys = Enum.map(Regex.scan(~r/"([a-z_]+)"[[:space:]]*:/, bytes), &List.last/1),
+         true <- Enum.sort(keys) == Enum.sort(@backup_cut_keys),
+         {:ok, cut} <- JSON.decode(bytes),
+         :ok <- validate_backup_cut(cut) do
       {:ok, cut}
     else
       _ -> {:error, :invalid_native_backup_cut}
@@ -500,26 +499,37 @@ defmodule MedFabric.Store.Recovery do
 
   def parse_backup_cut(_), do: {:error, :invalid_native_backup_cut}
 
-  @doc """
-  Authorize an offline restore only after writer exclusion, quiescence, native
-  cluster/timeline/LSN backup-cut verification, full cold artifact proof, and
-  streaming 20-table semantic inventory verification all match.
-  """
+  defp validate_backup_cut(%{
+         "schema" => "medfabric.native-backup-cut.v1",
+         "deployment_uuid" => uuid,
+         "system_identifier" => system_id,
+         "timeline_id" => timeline_id,
+         "cut_lsn" => cut_lsn,
+         "manifest_sha256" => manifest_sha
+       } = cut) do
+    if Enum.sort(Map.keys(cut)) == Enum.sort(@backup_cut_keys) and
+         is_binary(uuid) and Regex.match?(~r/\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/, uuid) and
+         is_binary(system_id) and Regex.match?(~r/\A[1-9][0-9]{0,19}\z/, system_id) and
+         String.to_integer(system_id) <= 18_446_744_073_709_551_615 and
+         is_integer(timeline_id) and timeline_id in 1..4_294_967_295 and lsn?(cut_lsn) and
+         is_binary(manifest_sha) and Regex.match?(~r/\A[0-9a-f]{64}\z/, manifest_sha),
+      do: :ok,
+      else: {:error, :invalid_native_backup_cut}
+  end
+
+  defp validate_backup_cut(_), do: {:error, :invalid_native_backup_cut}
+
+  @doc "Refuse a scalar backup cut as native restore authorization."
   def reconcile_offline(%Postgres{lane: :offline} = db, digest, backup_cut)
       when is_binary(digest) and is_map(backup_cut) do
     with true <- Regex.match?(~r/\A[0-9a-f]{64}\z/, digest),
+         :ok <- validate_backup_cut(backup_cut),
          {:ok, identity} <- offline_identity(db),
-         :ok <- validate_backup_cut_match(db, identity, backup_cut),
-         :ok <- persist_reconcile(db, identity["deployment_uuid"], digest),
-         {:ok, :current} <- verify_reconciled(db, identity["deployment_uuid"], digest) do
-      {:ok,
-       %{
-         deployment_uuid: identity["deployment_uuid"],
-         recovery_state: "current",
-         reconciliation_digest: digest,
-         system_identifier: identity["cluster_system_identifier"],
-         timeline_id: identity["checkpoint_timeline"]
-       }}
+         :ok <- validate_backup_cut_match(db, identity, backup_cut) do
+      # A cut assertion, including its manifest hash, is not proof of native
+      # backup verification. No qualified native manifest/ancestry owner is
+      # supplied by the current CLI contract. Never mark this deployment current.
+      {:error, :native_backup_manifest_proof_required}
     else
       {:error, _} = error -> error
       _ -> {:error, :restore_reconcile_refused}
@@ -538,7 +548,7 @@ defmodule MedFabric.Store.Recovery do
       backup_cut["system_identifier"] != identity["cluster_system_identifier"] ->
         {:error, :backup_cut_cluster_mismatch}
 
-      live_timeline < backup_cut["timeline_id"] ->
+      live_timeline != backup_cut["timeline_id"] ->
         {:error, :backup_cut_timeline_mismatch}
 
       true ->
@@ -559,28 +569,15 @@ defmodule MedFabric.Store.Recovery do
     end
   end
 
-  defp persist_reconcile(db, uuid, digest) do
-    result =
-      S.write(db, fn tx ->
-        require_offline_exclusion!(tx)
-        require_quiesced!(tx)
-
-        unless S.rows(
-                 tx,
-                 "UPDATE deployment_identity SET recovery_state='current',reconciliation_digest=$2 WHERE singleton AND deployment_uuid=$1::text::uuid AND recovery_state='blocked' RETURNING deployment_uuid::text",
-                 [uuid, digest]
-               ) == [[uuid]],
-               do: S.abort(tx, :restore_identity_conflict)
-
-        :ok
-      end)
-
-    case result do
-      {:ok, :ok} -> :ok
-      {:error, :commit_unknown} -> :ok
-      error -> error
-    end
+  @doc "Historical exact reconciliation readback under current offline SQL exclusion; never authorizes a restore."
+  def confirm_reconciled(%Postgres{lane: :offline} = db, uuid, digest)
+      when is_binary(uuid) and is_binary(digest) do
+    if Regex.match?(~r/\A[0-9a-f]{64}\z/, digest),
+      do: verify_reconciled(db, uuid, digest),
+      else: {:error, :restore_reconcile_unverified}
   end
+
+  def confirm_reconciled(_, _, _), do: {:error, :offline_lane_required}
 
   defp verify_reconciled(db, uuid, digest) do
     S.write(db, fn tx ->
