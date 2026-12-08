@@ -6,10 +6,15 @@ ExUnit.start()
 defmodule MedFabric.DetachedArtifactsTest do
   use ExUnit.Case, async: true
   alias MedFabric.DetachedArtifacts, as: Artifacts
-  @moduletag :tmp_dir
   @matrix Path.expand("../build_support/release_matrix.json", __DIR__)
 
-  setup %{tmp_dir: root} do
+  setup do
+    # Selector-rejection fixtures must not enter the Weld workspace inventory.
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+    root = Path.join(System.tmp_dir!(), "mf-detached-artifacts-#{suffix}")
+    File.mkdir!(root)
+    on_exit(fn -> File.rm_rf!(root) end)
+    File.chmod!(root, 0o700)
     matrix = @matrix |> File.read!() |> JSON.decode!()
 
     packages =
