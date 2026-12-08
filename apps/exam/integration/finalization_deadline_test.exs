@@ -360,6 +360,9 @@ defmodule MedFabric.Exam.FinalizationDeadlineTest do
                {:error, {:rollback, :constraint, "23514"}}
              )
 
+    assert {:error, :unconfirmed_settlement_result} =
+             S.finish_settlement_work(c.effect_db, id, token, {:error, :commit_unknown})
+
     assert [[^token, "work_started", 0]] =
              S.rows(
                c.db,

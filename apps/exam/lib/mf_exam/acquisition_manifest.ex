@@ -56,25 +56,10 @@ defmodule MedFabric.Exam.AcquisitionManifest do
 
   @doc "Executed only by an admitted root worker with its original absolute deadline."
   def run(context, id, run_id, deadline) do
-    case run_before_slot(context, id, run_id, deadline) do
-      :ok ->
-        finish_verification_slot(context, id, run_admitted(context, id, run_id, deadline))
-
-      {:not_started, error} ->
-        {:not_started, error}
-
-      {:unproved, error} ->
-        {:unproved, error}
-    end
-  catch
-    :exit, _ -> {:unproved, {:error, :verification_unknown}}
-  end
-
-  defp run_before_slot(context, id, run_id, deadline) do
     with :ok <- before_deadline(deadline),
          :ok <- confirm_armed_run(context, id, run_id),
          :ok <- DeviceRootLock.verification_slot(context.root_owner, id) do
-      :ok
+      finish_verification_slot(context, id, run_admitted(context, id, run_id, deadline))
     else
       {:error, _} = error -> {:not_started, error}
     end
@@ -132,14 +117,6 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     else
       error -> physical_outcome(error)
     end
-  rescue
-    error ->
-      LogPrivacy.failure("manifest_verification", error, __STACKTRACE__)
-      {:unproved, {:error, :verification_failed}}
-  catch
-    :exit, reason ->
-      LogPrivacy.failure("manifest_verification", reason, __STACKTRACE__)
-      {:unproved, {:error, :verification_unknown}}
   end
 
   defp verify_and_promote(context, id, run_id, phase, deadline) do
@@ -413,7 +390,12 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         failure
 
       result ->
-        case DeviceRootLock.attempt_quiescent(context.root_owner, attempt.fence) do
+        outcome =
+          if match?({:projection_unconfirmed, _, _}, result),
+            do: :retired_unknown,
+            else: :completed
+
+        case DeviceRootLock.attempt_quiescent(context.root_owner, attempt.fence, outcome) do
           :ok -> result
           _ -> {:unproved, {:error, :verification_cleanup_unknown}}
         end
@@ -482,7 +464,16 @@ defmodule MedFabric.Exam.AcquisitionManifest do
 
   defp project_settlement_effect(db, authorization, receipt, closed) do
     case S.project_effect(db, authorization, receipt, closed) do
-      {:ok, _} -> :ok
+      {:ok, _} ->
+        :ok
+
+      {:error, {:not_submitted, :unavailable}} = error ->
+        {:projection_unconfirmed, {authorization.id, authorization.stream}, error}
+
+      {:error, :commit_unknown} ->
+        {:projection_unconfirmed, {authorization.id, authorization.stream},
+         {:error, {:projection_unknown, :commit_unknown}}}
+
       error -> {:unproved, error}
     end
   end
@@ -496,7 +487,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
   end
 
   # The SDK distinguishes ambiguous effects from checked pre-effect and read
-  # failures. An unknown SQL projection also requires prefix reconciliation.
+  # failures. Projection uncertainty carries its exact stream until checked
+  # writer and gate retirement; the reservation stays charged until recovery.
   defp physical_outcome({:error, {:unknown, _}} = error), do: {:unproved, error}
   defp physical_outcome({:error, :commit_unknown} = error), do: {:unproved, error}
   defp physical_outcome(result), do: result
@@ -907,9 +899,10 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         {error, held} -> {physical_outcome(error), held}
       end
 
-    case finish_gates(context, held, not match?({:unproved, _}, result)) do
-      :ok -> result
-      error -> {:unproved, error}
+    case {finish_gates(context, held, result), result} do
+      {:ok, {:projection_unconfirmed, _, error}} -> error
+      {:ok, result} -> result
+      {error, _} -> {:unproved, error}
     end
   end
 
@@ -925,12 +918,12 @@ defmodule MedFabric.Exam.AcquisitionManifest do
       {:unproved, {:error, :verification_unknown}}
   end
 
-  defp finish_gates(context, held, release?) do
+  defp finish_gates(context, held, result) do
     Enum.reduce(held, :ok, fn key, status ->
       reply =
-        if release?,
-          do: DeviceRootLock.release(context.root_owner, key),
-          else: DeviceRootLock.poison(context.root_owner, key)
+        if match?({:unproved, _}, result) or match?({:projection_unconfirmed, ^key, _}, result),
+          do: DeviceRootLock.poison(context.root_owner, key),
+          else: DeviceRootLock.release(context.root_owner, key)
 
       if reply == :ok, do: status, else: {:error, :verification_cleanup_unknown}
     end)

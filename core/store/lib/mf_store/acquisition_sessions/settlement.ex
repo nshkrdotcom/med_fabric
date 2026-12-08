@@ -672,7 +672,8 @@ defmodule MedFabric.Store.AcquisitionSessions.Settlement do
   defp finish_run!(tx, _s, _run_id, {:error, :durability_policy_violation}),
     do: S.abort(tx, :durability_policy_violation)
 
-  defp finish_run!(tx, s, run_id, {:error, {:not_submitted, :unavailable}}),
+  defp finish_run!(tx, s, run_id, {:error, reason})
+       when reason in [{:not_submitted, :unavailable}, {:projection_unknown, :commit_unknown}],
     do: finish_run!(tx, s, run_id, {:error, :database_unavailable})
 
   defp finish_run!(tx, s, run_id, {:error, {:rollback, kind, _}})

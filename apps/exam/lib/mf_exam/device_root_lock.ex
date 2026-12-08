@@ -380,19 +380,21 @@ defmodule MedFabric.Exam.DeviceRootLock do
       else: {:reply, {:error, :runtime_fenced}, s}
   end
 
-  def handle_call({:resources_quiescent, fence}, {owner, _}, s) do
+  def handle_call({:resources_quiescent, fence, outcome}, {owner, _}, s)
+      when outcome in [:completed, :retired_unknown] do
     case s.resources[fence] do
-      %{owner: ^owner, ref: ref} ->
+      %{owner: ^owner, ref: ref, active: true} = resource ->
         Process.demonitor(ref, [:flush])
 
-        {:reply, :ok,
-         %{
-           s
-           | resources: Map.delete(s.resources, fence),
-             allocation_epoch: s.allocation_epoch + 1
-         }}
+        # A checked retirement does not discharge an unreconciled disk charge.
+        resources =
+          if outcome == :retired_unknown,
+            do: Map.put(s.resources, fence, %{resource | active: false}),
+            else: Map.delete(s.resources, fence)
 
-      nil ->
+        {:reply, :ok, %{s | resources: resources, allocation_epoch: s.allocation_epoch + 1}}
+
+      nil when outcome == :completed ->
         {:reply, :ok, s}
 
       _ ->
@@ -1202,7 +1204,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
       else: result
   end
 
-  def attempt_quiescent(pid, fence), do: GenServer.call(pid, {:resources_quiescent, fence}, 5_000)
+  def attempt_quiescent(pid, fence, outcome \\ :completed),
+    do: GenServer.call(pid, {:resources_quiescent, fence, outcome}, 5_000)
 
   def verification_slot(pid, id), do: verification_slot_measured(pid, id, 2)
 
@@ -1290,7 +1293,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   defp verification_obligations?(s, owner) do
     Enum.any?(s.scopes, fn {_, v} -> v.owner == owner or Map.get(v, :parent) == owner end) or
       Enum.any?(s.gates, fn {_, v} -> v.owner == owner and not v.poisoned end) or
-      Enum.any?(s.resources, fn {_, v} -> v.owner == owner end) or
+      Enum.any?(s.resources, fn {_, v} -> v.owner == owner and v.active end) or
       Enum.any?(s.openings, fn {_, v} -> v.owner == owner or v.caller == owner end)
   end
 

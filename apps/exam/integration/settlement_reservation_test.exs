@@ -186,95 +186,226 @@ defmodule MedFabric.Exam.SettlementReservationTest do
     assert {:ok, _} = IntegrationFixtures.run_finalization(c, bind.id)
   end
 
-  for operation <- [:open, :finish] do
-    test "unsubmitted #{operation} projection cannot release the settlement fence", %{
-      tmp_dir: root
-    } do
-      {c, bind} = interrupted_prefix(root)
+  for operation <- [:open, :finish], fault <- [:unsubmitted, :lost_commit_reply] do
+    test "#{fault} #{operation} projection fences only the retired stream", %{tmp_dir: root} do
+      c = IntegrationFixtures.context(root)
+      {bind, hello} = IntegrationFixtures.device(c)
+      {:ok, spec} = MedEx.Serialization.stream_spec(hello["descriptors"]["audio"])
+      interrupt_prefix(c, bind, spec)
       run_id = IntegrationFixtures.arm(c, bind.id)
+      operation = unquote(operation)
+      fault = unquote(fault)
+      condition = projection_condition(bind.id, operation)
 
-      condition =
-        case unquote(operation) do
-          :open -> "authorization.operation == :open"
-          :finish -> "match?({:finish, _}, authorization.operation)"
+      expected =
+        case fault do
+          :unsubmitted -> {:error, {:not_submitted, :unavailable}}
+          :lost_commit_reply -> {:error, {:projection_unknown, :commit_unknown}}
         end
 
-      anchor = "    if authorization.owner == self() do"
+      {fence, before, chunk_bytes} =
+        SourceBarrier.with_source(
+          MedFabric.Store.AcquisitionSessions.Effects,
+          projection_fault(condition, fault),
+          fn ->
+            assert {:retired, ^expected} = checked_run(c, bind.id, run_id)
+            root_state = :sys.get_state(c.root_owner)
+            assert root_state.jobs == %{}
+            assert map_size(root_state.resources) == 1
+            assert root_state.scopes == %{}
+            assert Map.keys(root_state.gates) == [{bind.id, "audio"}]
+            assert root_state.gates[{bind.id, "audio"}].poisoned
 
-      replacement =
-        "    if #{condition} do\n" <>
-          "      {:error, {:not_submitted, :unavailable}}\n" <>
-          "    else\n" <> anchor
+            [[fence, attempt_state, receipt]] =
+              S.rows(
+                c.db,
+                "SELECT fence,attempt_state,receipt FROM stream_attempts WHERE acquisition_id=$1 " <>
+                  "AND stream='audio' ORDER BY generation DESC LIMIT 1",
+                [bind.id]
+              )
 
-      # Return the existing typed no-submission result without entering SQL.
-      # The writer's actual open/terminal effect has already happened.
-      tail = "      {:error, :effect_owner_required}\n    end\n  end"
-      replacement_tail = String.replace_suffix(tail, "\n  end", "\n    end\n  end")
+            assert %{id: id, active: false} = root_state.resources[fence]
+            assert id == bind.id
 
-      SourceBarrier.with_source(
-        MedFabric.Store.AcquisitionSessions.Effects,
-        [{anchor, replacement}, {tail, replacement_tail}],
-        fn ->
-          assert {:unproved, {:error, {:not_submitted, :unavailable}}} =
-                   IntegrationFixtures.run_owned(fn ->
-                     AcquisitionManifest.run(c, bind.id, run_id, now() + 30_000)
-                   end)
+            chunk =
+              Path.join(
+                AcquisitionManifest.attempt_dir(c, bind.id, "audio", fence),
+                "00000001.mec4"
+              )
+            assert File.regular?(chunk)
+            chunk_bytes = File.read!(chunk)
 
-          root_state = :sys.get_state(c.root_owner)
-          assert root_state.jobs[bind.id]
-          assert root_state.gates[{bind.id, "audio"}].poisoned
-          assert map_size(root_state.resources) > 0
-          assert root_state.scopes == %{}
+            case {operation, fault} do
+              {:open, :unsubmitted} ->
+                assert attempt_state == "reserved" and is_nil(receipt)
 
-          [[fence, attempt_state, receipt]] =
-            S.rows(
-              c.db,
-              "SELECT fence,attempt_state,receipt FROM stream_attempts WHERE acquisition_id=$1 " <>
-                "ORDER BY generation DESC LIMIT 1",
-              [bind.id]
-            )
+              {:finish, :lost_commit_reply} ->
+                assert attempt_state == "terminal_recorded" and is_map(receipt)
 
-          assert File.regular?(
-                   Path.join(
-                     AcquisitionManifest.attempt_dir(c, bind.id, "audio", fence),
-                     "00000001.mec4"
-                   )
-                 )
+              _ ->
+                assert attempt_state == "open" and is_map(receipt)
+            end
 
-          case unquote(operation) do
-            :open ->
-              assert attempt_state == "reserved" and is_nil(receipt)
+            assert [[^run_id, "settlement_pending", 0, nil, 0, 0]] = disposition(c, bind.id)
+            assert {:ok, :ok} = S.finish_settlement_work(c.effect_db, bind.id, run_id, expected)
+            assert [[nil, "settlement_pending", 0, nil, 0, 0]] = disposition(c, bind.id)
+            assert [["capacity", 0, due]] =
+                     S.rows(
+                       c.db,
+                       "SELECT settlement_failure_class,settlement_failures,settlement_next_due_at FROM acquisitions WHERE id=$1",
+                       [bind.id]
+                     )
 
-            :finish ->
-              assert attempt_state == "open" and is_map(receipt)
+            refute is_nil(due)
+            before = accounting(c, bind.id)
+
+            # The injected fault is specific to the old ID. A real second
+            # writer and a separate finalization use the same root and SQL.
+            {next, next_spec, _, _} = IntegrationFixtures.browser(c)
+            interrupt_prefix(c, next, next_spec)
+            assert {:ok, _} = IntegrationFixtures.run_finalization(c, next.id)
+            assert {:ok, "sealed"} = S.phase(c.db, next.id)
+            assert accounting(c, bind.id) == before
+            assert [[nil, "settlement_pending", 0, nil, 0, 0]] = disposition(c, bind.id)
+            assert :sys.get_state(c.root_owner).gates[{bind.id, "audio"}].poisoned
+            assert :sys.get_state(c.root_owner).resources[fence] == root_state.resources[fence]
+            assert File.read!(chunk) == chunk_bytes
+            {fence, before, chunk_bytes}
           end
+        )
 
-          assert [[^run_id, "settlement_pending", 0]] =
-                   S.rows(
-                     c.db,
-                     "SELECT settlement_run_id,state,verification_attempts FROM acquisitions WHERE id=$1",
-                     [bind.id]
-                   )
+      :ok = IntegrationFixtures.make_due(c, bind.id)
+      assert {:ok, digest} = IntegrationFixtures.run_finalization(c, bind.id)
+      assert {:ok, "sealed"} = S.phase(c.db, bind.id)
+      assert :sys.get_state(c.root_owner).gates == %{}
+      assert :sys.get_state(c.root_owner).resources == %{}
+      assert [[nil, "sealed", 0, frozen_at, 1, 1]] = disposition(c, bind.id)
+      refute is_nil(frozen_at)
 
-          assert [[0]] =
-                   S.rows(
-                     c.db,
-                     "SELECT count(*) FROM acquisition_manifests WHERE acquisition_id=$1",
-                     [bind.id]
-                   )
-        end
-      )
+      # The original terminal is reconciled, never replayed; an open-only
+      # successor can require one fresh closure fence after prefix proof.
+      [[rows, _, _, 0]] = before
+      expected_rows = if operation == :open, do: rows + 1, else: rows
+      assert [[^expected_rows, _, _, 0]] = accounting(c, bind.id)
+
+      chunk = Path.join(AcquisitionManifest.attempt_dir(c, bind.id, "audio", fence), "00000001.mec4")
+      assert File.read!(chunk) == chunk_bytes
+
+      if operation == :finish do
+        assert [["terminal"]] =
+                 S.rows(c.db, "SELECT attempt_state FROM stream_attempts WHERE fence=$1", [fence])
+      end
+
+      assert [[^digest]] =
+               S.rows(c.db, "SELECT digest FROM acquisition_manifests WHERE acquisition_id=$1", [
+                 bind.id
+               ])
+    end
+  end
+
+  test "missing writer retirement proof cannot free the slot even after terminal projection", %{
+    tmp_dir: root
+  } do
+    {c, bind} = interrupted_prefix(root)
+    run_id = IntegrationFixtures.arm(c, bind.id)
+    call = "StreamWriter.retire(writer, attempt.fence, 30_000)"
+
+    replacement =
+      "(with :ok <- #{call}, do: {:error, {:unknown, :retirement_unavailable}})"
+
+    SourceBarrier.with_source(
+      AcquisitionManifest,
+      [{"case " <> call <> " do", "case " <> replacement <> " do"}],
+      fn ->
+        assert {:unproved, {:error, {:unknown, :retirement_unavailable}}} =
+                 IntegrationFixtures.run_owned(fn ->
+                   AcquisitionManifest.run(c, bind.id, run_id, now() + 30_000)
+                 end)
+
+        root_state = :sys.get_state(c.root_owner)
+        assert root_state.jobs[bind.id]
+        assert root_state.gates[{bind.id, "audio"}].poisoned
+        assert Enum.any?(root_state.resources, fn {_, resource} -> resource.active end)
+        assert root_state.scopes == %{}
+        assert [[^run_id, "settlement_pending", 0, nil, 0, 0]] = disposition(c, bind.id)
+      end
+    )
+  end
+
+  defp checked_run(c, id, run_id) do
+    parent = self()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        result = AcquisitionManifest.run(c, id, run_id, now() + 30_000)
+        send(parent, {:manifest_result, self(), result})
+      end)
+
+    assert_receive {:manifest_result, ^pid, result}, 10_000
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 2_000
+    assert DeviceRootLock.verification_retired?(c.root_owner, id, pid)
+    result
+  end
+
+  defp disposition(c, id) do
+    S.rows(
+      c.db,
+      "SELECT a.settlement_run_id,a.state,a.verification_attempts,s.frozen_at," <>
+        "(SELECT count(*) FROM acquisition_frozen_inputs WHERE acquisition_id=$1)," <>
+        "(SELECT count(*) FROM acquisition_manifests WHERE acquisition_id=$1) " <>
+        "FROM acquisitions a JOIN acquisition_sessions s USING(id) WHERE a.id=$1",
+      [id]
+    )
+  end
+
+  defp projection_condition(id, operation) do
+    operation =
+      case operation do
+        :open -> "authorization.operation == :open"
+        :finish -> "match?({:finish, _}, authorization.operation)"
+      end
+
+    "authorization.id == #{inspect(id)} and " <> operation
+  end
+
+  defp projection_fault(condition, fault) do
+    anchor = "    if authorization.owner == self() do"
+    tail = "      {:error, :effect_owner_required}\n    end\n  end"
+
+    case fault do
+      :unsubmitted ->
+        replacement =
+          "    if #{condition} do\n" <>
+            "      {:error, {:not_submitted, :unavailable}}\n" <>
+            "    else\n" <> anchor
+
+        [{anchor, replacement}, {tail, String.replace_suffix(tail, "\n  end", "\n    end\n  end")}]
+
+      :lost_commit_reply ->
+        replacement_tail =
+          String.replace_suffix(
+            tail,
+            "\n  end",
+            "\n    if #{condition} and match?({:ok, _}, result), " <>
+              "do: {:error, :commit_unknown}, else: result\n  end"
+          )
+
+        [{anchor, "    result =\n" <> anchor}, {tail, replacement_tail}]
     end
   end
 
   defp interrupted_prefix(root, opts \\ []) do
     c = IntegrationFixtures.context(root, opts)
     {bind, spec, _, _} = IntegrationFixtures.browser(c)
+    interrupt_prefix(c, bind, spec)
+    {c, bind}
+  end
+
+  defp interrupt_prefix(c, bind, spec) do
     {:ok, ingress, _} = AcquisitionIngress.open(c, bind, "audio", spec.descriptor_ref)
     {:ok, _} = AcquisitionIngress.call(ingress, {:frame, IntegrationFixtures.frame()})
     {:ok, _} = AcquisitionIngress.call(ingress, :checkpoint)
     {:ok, _} = S.stop(c.db, "encounter", bind.id, "clinician")
-    {c, bind}
   end
 
   defp reserve(c, id),
