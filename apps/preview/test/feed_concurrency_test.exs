@@ -304,6 +304,7 @@ defmodule MedFabric.Preview.FeedConcurrencyTest do
     test "active media stops Preview after #{ordering} owner death ordering" do
       ordering = unquote(ordering)
       label = Atom.to_string(ordering)
+
       FatalFixture.run(__ENV__.file, label, fn ->
         test = self()
 
@@ -329,12 +330,12 @@ defmodule MedFabric.Preview.FeedConcurrencyTest do
         :ok = :sys.suspend(Feed)
 
         FatalFixture.cut(label)
+
         try do
           order_death(ordering, owner, monitor)
         after
           :ok = :sys.resume(Feed)
         end
-
       end)
     end
   end

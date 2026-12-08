@@ -10,6 +10,7 @@ defmodule MedFabric.Preview.FatalFixture do
       System.halt(42)
     else
       config = Application.fetch_env!(:mf_preview, :listen)
+
       script = """
       Application.load(:mf_preview)
       Application.put_env(:mf_preview, :listen, #{inspect(config)})
@@ -20,10 +21,17 @@ defmodule MedFabric.Preview.FatalFixture do
       ExUnit.run()
       System.halt(42)
       """
+
       paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
-      {output, status} = System.cmd(System.find_executable("elixir"),
-        ["--erl", "+S 2:2"] ++ paths ++ ["-e", script],
-        env: [{"MF_PREVIEW_FATAL_CASE", label}], stderr_to_stdout: true)
+
+      {output, status} =
+        System.cmd(
+          System.find_executable("elixir"),
+          ["--erl", "+S 2:2"] ++ paths ++ ["-e", script],
+          env: [{"MF_PREVIEW_FATAL_CASE", label}],
+          stderr_to_stdout: true
+        )
+
       assert output =~ "preview-fault-admitted:" <> label, output
       assert status == 1, output
     end

@@ -28,7 +28,8 @@ defmodule MedFabric.Preview.Capability do
          {:ok, mac} <- Base.url_decode64(signature, padding: false),
          true <- byte_size(mac) == 32,
          true <- Plug.Crypto.secure_compare(mac, :crypto.mac(:hmac, :sha256, secret, raw)),
-         {:ok, claims} when is_map(claims) <- CanonicalJSON.decode(raw, CanonicalJSON.limits(2048, 25)),
+         {:ok, claims} when is_map(claims) <-
+           CanonicalJSON.decode(raw, CanonicalJSON.limits(2048, 25)),
          true <- Enum.sort(Map.keys(claims)) == Enum.sort(@keys),
          true <- valid_scope?(claims, acquisition),
          {:ok, generation} <- Serialization.parse_uint64(claims["generation"]),
