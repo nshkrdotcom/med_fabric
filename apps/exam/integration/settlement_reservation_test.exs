@@ -355,7 +355,8 @@ defmodule MedFabric.Exam.SettlementReservationTest do
             assert DeviceRootLock.verification_retired?(c.root_owner, id, worker)
 
             assert_receive {:fabric_barrier, ^finalizer, :scheduler_refill, scan_barrier,
-                            {before, after_scan}}, 5_000
+                            {before, after_scan}},
+                           5_000
 
             assert %{^ref => %{down: true, result: {:retired, ^expected}}} = before
             assert map_size(before) == 1
@@ -368,7 +369,8 @@ defmodule MedFabric.Exam.SettlementReservationTest do
             send(finalizer, {:fabric_continue, scan_barrier})
 
             assert_receive {:fabric_barrier, ^next_worker, :scheduler_next, next_barrier,
-                            ^next_id}, 2_000
+                            ^next_id},
+                           2_000
 
             assert :sys.get_state(finalizer).jobs == after_scan
             assert [[nil, "settlement_pending", 0, nil, 0, 0]] = disposition(c, id)
@@ -463,8 +465,12 @@ defmodule MedFabric.Exam.SettlementReservationTest do
     state = :sys.get_state(pid)
 
     cond do
-      condition.(state) -> state
-      attempts == 0 -> flunk("scheduler did not reach expected state")
+      condition.(state) ->
+        state
+
+      attempts == 0 ->
+        flunk("scheduler did not reach expected state")
+
       true ->
         Process.sleep(20)
         await_scheduler(pid, condition, attempts - 1)
