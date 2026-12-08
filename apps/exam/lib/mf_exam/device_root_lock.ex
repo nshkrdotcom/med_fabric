@@ -355,7 +355,8 @@ defmodule MedFabric.Exam.DeviceRootLock do
       not runtime_admission?(s, caller) ->
         {:reply, {:error, :runtime_fenced}, s}
 
-      Ledger.source_quiescent?(s, id) ->
+      Ledger.source_quiescent?(s, id) and not acquisition_scope_live?(s, id) and
+          not Enum.any?(s.openings, fn {{other, _}, _} -> other == id end) ->
         demonitor_owner(s.sessions[id])
         if s.sessions[id], do: demonitor_owner(s.sessions[id].retained)
         {:reply, :ok, drop_latest(%{s | sessions: Map.delete(s.sessions, id)}, id)}
@@ -1132,16 +1133,12 @@ defmodule MedFabric.Exam.DeviceRootLock do
 
   defp replaceable_source?(nil, _owner), do: true
   defp replaceable_source?(%{confirmed: true}, _owner), do: true
-  defp replaceable_source?(%{owner: owner}, owner), do: true
-  defp replaceable_source?(prior, _owner), do: not Process.alive?(prior.owner)
+  # A dead caller (or a repeat from the same caller) is not proof that its
+  # admission transaction can no longer commit. Retain the original reservation.
+  defp replaceable_source?(_, _owner), do: false
 
   defp retain_confirmed_source(nil), do: nil
   defp retain_confirmed_source(%{confirmed: true} = prior), do: prior
-
-  defp retain_confirmed_source(prior) do
-    Process.demonitor(prior.ref, [:flush])
-    prior.retained
-  end
 
   defp scope_allowed?(s, path, epoch, mode, pid) do
     inside =
@@ -1163,6 +1160,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
   defp recovery_quiescent?(s) do
     not (s.unsafe_consumer or map_size(s.scopes) != 0 or map_size(s.consumers) != 0 or
            map_size(s.playbacks) != 0 or s.maintenance != nil or active_metadata_owners?(s) or
+           Enum.any?(s.sessions, fn {_, source} -> not source.confirmed end) or
            (s.runtime != nil and Process.alive?(s.runtime.pid)))
   end
 
@@ -1284,7 +1282,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
     result =
       with {:ok, timeout} <- allocation_budget(deadline),
            {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, timeout),
-           {:ok, allocated, count} <- Filesystem.allocation(root, deadline),
+           {:ok, allocated, count} <- Filesystem.allocation(pid, root, token, deadline),
            {:ok, timeout} <- allocation_budget(deadline) do
         GenServer.call(
           pid,
@@ -1310,7 +1308,7 @@ defmodule MedFabric.Exam.DeviceRootLock do
     result =
       with {:ok, timeout} <- allocation_budget(deadline),
            {:ok, root, token, epoch} <- GenServer.call(pid, :allocation_context, timeout),
-           {:ok, bytes, entries} <- Filesystem.allocation(root, deadline),
+           {:ok, bytes, entries} <- Filesystem.allocation(pid, root, token, deadline),
            {:ok, timeout} <- allocation_budget(deadline) do
         GenServer.call(
           pid,
@@ -1414,16 +1412,22 @@ defmodule MedFabric.Exam.DeviceRootLock do
   end
 
   defp rearm_active_obligations?(s, id) do
-    prefix = Path.join([s.root, "acquisitions-v4", MedEx.Serialization.sha256(id)])
-
-    Enum.any?(s.scopes, fn {_, v} ->
-      v.path == prefix or String.starts_with?(v.path, prefix <> "/")
-    end) or
+    acquisition_scope_live?(s, id) or
       Enum.any?(s.openings, fn {{other, _}, _} -> other == id end) or
       Enum.any?(s.gates, fn {{other, _}, v} ->
         other == id and (not v.poisoned or Process.alive?(v.owner))
       end) or
-      Enum.any?(s.resources, fn {_, v} -> v.id == id and Process.alive?(v.owner) end)
+      Enum.any?(s.resources, fn {_, v} ->
+        v.id == id and (v.active or Process.alive?(v.owner))
+      end)
+  end
+
+  defp acquisition_scope_live?(s, id) do
+    prefix = Path.join([s.root, "acquisitions-v4", MedEx.Serialization.sha256(id)])
+
+    Enum.any?(s.scopes, fn {_, v} ->
+      v.path == prefix or String.starts_with?(v.path, prefix <> "/")
+    end)
   end
 
   defp retire_verification_slot(s, id, owner, ref) do

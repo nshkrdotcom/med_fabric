@@ -1559,7 +1559,7 @@ defmodule MedFabric.Handheld.CLI do
            ),
          path when is_binary(path) <- options[:config],
          profile when profile in ~w(paired_exam plx_spot_check) <- options[:scenario],
-         {:ok, bytes} <- File.read(path),
+         {:ok, bytes, _} <- MedEx.Storage.File.read_bounded_regular_file(path, 65_536),
          {:ok, config} when is_map(config) <- JSON.decode(bytes) do
       {:ok, config, profile}
     else

@@ -152,9 +152,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   def handle_call(:retire, _, s) do
     s = cancel(%{s | retiring: true})
 
-    case retire_writer(s) do
+    case retire_and_release(s) do
       :ok ->
-        if s.gate, do: DeviceRootLock.release(s.context.root_owner, s.key)
         {:stop, :normal, :ok, %{s | writer: nil, gate: false}}
 
       error ->
@@ -175,18 +174,14 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
       {:refused, reason, next} ->
         # Refusal invalidates the complete pipelined binding before any later stage.
-        settled = retire_writer(next)
-
-        if settled == :ok and next.gate,
-          do: DeviceRootLock.release(next.context.root_owner, next.key)
+        settled = retire_and_release(next)
 
         {:stop, :normal, {:error, {:not_committed, reason}},
          %{cancel(next) | retiring: true, gate: settled != :ok}}
 
       {:error, _} = failure ->
         LogPrivacy.failure("ingress_operation_#{elem(s.key, 1)}", failure)
-        settled = retire_writer(%{s | retiring: true})
-        if settled == :ok and s.gate, do: DeviceRootLock.release(s.context.root_owner, s.key)
+        settled = retire_and_release(%{s | retiring: true})
 
         {:stop, :normal, {:error, :outcome_unknown},
          %{cancel(s) | retiring: true, gate: settled != :ok}}
@@ -555,8 +550,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
         failure ->
           LogPrivacy.failure("ingress_timer_#{elem(s.key, 1)}", failure)
           send(s.socket, {:acquisition_failed, s.bind.connection})
-          retire_writer(%{s | retiring: true})
-          {:stop, :normal, %{cancel(s) | retiring: true}}
+          settled = retire_and_release(%{s | retiring: true})
+          {:stop, :normal, %{cancel(s) | retiring: true, gate: settled != :ok}}
       end
     else
       {:noreply, s}
@@ -564,9 +559,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   def handle_info({:DOWN, ref, :process, _, _}, %{monitor: ref} = s) do
-    result = retire_writer(s)
-    if result == :ok and s.gate, do: DeviceRootLock.release(s.context.root_owner, s.key)
-    {:stop, :normal, %{cancel(s) | retiring: true}}
+    result = retire_and_release(s)
+    {:stop, :normal, %{cancel(s) | retiring: true, gate: result != :ok}}
   end
 
   def handle_info({:EXIT, writer, reason}, %{writer: writer} = s) do
@@ -821,6 +815,12 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     end
   end
 
+  defp retire_and_release(s) do
+    with :ok <- retire_writer(s) do
+      if s.gate, do: DeviceRootLock.release(s.context.root_owner, s.key), else: :ok
+    end
+  end
+
   defp retire_writer(%{writer: nil}), do: :ok
 
   defp retire_writer(s) do
@@ -838,10 +838,19 @@ defmodule MedFabric.Exam.AcquisitionIngress do
              %{s.attempt | receipt: Receipt.to_map(s.receipt)}
            ]),
          :ok <- DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence) do
-      if S.phase(s.context.db, s.bind.id) != {:ok, "capturing"},
-        do: DeviceRootLock.source_quiescent(s.context.root_owner, s.bind.id)
+      case S.phase(s.context.db, s.bind.id) do
+        {:ok, phase}
+        when phase in [
+               "settlement_pending", "finalizing", "sealed", "verification_blocked",
+               "integrity_blocked"
+             ] ->
+          DeviceRootLock.source_quiescent(s.context.root_owner, s.bind.id)
 
-      :ok
+        _ ->
+          # Physical retirement is checked above; retain source authority on an
+          # unavailable or nonterminal SQL disposition.
+          :ok
+      end
     end
   catch
     :throw, {:retirement_unknown, _} ->

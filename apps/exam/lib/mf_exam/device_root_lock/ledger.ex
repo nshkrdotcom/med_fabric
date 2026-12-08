@@ -40,7 +40,9 @@ defmodule MedFabric.Exam.DeviceRootLock.Ledger do
   end
 
   def source_quiescent?(s, id),
-    do: not Enum.any?(s.resources, fn {_, r} -> r.id == id and r.active end)
+    do:
+      not match?(%{confirmed: false}, s.sessions[id]) and
+        not Enum.any?(s.resources, fn {_, r} -> r.id == id and r.active end)
 
   def reservation(s, owner, r) do
     with :ok <- measurement(s.token, s.allocation_epoch, r.token, r.epoch) do

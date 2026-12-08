@@ -19,6 +19,23 @@ defmodule MedFabric.Exam.PreviewGatewayConcurrencyTest do
              Gateway.handle_info({:feed_deadline, pid, token, make_ref()}, state)
   end
 
+  test "late feed and signal returns do not recycle elapsed slots" do
+    pid = self()
+    token = make_ref()
+    version = make_ref()
+    timer = Process.send_after(pid, :unused_deadline, 0)
+    assert_receive :unused_deadline
+    worker = %{token: token, version: version, retired: false, timer: timer, ref: make_ref()}
+    signal = %{owner: pid, retired: false, timer: timer, ref: make_ref()}
+    state = %{workers: %{pid => worker}, signals: %{token => signal}, owners: %{}}
+
+    assert {:noreply, ^state} = Gateway.handle_info({:feed_done, pid, token, version, :ok}, state)
+    assert {:reply, {:error, :request_cleanup_unknown}, ^state} =
+             Gateway.handle_call({:signal_returned, token}, {pid, make_ref()}, state)
+    assert {:noreply, ^state} =
+             Gateway.handle_info({:DOWN, make_ref(), :process, pid, :normal}, state)
+  end
+
   for disposition <- [:resume, :kill] do
     test "retired source rejects publisher after membership lookup: #{disposition}" do
       path = gateway_source()

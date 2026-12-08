@@ -209,23 +209,26 @@ defmodule MedFabric.Store.AcquisitionSessions do
     end
   end
 
-  def admit(db, principal, hello) when is_map(principal) and is_map(hello) do
+  def admit(db, principal, hello) do
+    case admit_result(db, principal, hello) do
+      {:error, {:rejected, reason}} -> {:error, reason}
+      outcome -> outcome
+    end
+  end
+
+  @doc "Admission result preserving the originating transaction disposition for root custody."
+  def admit_result(db, principal, hello) when is_map(principal) and is_map(hello) do
     with 3 <- hello["api_revision"],
          true <- Enum.all?(~w(acquisition encounter boot), &identifier?(hello[&1])),
          true <- hello["profile"] in @profiles,
          :ok <- descriptors(principal, hello) do
-      write(
-        db,
-        fn tx ->
-          admit_locked(tx, principal, hello)
-        end
-      )
+      Postgres.write(db, fn tx -> admit_locked(tx, principal, hello) end)
     else
-      _ -> {:error, :invalid_hello}
+      _ -> {:error, {:rejected, :invalid_hello}}
     end
   end
 
-  def admit(_, _, _), do: {:error, :invalid_hello}
+  def admit_result(_, _, _), do: {:error, {:rejected, :invalid_hello}}
 
   defp admit_locked(tx, principal, hello) do
     enc = hello["encounter"]

@@ -71,7 +71,15 @@ defmodule MedFabric.Exam.OfflineInventoryIntegrationTest do
     assert {:ok, ^digest} = AcquisitionRecovery.verify_inventory_file(f.c, f.path)
     assert {:ok, %{recovery_state: "blocked"}} = Postgres.identity(f.c.db)
     bytes = File.read!(f.path)
-    File.write!(f.path, binary_part(bytes, 0, byte_size(bytes) - 1))
+
+    assert {:ok, %{identity: ^identity, semantic_inventory_sha256: ^digest}} =
+             AcquisitionRecovery.block_inventory(f.c, f.maintenance, f.path)
+
+    assert File.read!(f.path) == bytes
+    truncated = binary_part(bytes, 0, byte_size(bytes) - 1)
+    File.write!(f.path, truncated)
+    assert {:error, _} = AcquisitionRecovery.block_inventory(f.c, f.maintenance, f.path)
+    assert File.read!(f.path) == truncated
     assert {:error, _} = AcquisitionRecovery.verify_inventory_file(f.c, f.path)
     assert {:ok, ^identity} = Recovery.offline_identity(f.c.db)
     assert [[false]] = admission(f)

@@ -37,6 +37,36 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     assert :ok = DeviceRootLock.reserve_attempt(owner, "paired", "new", 1, 1)
   end
 
+  test "dead unconfirmed source admission cannot be replaced or rearmed", %{root: root} do
+    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
+    parent = self()
+
+    {source, ref} =
+      spawn_monitor(fn ->
+        send(parent, {:reserved, DeviceRootLock.admit_source(owner, "pending", self())})
+      end)
+
+    assert_receive {:reserved, :ok}
+    assert_receive {:DOWN, ^ref, :process, ^source, :normal}
+    assert {:error, :root_source_capacity} = DeviceRootLock.admit_source(owner, "pending", self())
+    assert {:error, :prior_effect_not_quiescent} = DeviceRootLock.source_quiescent(owner, "pending")
+    assert {:error, _} = DeviceRootLock.rearm_eligible(owner, "pending")
+  end
+
+  test "allocation counts hard-linked names and rejects symbolic links", %{root: root} do
+    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
+    {:ok, ^root, token, _} = GenServer.call(owner, :allocation_context)
+    deadline = System.monotonic_time(:millisecond) + 10_000
+    assert {:ok, _, before_count} = MedFabric.Exam.DeviceRootLock.Filesystem.allocation(owner, root, token, deadline)
+    file = Path.join(root, "with-tab\tname")
+    File.write!(file, "data")
+    File.ln!(file, Path.join(root, "second-name"))
+    assert {:ok, _, count} = MedFabric.Exam.DeviceRootLock.Filesystem.allocation(owner, root, token, deadline)
+    assert count == before_count + 2
+    File.ln_s!(file, Path.join(root, "symlink"))
+    assert {:error, :untrusted_artifact_inventory} = MedFabric.Exam.DeviceRootLock.Filesystem.allocation(owner, root, token, deadline)
+  end
+
   test "unavailable SQL pool closes clock and status requests for reconciliation" do
     binding = %{
       "acquisition" => "a",

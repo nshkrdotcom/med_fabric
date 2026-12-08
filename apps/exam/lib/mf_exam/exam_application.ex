@@ -229,10 +229,7 @@ defmodule MedFabric.Exam.Application do
         Enum.all?(@asset_hashes, fn {name, expected} ->
           path = Path.join(dir, name)
 
-          with {:ok, %{type: :regular, size: size}} <- File.lstat(path),
-               true <- size in 1..262_144,
-               {:ok, bytes} <- File.read(path),
-               true <- byte_size(bytes) == size do
+          with {:ok, bytes, _} <- MedEx.Storage.File.read_bounded_regular_file(path, 262_144) do
             MedEx.Serialization.sha256(bytes) == expected
           else
             _ -> false

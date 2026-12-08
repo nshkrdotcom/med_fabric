@@ -2,6 +2,13 @@
 
 ## [0.6.1] - 2026-12-06
 
+- Retain unconfirmed source custody and check exact rearm, gate and admission
+  outcomes; do not authorize restore from scalar metadata.
+- Stream allocation records under the existing root scope, bound config reads,
+  retain timed-out preview slots, pause delivery on unconfirmed HTTP owner
+  retirement, and observe exact Gun process retirement. Bound spool reads.
+- Permit exact inventory publication retry only under existing offline exclusion.
+
 - Fence duplicate settlement results, retain partial-open writer ownership and
   run structural recovery on runtime startup. Bound allocation admission by
   the original cutoff and scope scrub/review evidence reads.

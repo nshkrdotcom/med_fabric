@@ -39,10 +39,11 @@ defmodule MedFabric.Store.Postgres do
     ref = make_ref()
     Process.put(ref, :before_callback)
     options = transaction_options(lane, opts)
+    cutoff = System.monotonic_time(:millisecond) + options[:timeout]
 
     try do
       db.pool
-      |> Postgrex.transaction(&run_transaction(&1, db, mode, ref, fun), options)
+      |> Postgrex.transaction(&run_transaction(&1, db, mode, ref, fun, cutoff), options)
       |> normalize(Process.get(ref))
     rescue
       _ in [DBConnection.ConnectionError, Postgrex.Error] -> failure_at(Process.get(ref))
@@ -70,10 +71,17 @@ defmodule MedFabric.Store.Postgres do
     ]
   end
 
-  defp run_transaction(tx, db, mode, ref, fun) do
+  defp run_transaction(tx, db, mode, ref, fun, cutoff) do
+    require_callback_budget!(tx, cutoff)
     setup_transaction!(tx, mode, db.durability_policy)
+    require_callback_budget!(tx, cutoff)
     Process.put(ref, :entered)
     invoke_transaction_callback(tx, fun)
+  end
+
+  defp require_callback_budget!(tx, cutoff) do
+    if System.monotonic_time(:millisecond) >= cutoff,
+      do: Postgrex.rollback(tx, :admission_expired)
   end
 
   defp setup_transaction!(tx, :write, policy) do
@@ -393,7 +401,7 @@ defmodule MedFabric.Store.Postgres do
                ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/,
                deployment_uuid
              ),
-         {:ok, bytes} <- File.read(path) do
+         {:ok, bytes, _} <- MedEx.Storage.File.read_bounded_regular_file(path, 65_536) do
       checksum = MedEx.Serialization.sha256(bytes)
 
       write(
@@ -472,7 +480,7 @@ defmodule MedFabric.Store.Postgres do
     app = Application.get_application(__MODULE__) || :mf_store
     path = Application.app_dir(app, "priv/sql/001_schema_v3.sql")
 
-    with {:ok, bytes} <- File.read(path) do
+    with {:ok, bytes, _} <- MedEx.Storage.File.read_bounded_regular_file(path, 65_536) do
       checksum = MedEx.Serialization.sha256(bytes)
 
       read(db, fn tx ->

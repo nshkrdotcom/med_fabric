@@ -5,18 +5,28 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
 
   # Charge allocated chunk blocks plus every retained directory entry.
   # Measurement never deletes evidence to manufacture quota headroom.
-  def allocation(root, deadline) do
+  @entry_limit 4_000_000
+  @record_limit 8_192
+  @retirement_wait 30_000
+
+  def allocation(owner, root, token, deadline) do
     with :ok <- before_deadline(deadline),
-         {output, 0} <-
-           System.cmd("du", ["--summarize", "--block-size=1", "--", root], stderr_to_stdout: true),
-         :ok <- before_deadline(deadline),
-         {bytes, _} <- Integer.parse(output),
-         {:ok, entries} <- entry_count(root, 4_000_000, deadline),
-         :ok <- before_deadline(deadline) do
-      {:ok, bytes, entries}
-    else
-      {:error, _} = error -> error
-      _ -> {:error, :root_allocation_unknown}
+         {:ok, scope} <- RootAuthority.begin_consumer(owner, root, %{root: root, token: token}, :read) do
+      result =
+        with :ok <- before_deadline(deadline),
+             {:ok, {_, entries}} <- measure(root, deadline, :entries),
+             {:ok, {bytes, 1}} <- measure(root, deadline, :blocks),
+             :ok <- before_deadline(deadline) do
+          {:ok, bytes, entries}
+        else
+          {:error, _} = error -> error
+          _ -> {:error, :root_allocation_unknown}
+        end
+
+      # Both native measurements have delivered their exit status, including
+      # refusal paths. Do not release this scope on a mere Port.close.
+      :ok = RootAuthority.finish_consumer(owner, scope, :completed)
+      result
     end
   end
 
@@ -26,35 +36,115 @@ defmodule MedFabric.Exam.DeviceRootLock.Filesystem do
       else: {:error, :admission_expired}
   end
 
-  defp entry_count(path, remaining, deadline) when remaining > 0 do
-    with :ok <- before_deadline(deadline) do
-      case File.lstat(path) do
-        {:ok, %{type: :directory}} -> count_directory(path, remaining, deadline)
-        {:ok, %{type: :regular}} -> {:ok, 1}
-        {:error, reason} -> {:error, {:read_failed, reason}}
-        _ -> {:error, :untrusted_artifact_inventory}
-      end
-    end
-  end
+  defp measure(root, deadline, mode) do
+    with :ok <- before_deadline(deadline),
+         executable when is_binary(executable) <- System.find_executable("du") do
+      # Count every hard-linked name, but charge allocated blocks only once.
+      # NUL framing also covers filenames containing tabs or newlines.
+      selection = if mode == :entries, do: ["--all", "--count-links"], else: ["--summarize"]
+      args = selection ++ ["--block-size=1", "--null", "--", root]
 
-  defp entry_count(_, _, _), do: {:error, :root_entry_capacity}
+      port =
+        Port.open({:spawn_executable, executable}, [
+          :binary,
+          :exit_status,
+          :use_stdio,
+          :stderr_to_stdout,
+          :hide,
+          args: args,
+          env: [{~c"LC_ALL", ~c"C"}]
+        ])
 
-  defp count_directory(path, remaining, deadline) do
-    with :ok <- before_deadline(deadline), {:ok, names} <- File.ls(path) do
-      count_entries(path, names, remaining, deadline)
+      collect(port, root, deadline, mode, <<>>, {nil, 0})
     else
-      {:error, :admission_expired} = error -> error
-      {:error, reason} -> {:error, {:read_failed, reason}}
+      {:error, _} = error -> error
+      _ -> {:error, :root_allocation_unknown}
     end
   end
 
-  defp count_entries(path, names, remaining, deadline) do
-    Enum.reduce_while(names, {:ok, 1}, fn name, {:ok, total} ->
-      case entry_count(Path.join(path, name), remaining - total, deadline) do
-        {:ok, n} -> {:cont, {:ok, total + n}}
-        error -> {:halt, error}
+  defp collect(port, root, deadline, mode, tail, state) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0 do
+      retire_measurement(port, {:error, :admission_expired})
+    else
+      receive do
+        {^port, {:data, bytes}} ->
+          case records(bytes, tail, root, mode, deadline, state) do
+            {:ok, next_tail, next_state} ->
+              collect(port, root, deadline, mode, next_tail, next_state)
+
+            {:error, _} = error ->
+              retire_measurement(port, error)
+          end
+
+        {^port, {:exit_status, 0}} ->
+          with :ok <- before_deadline(deadline),
+               <<>> <- tail,
+               {bytes, count} when is_integer(bytes) and count > 0 <- state do
+            {:ok, {bytes, count}}
+          else
+            {:error, _} = error -> error
+            _ -> {:error, :root_allocation_unknown}
+          end
+
+        {^port, {:exit_status, _}} ->
+          {:error, :root_allocation_unknown}
+      after
+        remaining -> retire_measurement(port, {:error, :admission_expired})
       end
-    end)
+    end
+  end
+
+  defp records(bytes, tail, root, mode, deadline, state) do
+    with :ok <- before_deadline(deadline) do
+      case :binary.match(bytes, <<0>>) do
+        :nomatch when byte_size(tail) + byte_size(bytes) <= @record_limit ->
+          {:ok, tail <> bytes, state}
+
+        {size, 1} when byte_size(tail) + size <= @record_limit ->
+          <<record::binary-size(size), 0, rest::binary>> = bytes
+
+          with {:ok, next} <- record(tail <> record, root, mode, state) do
+            records(rest, <<>>, root, mode, deadline, next)
+          end
+
+        _ ->
+          {:error, :root_allocation_unknown}
+      end
+    end
+  end
+
+  defp record(record, root, mode, {nil, count}) when count < @entry_limit do
+    with [number, path] <- :binary.split(record, <<9>>),
+         {bytes, ""} when bytes >= 0 <- Integer.parse(number),
+         true <- path == root or (mode == :entries and String.starts_with?(path, root <> "/")),
+         {:ok, %{type: type}} when type in [:regular, :directory] <- File.lstat(path) do
+      {:ok, {if(path == root and type == :directory, do: bytes, else: nil), count + 1}}
+    else
+      {:error, reason} -> {:error, {:read_failed, reason}}
+      _ -> {:error, :untrusted_artifact_inventory}
+    end
+  end
+
+  defp record(_, _, _, {nil, _}), do: {:error, :root_entry_capacity}
+  defp record(_, _, _, _), do: {:error, :root_allocation_unknown}
+
+  defp retire_measurement(port, error) do
+    drain_measurement(port, System.monotonic_time(:millisecond) + @retirement_wait)
+    error
+  end
+
+  defp drain_measurement(port, cutoff) do
+    remaining = cutoff - System.monotonic_time(:millisecond)
+    if remaining <= 0, do: System.halt(1)
+
+    receive do
+      {^port, {:data, _}} -> drain_measurement(port, cutoff)
+      {^port, {:exit_status, _}} -> :ok
+    after
+      remaining -> System.halt(1)
+    end
   end
 
   def ensure_lock_file(root, uid),

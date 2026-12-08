@@ -426,7 +426,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   @doc "Compare a semantic inventory under the same offline custody; never authorizes a restore."
   def verify_inventory_file(context, path), do: offline_file(context, path, &Inventory.verify/2)
 
-  @doc "Authorize and complete an offline restore after native backup-cut, full cold artifact, and 20-table semantic verification."
+  @doc "Verify inventory and scalar cut identity; refuse restore without custody-verified native backup and WAL ancestry proof."
   def reconcile_file(context, inventory_path, backup_cut_path) do
     with {:ok, backup_cut} <- Recovery.parse_backup_cut(backup_cut_path),
          {:ok, digest} <- verify_inventory_file(context, inventory_path) do
@@ -437,7 +437,7 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
   @doc "Block and verify a semantic inventory without releasing target or root custody."
   def block_inventory(context, maintenance, path) do
     with :ok <- inventory_path(context, path),
-         {:error, :enoent} <- File.lstat(path),
+         :ok <- block_inventory_target(context, path),
          {:ok, :ok} <- Recovery.exclude_writers(context.db, maintenance),
          {:ok, identity} <- Recovery.block_offline(context.db),
          {:ok, digest} <- inventory_file(context, path),
@@ -447,6 +447,22 @@ defmodule MedFabric.Exam.AcquisitionRecovery do
     else
       {:error, _} = error -> error
       _ -> {:error, :offline_inventory_unverified}
+    end
+  end
+
+  defp block_inventory_target(context, path) do
+    case File.lstat(path) do
+      {:error, :enoent} -> :ok
+      {:ok, %{type: :regular}} ->
+        # A prior publication can be retried only under already-established
+        # exclusion and blocked identity. Inventory.write compares exact frames.
+        case Recovery.offline_identity(context.db) do
+          {:ok, _} -> :ok
+          error -> error
+        end
+
+      {:ok, _} -> {:error, :untrusted_inventory_file}
+      {:error, reason} -> {:error, {:read_failed, reason}}
     end
   end
 

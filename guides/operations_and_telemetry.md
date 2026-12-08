@@ -62,11 +62,15 @@ deployment, exclusive root custody and the offline database checks (connections
 disabled, no other sessions or prepared transactions). Store the inventory
 outside the artifact root. Neither operation can resume service. Offline
 `reconcile` (`reconcile_file/3` and `ops/recovery.exs reconcile --inventory
-<path> --backup-cut <path>`) authorizes unblocking only after native
-cluster/timeline/LSN backup-cut proof, full cold artifact verification, and
-streaming 20-table semantic inventory verification all match. Keep service
-stopped when proof is incomplete. Reconciliation cannot reconstruct missing
-decisions from remote FHIR resources.
+<path> --backup-cut <path>`) checks the supplied scalar identity and full
+cold artifact and streaming semantic inventory. It refuses new unblocking:
+scalar cut metadata cannot establish actual native backup manifest verification
+or WAL ancestry. Require an approved custody-verified native backup and ancestry
+proof under uninterrupted root and database exclusion before authorizing restore.
+Never reopen database connections to recover a lost sole offline connection.
+`confirm_reconciled` only verifies an existing exact reconciliation record under
+exclusion; it does not authorize a new one. Keep service stopped when proof is
+incomplete. Reconciliation cannot reconstruct decisions from remote FHIR resources.
 
 ## Telemetry and privacy
 

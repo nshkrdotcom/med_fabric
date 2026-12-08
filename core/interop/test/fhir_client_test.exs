@@ -125,8 +125,10 @@ defmodule MedFabric.Interop.FhirClientTest do
     started = System.monotonic_time(:millisecond)
     cutoff = started + 1_300
 
-    assert {:unknown, :possible_remote_effect} =
+    assert {:unknown, reason} =
              FhirClient.deliver(observation(), base_url: base_url, cutoff_ms: cutoff)
+
+    assert reason in [:possible_remote_effect, :transport_retirement_unconfirmed]
 
     elapsed = System.monotonic_time(:millisecond) - started
     assert elapsed < 3_000
@@ -153,8 +155,10 @@ defmodule MedFabric.Interop.FhirClientTest do
     started = System.monotonic_time(:millisecond)
     cutoff = started + 1_400
 
-    assert {:unknown, :possible_remote_effect} =
+    assert {:unknown, reason} =
              FhirClient.deliver(observation(), base_url: base_url, cutoff_ms: cutoff)
+
+    assert reason in [:possible_remote_effect, :transport_retirement_unconfirmed]
 
     elapsed = System.monotonic_time(:millisecond) - started
     assert elapsed < 3_000

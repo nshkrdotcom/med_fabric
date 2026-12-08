@@ -38,7 +38,9 @@ defmodule MedFabric.Handheld.Transport do
       when route in ["control", "stream", "monitor"] and is_integer(deadline) do
     with {:ok, _} <- remaining(deadline),
          {:ok, uri} <- validate_config(config),
-         {:ok, bytes} <- File.read(config["credential_file"]),
+         {:ok, bytes, _} <-
+           MedEx.Storage.File.read_bounded_regular_file(config["credential_file"], 4097),
+         {:ok, _} <- remaining(deadline),
          credential = String.trim(bytes),
          true <- byte_size(credential) in 16..4096 do
       tls = [
@@ -121,7 +123,7 @@ defmodule MedFabric.Handheld.Transport do
           {:error, :disconnected}
       end
 
-    if match?({:error, _}, result), do: :gun.close(pid)
+    if match?({:error, _}, result), do: close({pid, nil})
     result
   end
 
@@ -250,7 +252,24 @@ defmodule MedFabric.Handheld.Transport do
   defp match_reply(_, _, _, _), do: {:error, :stale_operation}
 
   def operation_id, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
-  def close({pid, _}), do: :gun.close(pid)
+  def close({pid, _}) do
+    ref = Process.monitor(pid)
+
+    try do
+      :gun.close(pid)
+
+      receive do
+        {:DOWN, ^ref, :process, ^pid, reason} when reason in [:normal, :shutdown] -> :ok
+        {:DOWN, ^ref, :process, ^pid, _} -> throw(:connection_retirement_unconfirmed)
+      after
+        5_000 -> throw(:connection_retirement_unconfirmed)
+      end
+    catch
+      :exit, _ -> throw(:connection_retirement_unconfirmed)
+    after
+      Process.demonitor(ref, [:flush])
+    end
+  end
 
   defp regular_file(path, limit) do
     case File.lstat(path) do

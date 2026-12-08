@@ -17,7 +17,7 @@ defmodule MedFabric.OfflineRecoveryCLI do
       {opts, [command], []}
       when command in ~w(status block inventory verify reconcile confirm_reconciled) ->
         with {:ok, path} <- Keyword.fetch(opts, :config),
-             {:ok, bytes} <- File.read(path),
+             {:ok, bytes, _} <- MedEx.Storage.File.read_bounded_regular_file(path, 65_536),
              {:ok, config} <- JSON.decode(bytes),
              :ok <- LogPrivacy.install(),
              {:ok, _} <- Application.ensure_all_started(:mf_store) do

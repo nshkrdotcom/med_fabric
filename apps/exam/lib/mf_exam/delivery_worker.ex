@@ -12,13 +12,16 @@ defmodule MedFabric.Exam.DeliveryWorker do
   end
 
   def handle_info(:work, context) do
-    case due(context) do
-      {:ok, []} -> :ok
-      {:ok, [id]} -> work_one(context, id)
-      {:error, _} -> Logger.warning("delivery_poll_failed")
-    end
+    result =
+      case due(context) do
+        {:ok, []} -> :ok
+        {:ok, [id]} -> work_one(context, id)
+        {:error, _} -> Logger.warning("delivery_poll_failed")
+      end
 
-    Process.send_after(self(), :work, 250)
+    if result != {:error, :transport_retirement_unconfirmed},
+      do: Process.send_after(self(), :work, 250)
+
     {:noreply, context}
   end
 
@@ -33,6 +36,10 @@ defmodule MedFabric.Exam.DeliveryWorker do
 
   defp work_one(context, id) do
     case run(context, id) do
+      {:error, :transport_retirement_unconfirmed} = error ->
+        Logger.warning("delivery_transport_retirement_unconfirmed")
+        error
+
       {:error, :invalid_claim_history} ->
         Logger.error("delivery_claim_history_invalid")
         defer(context, id)
@@ -75,7 +82,9 @@ defmodule MedFabric.Exam.DeliveryWorker do
             :idle
         end
 
-      MedFabric.Exam.announce(intent.encounter, context)
+      if result != {:error, :transport_retirement_unconfirmed},
+        do: MedFabric.Exam.announce(intent.encounter, context)
+
       result
     end
   rescue
@@ -90,11 +99,8 @@ defmodule MedFabric.Exam.DeliveryWorker do
     with {:ok, snapshot} <- Deliveries.reconciliation_snapshot(context.db, id) do
       observed = snapshot.intent
 
-      Deliveries.reconcile(
-        context.db,
-        snapshot,
-        FhirClient.reconcile(observed.resource, base_url: observed.destination)
-      )
+      result = FhirClient.reconcile(observed.resource, base_url: observed.destination)
+      persist_transport_result(result, fn -> Deliveries.reconcile(context.db, snapshot, result) end)
     end
   end
 
@@ -138,7 +144,25 @@ defmodule MedFabric.Exam.DeliveryWorker do
           cutoff_ms: cutoff
         )
 
-      Deliveries.record_attempt_outcome(context.db, claim, result)
+      persist_transport_result(result, fn ->
+        Deliveries.record_attempt_outcome(context.db, claim, result)
+      end)
     end
   end
+
+  # Retain the existing worker boundary even when recording remote uncertainty
+  # fails. Recreating the worker/pool needs independent checkout retirement proof.
+  defp persist_transport_result({:unknown, :transport_retirement_unconfirmed}, persist) do
+    try do
+      persist.()
+    rescue
+      _ -> Logger.warning("delivery_unknown_persistence_failed")
+    catch
+      :exit, _ -> Logger.warning("delivery_unknown_persistence_failed")
+    end
+
+    {:error, :transport_retirement_unconfirmed}
+  end
+
+  defp persist_transport_result(_, persist), do: persist.()
 end

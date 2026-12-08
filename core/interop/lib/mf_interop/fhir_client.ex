@@ -126,6 +126,9 @@ defmodule MedFabric.Interop.FhirClient do
         {:ok, %{status: status}} when status in [409, 412] ->
           {:conflict, :conditional_conflict}
 
+        {:error, :transport_retirement_unconfirmed} ->
+          {:unknown, :transport_retirement_unconfirmed}
+
         {:error, reason} when reason in [:destination_invalid, :before_http] ->
           {:noncommitted, :before_http}
 
@@ -163,6 +166,9 @@ defmodule MedFabric.Interop.FhirClient do
          ) do
       {:ok, %{status: 200, body: %{"resourceType" => "Bundle"} = bundle}} ->
         reconcile_bundle(resource, identifier, bundle)
+
+      {:error, :transport_retirement_unconfirmed} ->
+        {:unknown, :transport_retirement_unconfirmed}
 
       _ ->
         {:unknown, :reconciliation_unavailable}
@@ -240,19 +246,19 @@ defmodule MedFabric.Interop.FhirClient do
                 else: {:error, :transport_unknown}
 
             {:DOWN, ^monitor, :process, ^pid, _} ->
-              {:error, :transport_unknown}
+              {:error, :transport_retirement_unconfirmed}
           after
             max(0, cutoff - System.monotonic_time(:millisecond)) ->
+              :erlang.unalias(tag)
               retire_request(pid, monitor)
-              {:error, :transport_unknown}
           end
 
         {:DOWN, ^monitor, :process, ^pid, _} ->
-          {:error, :transport_unknown}
+          {:error, :transport_retirement_unconfirmed}
       after
         max(0, cutoff - System.monotonic_time(:millisecond)) ->
+          :erlang.unalias(tag)
           retire_request(pid, monitor)
-          {:error, :transport_unknown}
       end
     after
       :erlang.unalias(tag)
@@ -270,9 +276,9 @@ defmodule MedFabric.Interop.FhirClient do
     Process.exit(pid, :kill)
 
     receive do
-      {:DOWN, ^monitor, :process, ^pid, _} -> :ok
+      {:DOWN, ^monitor, :process, ^pid, _} -> {:error, :transport_retirement_unconfirmed}
     after
-      1_000 -> :unknown
+      1_000 -> {:error, :transport_retirement_unconfirmed}
     end
   end
 

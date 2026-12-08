@@ -1209,9 +1209,8 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp verify_batch(path, spec) do
-    with {:ok, %{type: :regular, size: size}} <- File.lstat(path),
-         true <- size <= 262_440,
-         {:ok, entries, _} <- Batch.decode(File.read!(path)),
+    with {:ok, bytes, _} <- MedEx.Storage.File.read_bounded_regular_file(path, 262_440),
+         {:ok, entries, _} <- Batch.decode(bytes),
          raws = Enum.map(entries, & &1.raw),
          {:ok, first} <- Plan.record(hd(raws), spec),
          {:ok, initial} <- StreamCursor.new(spec) do
@@ -1339,9 +1338,9 @@ defmodule MedFabric.Handheld.Spool do
   defp record_path(root, name, {q, sample}), do: Path.join([root, name, "#{q}-#{sample}.batch"])
 
   defp read_record!(path) do
-    {:ok, %{type: :regular, size: size}} = File.lstat(path)
-    true = size in 33..65_616
-    <<digest::binary-size(32), body::binary>> = File.read!(path)
+    {:ok, bytes, _} = MedEx.Storage.File.read_bounded_regular_file(path, 65_616)
+    true = byte_size(bytes) >= 33
+    <<digest::binary-size(32), body::binary>> = bytes
     if :crypto.hash(:sha256, body) != digest, do: raise(ArgumentError, "spool checksum mismatch")
     body
   end
@@ -1525,15 +1524,20 @@ defmodule MedFabric.Handheld.Spool do
         true = valid_event?(body, key, root)
         1
       else
-        true = size <= 262_440
-        {:ok, entries, _} = Batch.decode(File.read!(path))
+        {:ok, bytes, %{size: ^size}} =
+          MedEx.Storage.File.read_bounded_regular_file(path, 262_440)
+
+        {:ok, entries, _} = Batch.decode(bytes)
         # Confirm a surviving exclusive install whose directory barrier was unknown.
         {:ok, fd} = :file.open(String.to_charlist(path), [:read, :raw, :binary])
 
         try do
           :ok = :file.sync(fd)
         after
-          :file.close(fd)
+          case :file.close(fd) do
+            :ok -> :ok
+            _ -> System.halt(1)
+          end
         end
 
         length(entries)
@@ -1606,16 +1610,11 @@ defmodule MedFabric.Handheld.Spool do
   end
 
   defp read_metadata!(path, limit) do
-    File.open!(path, [:read, :raw, :binary], fn fd ->
-      with {:ok, info} <- :file.read_file_info(fd),
-           %{type: :regular, size: size} when size <= limit <- File.Stat.from_record(info),
-           {:ok, bytes} when byte_size(bytes) == size <- :file.read(fd, size + 1) do
-        Metadata.decode!(bytes, limit)
-      else
-        {:error, reason} -> raise File.Error, reason: reason, action: "read", path: path
-        _ -> raise ArgumentError, "metadata changed or invalid"
-      end
-    end)
+    case MedEx.Storage.File.read_bounded_regular_file(path, limit) do
+      {:ok, bytes, _} -> Metadata.decode!(bytes, limit)
+      {:error, {:read_failed, reason}} -> raise File.Error, reason: reason, action: "read", path: path
+      _ -> raise ArgumentError, "metadata changed or invalid"
+    end
   end
 
   defp verified_seal_entry?(state, file, entry, q) do

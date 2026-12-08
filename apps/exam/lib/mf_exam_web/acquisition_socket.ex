@@ -132,7 +132,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
              (s.principal.encounter == msg["encounter"] and
                 s.principal.acquisition == msg["acquisition"] and s.principal.page == msg["boot"]),
          :ok <- reserve_source(s, msg["acquisition"]),
-         {:ok, bind} <- S.admit(s.context.db, s.principal, msg),
+         {:ok, bind} <- submit_source(s, msg),
          :ok <- confirm_source(s, bind) do
       frames =
         min(
@@ -159,7 +159,6 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       )
     else
       {:error, {:not_submitted, _}} ->
-        DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
         recover_connection(s, "hello", :database_unavailable)
 
       {:error, :commit_unknown} ->
@@ -169,7 +168,6 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         recover_connection(s, "hello", :source_reservation_missing)
 
       failure ->
-        DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
         denied(s, "hello", failure)
     end
   end
@@ -484,6 +482,27 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
   end
 
   defp dispatch(_, _, s, _), do: denied(s, "dispatch", :unexpected_operation)
+
+  # Only the originating admission result may abandon its pre-effect charge.
+  # A reservation refusal or failure after a committed admission is not that result.
+  defp submit_source(s, msg) do
+    case S.admit_result(s.context.db, s.principal, msg) do
+      {:error, {:rejected, reason}} ->
+        with :ok <- DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"]),
+             do: {:error, reason}
+
+      {:error, {:not_submitted, _}} = error ->
+        with :ok <- DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"]),
+             do: error
+
+      {:error, {:rollback, _, _}} = error ->
+        with :ok <- DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"]),
+             do: error
+
+      result ->
+        result
+    end
+  end
 
   defp confirm_source(s, %{phase: "capturing"} = bind),
     do: DeviceRootLock.confirm_source(s.context.root_owner, bind)

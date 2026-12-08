@@ -216,11 +216,14 @@ defmodule MedFabric.Exam.PreviewGateway do
 
   def handle_call({:signal_returned, token}, {owner, _}, s) do
     case s.signals[token] do
-      %{owner: ^owner, ref: ref, timer: timer} ->
-        Process.demonitor(ref, [:flush])
-        Process.cancel_timer(timer)
-        Process.unlink(owner)
-        {:reply, :ok, %{s | signals: Map.delete(s.signals, token)}}
+      %{owner: ^owner, ref: ref, timer: timer, retired: false} ->
+        if Process.cancel_timer(timer) != false do
+          Process.demonitor(ref, [:flush])
+          Process.unlink(owner)
+          {:reply, :ok, %{s | signals: Map.delete(s.signals, token)}}
+        else
+          {:reply, {:error, :request_cleanup_unknown}, s}
+        end
 
       _ ->
         {:reply, {:error, :request_cleanup_unknown}, s}
@@ -245,24 +248,28 @@ defmodule MedFabric.Exam.PreviewGateway do
   def handle_info({:feed_done, pid, token, version, result}, s) do
     case s.workers[pid] do
       %{token: ^token, version: ^version, timer: timer, retired: false} = worker ->
-        Process.cancel_timer(timer)
-        # A completed synchronous request can free its logical slot. Native checkout
-        # retirement still requires pinned dependency qualification; a retired slot never revives here.
-        s = %{
-          s
-          | workers:
-              Map.put(s.workers, pid, %{
-                worker
-                | token: nil,
-                  version: nil,
-                  timer: nil,
-                  retired: not Process.alive?(pid)
-              }),
-            busy: MapSet.delete(s.busy, token)
-        }
+        if Process.cancel_timer(timer) != false do
+          # A completed synchronous request can free its logical slot. Native checkout
+          # retirement still requires pinned dependency qualification; a retired slot never revives here.
+          s = %{
+            s
+            | workers:
+                Map.put(s.workers, pid, %{
+                  worker
+                  | token: nil,
+                    version: nil,
+                    timer: nil,
+                    retired: not Process.alive?(pid)
+                }),
+              busy: MapSet.delete(s.busy, token)
+          }
 
-        _ = result
-        {:noreply, dispatch(s)}
+          _ = result
+          {:noreply, dispatch(s)}
+        else
+          # The deadline message already owns retirement; leave it actionable.
+          {:noreply, s}
+        end
 
       _ ->
         {:noreply, s}
@@ -316,7 +323,7 @@ defmodule MedFabric.Exam.PreviewGateway do
       registration = s.owners[ref] ->
         {:noreply, remove(s, registration.token)}
 
-      Map.has_key?(s.workers, pid) ->
+      match?(%{ref: ^ref}, s.workers[pid]) ->
         # An owner exit alone is not proof of checked-out HTTP/DB cleanup.
         # Preserve this finite unavailable slot until optional-service restart.
         {:noreply, %{s | workers: Map.update!(s.workers, pid, &%{&1 | retired: true})}}
@@ -532,8 +539,7 @@ defmodule MedFabric.Exam.PreviewGateway do
           MedFabric.Exam.PreviewSignalFinch
         )
 
-      :ok = GenServer.call(__MODULE__, {:signal_returned, token}, 1_000)
-      result
+      with :ok <- GenServer.call(__MODULE__, {:signal_returned, token}, 1_000), do: result
     end
   catch
     :exit, reason ->
