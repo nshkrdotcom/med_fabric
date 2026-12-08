@@ -1,70 +1,40 @@
 defmodule MedFabric.Exam.AcquisitionFinalizer do
-  @moduledoc "Bounded root jobs reconstructed from DB phase; deadlines fence new effects, not admitted work."
+  @moduledoc "Durable single-run settlement admission with supervised workers and checked retirement."
   use GenServer
-  alias MedFabric.Exam.{AcquisitionManifest, DeviceRootLock, LogPrivacy}
+  alias MedFabric.Exam.{AcquisitionManifest, Context, DeviceRootLock, LogPrivacy}
   alias MedFabric.Store.AcquisitionSessions, as: S
-
-  @verification_ms 300_000
+  @work_ms 300_000
+  @retirement_ms 30_000
 
   def start_link(context),
     do: GenServer.start_link(__MODULE__, context, name: Map.get(context, :finalizer, __MODULE__))
 
   def init(context) do
-    limit = Map.get(context, :verification_workers, 2)
-    unless limit in 1..8, do: raise(ArgumentError, "invalid verification concurrency")
-    {:ok, %{context: context, jobs: %{}, limit: limit}, {:continue, :scan}}
+    limit = Map.get(context, :verification_workers, 1)
+    unless limit == 1, do: raise(ArgumentError, "invalid verification concurrency")
+    {:ok, %{context: context, jobs: %{}, limit: limit, verified_clean: false}, {:continue, :scan}}
   end
 
   def handle_continue(:scan, s), do: scan(s)
-
   def handle_info(:scan, s), do: scan(s)
 
-  def handle_info({:verification_result, pid, id, result}, s) do
-    case Enum.find(s.jobs, fn {_, job} -> job.pid == pid and job.id == id end) do
-      {ref, %{retiring: false, result: nil} = job} ->
-        job = cancel_timer(%{job | result: result, needs_reconcile: true})
-        {:noreply, put_in(s.jobs[ref], reconcile_phase(s.context.db, job))}
+  def handle_info({:settlement_result, pid, id, token, result}, s) do
+    jobs =
+      Map.new(s.jobs, fn {ref, job} ->
+        if job.pid == pid and job.id == id and job.token == token and
+             is_nil(job.result) and not Map.get(job, :retired, false),
+           do: {ref, %{job | result: result}},
+           else: {ref, job}
+      end)
 
-      _ ->
-        {:noreply, s}
-    end
+    {:noreply, %{s | jobs: jobs}}
   end
 
   def handle_info({:DOWN, ref, :process, pid, reason}, s) do
     case s.jobs[ref] do
       %{pid: ^pid} = job ->
-        result = job.result || {:error, :worker_exit}
-        if reason != :normal, do: LogPrivacy.failure("verification_worker_exit", reason)
-
-        job =
-          cancel_timer(%{
-            job
-            | down: true,
-              result: result,
-              needs_reconcile: job.needs_reconcile or not job.phase_confirmed
-          })
-
-        {:noreply, put_in(s.jobs[ref], job)}
-
-      _ ->
-        {:noreply, s}
-    end
-  end
-
-  def handle_info({:verification_deadline, ref}, s) do
-    case s.jobs[ref] do
-      %{timer: timer, result: nil} = job when not is_nil(timer) ->
-        LogPrivacy.failure("verification_worker", :verification_deadline)
-
-        job =
-          cancel_timer(%{
-            job
-            | retiring: true,
-              result: {:error, :verification_deadline},
-              needs_reconcile: true
-          })
-
-        {:noreply, put_in(s.jobs[ref], reconcile_phase(s.context.db, job))}
+        if reason != :normal, do: LogPrivacy.failure("settlement_worker_exit", reason)
+        {:noreply, put_in(s.jobs[ref], %{job | down: true})}
 
       _ ->
         {:noreply, s}
@@ -73,133 +43,242 @@ defmodule MedFabric.Exam.AcquisitionFinalizer do
 
   def handle_info(_, s), do: {:noreply, s}
 
-  defp cancel_timer(%{timer: nil} = job), do: job
-
-  defp cancel_timer(job) do
-    Process.cancel_timer(job.timer)
-    %{job | timer: nil}
-  end
-
-  defp verification_result(_db, _id, {:ok, _}), do: :ok
-
-  defp verification_result(_db, _id, {:error, reason})
-       when reason in [
-              :verification_busy,
-              :resource_measurement_changed,
-              :settlement_reservation_unconfirmed,
-              :settlement_snapshot_changed
-            ],
-       do: :ok
-
-  defp verification_result(db, id, {:error, :verification_deadline}),
-    do: S.verification_uncertain(db, id, :verification_deadline)
-
-  defp verification_result(db, id, {:error, reason})
-       when reason in [:verification_resource_capacity, :root_resource_capacity],
-       do: S.verification_resource_refused(db, id, reason)
-
-  defp verification_result(db, id, {:error, reason} = result) do
-    LogPrivacy.failure("verification_result", reason)
-    transient = reason in [:manifest_capacity, :snapshot_capacity, :verification_retry_exhausted]
-
-    if AcquisitionManifest.known_quiescent?(result),
-      do: S.verification_failed(db, id, reason, transient),
-      else: S.verification_uncertain(db, id, reason)
-  end
-
-  defp verification_result(db, id, _),
-    do: S.verification_uncertain(db, id, :verification_unknown)
-
-  defp reconcile_phase(db, %{needs_reconcile: true, result: result} = job) do
-    confirmed =
-      try do
-        case verification_result(db, job.id, result) do
-          :ok -> true
-          {:ok, _} -> true
-          _ -> false
-        end
-      rescue
-        error ->
-          LogPrivacy.failure("verification_reconcile", error)
-          false
-      catch
-        :exit, reason ->
-          LogPrivacy.failure("verification_reconcile", reason)
-          false
-      end
-
-    %{job | phase_confirmed: confirmed, needs_reconcile: not confirmed}
-  end
-
-  defp reconcile_phase(_, job), do: job
-
-  defp retired?(context, %{down: true, phase_confirmed: true} = job) do
-    DeviceRootLock.verification_retired?(context.root_owner, job.id, job.pid)
-  catch
-    :exit, _ -> false
-  end
-
-  defp retired?(_, _), do: false
-
   defp scan(s) do
-    # Reconcile first: freeing an entry at the limit admits another ID this tick.
+    s = s |> verify_clean() |> scan_verified()
+    Process.send_after(self(), :scan, 1_000)
+    {:noreply, s}
+  end
+
+  defp scan_verified(%{verified_clean: false} = s), do: s
+
+  defp scan_verified(s) do
+    now = System.monotonic_time(:millisecond)
+
+    s = retire_jobs(s, now)
+    jobs = s.jobs
+    active = Enum.map(jobs, fn {_, j} -> j.id end)
+
+    free =
+      max(0, s.limit - Enum.count(jobs, fn {_, job} -> not Map.get(job, :retired, false) end))
+
+    # Pending SQL finishes do not occupy the physical slot. Bound the existing
+    # job map by the recovery poll page; never grow an unbounded retry queue.
+    slots = min(free, 64 - map_size(jobs))
+    ids = if slots > 0, do: due_ids(s, active), else: []
+
+    Enum.reduce_while(ids, s, fn id, acc ->
+      next = launch(acc, id)
+
+      if map_size(next.jobs) > map_size(acc.jobs) or
+           System.monotonic_time(:millisecond) - now >= 2_000,
+         do: {:halt, next},
+         else: {:cont, next}
+    end)
+  end
+
+  # A full SQL-only backlog must not delay observation of the physical worker
+  # by 64 sequential transaction/readback budgets. Retry one already-retired
+  # record per scan in acquisition order, with wraparound. A newly retired
+  # physical worker still gets its own immediate finish attempt.
+  defp retire_jobs(s, now) do
+    {retired, physical} =
+      Enum.split_with(s.jobs, fn {_, job} -> Map.get(job, :retired, false) end)
+
     jobs =
-      Enum.reduce(s.jobs, %{}, fn {ref, job}, kept ->
-        job = reconcile_phase(s.context.db, job)
-        if retired?(s.context, job), do: kept, else: Map.put(kept, ref, job)
+      Enum.reduce(physical, s.jobs, fn {ref, job}, acc ->
+        retire_job(s.context, ref, job, Map.delete(acc, ref), now)
       end)
 
-    s = %{s | jobs: jobs}
+    case next_retired(retired, Map.get(s, :retry_after)) do
+      nil ->
+        Map.delete(%{s | jobs: jobs}, :retry_after)
 
-    ids =
-      try do
-        S.recovery_ids(s.context.db)
-      rescue
-        error ->
-          LogPrivacy.failure("verification_scan", error, __STACKTRACE__)
-          []
-      catch
-        :exit, reason ->
-          LogPrivacy.failure("verification_scan", reason, __STACKTRACE__)
-          []
+      {ref, job} ->
+        jobs = retire_job(s.context, ref, job, Map.delete(jobs, ref), now)
+        # A single pending record needs no rotation cursor. In particular, a
+        # refused reconciliation must not change an otherwise unchanged job state.
+        if length(retired) > 1,
+          do: Map.put(%{s | jobs: jobs}, :retry_after, job.id),
+          else: %{s | jobs: jobs}
+    end
+  end
+
+  defp next_retired(retired, cursor) do
+    ordered = Enum.sort_by(retired, fn {_, job} -> job.id end)
+
+    Enum.find(ordered, fn {_, job} -> is_nil(cursor) or job.id > cursor end) ||
+      List.first(ordered)
+  end
+
+  # Only the read-only poll can be retried without knowledge of a new effect.
+  # In particular, never return the pre-retirement state after a failed poll.
+  defp due_ids(s, active) do
+    S.recovery_ids(effects_db(s.context), active)
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      LogPrivacy.failure("settlement_scan", error, __STACKTRACE__)
+      []
+  end
+
+  defp retire_job(context, ref, %{retired: true, result: {_, result}} = job, acc, _now),
+    do: finish_retired_job(context, ref, job, result, acc)
+
+  defp retire_job(context, ref, job, acc, now) do
+    case {job.down, job.result} do
+      {true, {kind, result}} when kind in [:not_started, :retired, :retirement_unconfirmed] ->
+        if verification_retired?(context, job) do
+          finish_retired_job(context, ref, Map.put(job, :retired, true), result, acc)
+        else
+          keep_job(ref, job, acc, now)
+        end
+
+      {true, _} ->
+        System.halt(1)
+
+      {false, _} ->
+        keep_job(ref, job, acc, now)
+    end
+  end
+
+  defp verification_retired?(context, job) do
+    DeviceRootLock.verification_retired?(context.root_owner, job.id, job.pid)
+  catch
+    :exit, {:timeout, _} -> false
+  end
+
+  defp finish_retired_job(context, ref, job, result, acc) do
+    outcome =
+      if Map.get(job, :reconciling, false) do
+        S.reconcile_settlement_work(Context.effects(context), job.id, job.token, result)
+      else
+        S.finish_settlement_work(Context.effects(context), job.id, job.token, result)
       end
 
-    active = Enum.map(s.jobs, fn {_, job} -> job.id end)
+    case outcome do
+      {:ok, :ok} ->
+        acc
 
-    s =
-      Enum.reduce(Enum.take(ids -- active, max(0, s.limit - map_size(s.jobs))), s, fn id, acc ->
-        coordinator = self()
-        deadline = System.monotonic_time(:millisecond) + @verification_ms
+      {:ok, :retired_no_claim} ->
+        LogPrivacy.failure("settlement_retired_no_claim", :commit_unknown)
+        acc
 
-        {pid, ref} =
-          spawn_monitor(fn ->
-            result = AcquisitionManifest.run(acc.context, id, deadline)
-            send(coordinator, {:verification_result, self(), id, result})
-          end)
+      {:error, :commit_unknown} ->
+        Map.put(acc, ref, Map.put(job, :reconciling, true))
 
-        timer =
-          Process.send_after(
-            self(),
-            {:verification_deadline, ref},
-            max(0, deadline - System.monotonic_time(:millisecond))
-          )
+      {:error, {:not_submitted, _}} ->
+        Map.put(acc, ref, job)
+
+      {:error, {:rollback, kind, _}} when kind in [:contention, :cancelled] ->
+        Map.put(acc, ref, job)
+
+      _ ->
+        System.halt(1)
+    end
+  end
+
+  defp keep_job(ref, job, acc, now) do
+    if max(now, System.monotonic_time(:millisecond)) >= job.retire_by,
+      do: System.halt(1),
+      else: Map.put(acc, ref, job)
+  end
+
+  defp verify_clean(%{verified_clean: true} = s), do: s
+
+  defp verify_clean(s) do
+    if S.stranded_runs?(effects_db(s.context)), do: System.halt(1)
+    %{s | verified_clean: true}
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      LogPrivacy.failure("settlement_startup_read", error, __STACKTRACE__)
+      s
+  end
+
+  defp effects_db(%Context{} = context), do: Context.effects(context)
+  defp effects_db(%{db: db}), do: db
+
+  defp launch(s, id) do
+    token = S.nonce()
+
+    case S.begin_settlement_work(Context.effects(s.context), id, token) do
+      {:ok, ^token} ->
+        launch_armed(s, id, token)
+
+      {:error, :commit_unknown} ->
+        # This invocation has not called the supervisor. Never launch on an
+        # uncertain arm. Reconcile the exact token without occupying a worker.
+        LogPrivacy.failure("settlement_arm_unknown", :commit_unknown)
+        unlaunched(s, id, token, true)
+
+      {:error, :durability_policy_violation} ->
+        System.halt(1)
+
+      _ ->
+        s
+    end
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      LogPrivacy.failure("settlement_launch_unknown", error, __STACKTRACE__)
+      System.halt(1)
+  catch
+    :exit, reason ->
+      LogPrivacy.failure("settlement_launch_unknown", reason, __STACKTRACE__)
+      System.halt(1)
+  end
+
+  defp launch_armed(s, id, token) do
+    coordinator = self()
+    deadline = System.monotonic_time(:millisecond) + @work_ms
+
+    case Task.Supervisor.start_child(
+           s.context.settlement_tasks,
+           fn ->
+             # Wait until the coordinator has installed its monitor before work.
+             receive do
+               {:run, ^token} ->
+                 result = AcquisitionManifest.run(s.context, id, token, deadline)
+                 send(coordinator, {:settlement_result, self(), id, token, result})
+             after
+               5_000 -> exit(:settlement_launch_unconfirmed)
+             end
+           end,
+           shutdown: 45_000
+         ) do
+      {:ok, pid} ->
+        ref = Process.monitor(pid)
 
         job = %{
           id: id,
+          token: token,
           pid: pid,
-          deadline: deadline,
-          timer: timer,
-          retiring: false,
           result: nil,
           down: false,
-          phase_confirmed: false,
-          needs_reconcile: false
+          reconciling: false,
+          retire_by: deadline + @retirement_ms
         }
 
-        %{acc | jobs: Map.put(acc.jobs, ref, job)}
-      end)
+        send(pid, {:run, token})
+        put_in(s.jobs[ref], job)
 
-    Process.send_after(self(), :scan, 1_000)
-    {:noreply, s}
+      {:error, :max_children} ->
+        # DynamicSupervisor's explicit capacity refusal creates no child.
+        unlaunched(s, id, token, false)
+
+      _ ->
+        System.halt(1)
+    end
+  end
+
+  defp unlaunched(s, id, token, reconciling) do
+    job = %{
+      id: id,
+      token: token,
+      pid: nil,
+      result: {:not_started, {:error, :settlement_reservation_unconfirmed}},
+      down: true,
+      retired: true,
+      reconciling: reconciling
+    }
+
+    put_in(s.jobs[make_ref()], job)
   end
 end

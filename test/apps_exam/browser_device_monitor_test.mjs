@@ -519,3 +519,138 @@ for (const role of ["clinician", "patient"]) for (const failure of ["error", "ti
     h.destroy();
   });
 }
+
+// Exercise the actual mounted Capture hook, including its first authenticated
+// status lookup. The producer substitute records dispatch without accessing a
+// microphone. Delayed HTTP body completion models loss of a response deadline.
+function captureHarness() {
+  const clock = new Clock(), requests = [], producers = [], intervals = new Set();
+  const start = {disabled: false}, finish = {disabled: true}, status = {textContent: ""};
+  const input = {value: "", options: [], replaceChildren(...options) { this.options = options; }};
+  const el = {dataset: {encounter: "e /"}, querySelector: selector => ({
+    "[data-start]": start, "[data-finish]": finish, "[data-input]": input,
+    '[role="status"]': status
+  })[selector]};
+  const listeners = {addEventListener() {}, removeEventListener() {}};
+  let hooks, intervalId = 0;
+  const context = vm.createContext({
+    AbortController, Option: class { constructor(label, value) { this.label = label; this.value = value; } },
+    navigator: {mediaDevices: {enumerateDevices: async () => []}},
+    document: {...listeners, visibilityState: "visible", querySelector: () => ({content: "csrf"})},
+    window: listeners,
+    fetch: (url, init) => {
+      assert.equal(url, "/encounters/e%20%2F/acquisitions/browser/status");
+      assert.equal(init.cache, "no-store");
+      const gate = deferred();
+      requests.push({gate, signal: init.signal});
+      return gate.promise;
+    },
+    setTimeout: (fn, ms) => clock.set(fn, ms), clearTimeout: id => clock.timers.delete(id),
+    setInterval: () => { const id = ++intervalId; intervals.add(id); return id; },
+    clearInterval: id => intervals.delete(id),
+    Socket: class {},
+    LiveSocket: class { constructor(_path, _socket, config) { hooks = config.hooks; } connect() {} },
+    BrowserAcquisition: class {
+      constructor(opts) { this.opts = opts; this.closed = false; this.starts = 0; producers.push(this); }
+      async start() { this.starts++; }
+      cleanup() { this.closed = true; }
+    }
+  });
+  vm.runInContext('"use strict";\n' + source.replace(/^import .*;\n/gm, ""), context, {filename: "exam.js"});
+  const hook = {el};
+  hooks.Capture.mounted.call(hook);
+  return {clock, requests, producers, intervals, start, finish, input, status, el,
+    refresh: () => hook.refresh(), destroy: () => hooks.Capture.destroyed.call(hook),
+    answer: (n, value) => requests[n].gate.resolve({ok: true, json: async () => value})};
+}
+
+test("Capture reload blocks replacement until prior acquisition is terminal", async () => {
+  const h = captureHarness();
+  assert.equal(h.start.disabled, true);
+  await h.start.onclick();
+  assert.equal(h.producers.length, 0);
+  const prior = {acquisition: "previous", state: "capturing", active: true, disposition: null,
+    digest: null, committed_prefixes: [{attempt: 1, durable_sample: "18446744073709551615"}], unsent_tail: "unknown"};
+  h.answer(0, prior);
+  await h.clock.flush();
+  assert.equal(h.start.disabled, true);
+  assert.match(h.status.textContent, /18446744073709551615 committed samples/);
+  assert.match(h.status.textContent, /unsent tail unknown/);
+  await h.start.onclick();
+  assert.equal(h.producers.length, 0);
+  const refresh = h.refresh();
+  h.answer(1, {...prior, state: "sealed", active: false, disposition: "interrupted", digest: "sealed-digest"});
+  await refresh;
+  assert.equal(h.start.disabled, false);
+  assert.equal(h.el.dataset.digest, "sealed-digest");
+  assert.equal(h.producers.length, 0, "status cannot start a producer");
+  await h.start.onclick();
+  assert.equal(h.producers.length, 1);
+  assert.equal(h.producers[0].starts, 1);
+  h.destroy();
+  assert.equal(h.intervals.size, 0);
+});
+
+test("Capture fails closed on missing, malformed and delayed status", async () => {
+  const h = captureHarness();
+  h.requests[0].gate.reject(new Error("offline"));
+  await h.clock.flush();
+  assert.equal(h.start.disabled, true);
+  const malformed = h.refresh();
+  h.answer(1, {});
+  await malformed;
+  assert.equal(h.start.disabled, true);
+  const late = h.refresh();
+  await h.clock.advance(5000);
+  assert.equal(h.requests[2].signal.aborted, true);
+  h.answer(2, {acquisition: null, active: false});
+  await late;
+  assert.equal(h.start.disabled, true);
+  const checked = h.refresh();
+  h.answer(3, {acquisition: null, active: false});
+  await checked;
+  assert.equal(h.start.disabled, false);
+  assert.equal(h.producers.length, 0);
+  h.destroy();
+  assert.equal(h.intervals.size, 0);
+});
+
+
+function reviewHarness(replies) {
+  const requests = [], output = {textContent:""}, button = {disabled:false};
+  let hooks, data = {decision:"reject", note:"original"};
+  const el = {dataset:{endpoint:"/review",digest:"digest",defects:"[]"},
+    querySelector: selector => selector === "output" ? output : button};
+  const context = vm.createContext({Socket:class {}, BrowserAcquisition:class {},
+    LiveSocket:class {constructor(_p,_s,opts){hooks=opts.hooks;} connect(){}},
+    document:{querySelector:()=>({content:"csrf"})}, crypto:{randomUUID:()=>"request"},
+    FormData:class {get(key){return data[key]??null;}has(key){return key in data;}},
+    fetch:async (_url,init)=>{requests.push(JSON.parse(init.body));const reply=replies.shift();
+      if(reply instanceof Error)throw reply;
+      return {ok:reply!==null,json:async()=>({result:reply})};}});
+  vm.runInContext(source.replace(/^import .*;\n/gm,""), context);
+  hooks.AcquisitionReview.mounted.call({el});
+  return {requests, output, button, edit:next=>data=next,
+    submit:()=>el.onsubmit({preventDefault(){}}),
+    flush:async()=>{for(let i=0;i<20;i++)await Promise.resolve();}};
+}
+
+test("review lookup failure cannot mint a new clinical action", async()=>{
+  const h=reviewHarness([new Error("offline"),"missing",{actor:"clinician",choice:{decision:"reject"}}]);
+  await h.flush();await h.submit();
+  assert.deepEqual(h.requests.map(r=>r.action),["review_status","review_status"]);
+  await h.submit();assert.equal(h.requests[2].action,"review");
+  assert.equal(h.button.disabled,true);
+});
+
+test("unknown clinical response retries the exact frozen choice and request",async()=>{
+  const h=reviewHarness(["missing",new Error("lost response"),"missing",{actor:"clinician",choice:{decision:"reject"}}]);
+  await h.flush();await h.submit();h.edit({decision:"repeat",note:"changed"});await h.submit();
+  assert.deepEqual(h.requests[1],h.requests[3]);assert.equal(h.button.disabled,true);
+});
+
+test("reloaded review displays the stored decision without resubmitting",async()=>{
+  const h=reviewHarness([{actor:"clinician",choice:{decision:"repeat"}}]);
+  await h.flush();await h.submit();assert.equal(h.requests.length,1);
+  assert.match(h.output.textContent,/clinician: repeat/);assert.equal(h.button.disabled,true);
+});

@@ -11,11 +11,12 @@
   <a href="https://hexdocs.pm/mf_exam/"><img src="https://img.shields.io/badge/HexDocs-documentation-blue" alt="mf_exam HexDocs documentation" /></a>
 </p>
 
-> **Current contracts.** The `mf_exam` candidate is 0.5.0. Physical capture, stream indexes,
-> root markers and manifests use revision 4. Acquisition wire, receipt, SQL and
-> source spool contracts remain revision 3; no earlier storage reader is shipped.
+> **Compatibility.** `mf_exam` 0.6.1 pairs with MedEx 0.7.1. Physical
+> capture, stream indexes, root markers and manifests use revision 4.
+> Acquisition wire, receipt, SQL and source spool contracts remain revision 3;
+> no earlier storage reader is shipped.
 
-`mf_exam` 0.5.0 is the Phoenix/LiveView application for authenticated examination
+`mf_exam` 0.6.1 is the Phoenix/LiveView application for authenticated examination
 acquisition, evidence verification, clinical review and delivery of accepted
 observations to FHIR R4. It uses Fabric acquisition v3 and combines the private
 Domain, Store and Interop components in one Weld application. MedEx provides
@@ -23,11 +24,11 @@ technical recording and verification; Exam implements the application protocol
 and clinical authority.
 
 ```elixir
-def deps, do: [{:mf_exam, "~> 0.5.0"}]
+def deps, do: [{:mf_exam, "~> 0.6.1"}]
 ```
 
 Exam requires Elixir `~> 1.20`, the qualified OTP toolchain, PostgreSQL,
-`med_ex ~> 0.6.0`, an immutable deployment UUID and a dedicated service-owned
+`med_ex ~> 0.7.1`, an immutable deployment UUID and a dedicated service-owned
 artifact root. Use fresh revision-3 SQL and revision-4 artifact namespaces.
 Startup refuses an incompatible schema, deployment identity or unexplained
 artifact inventory. It performs no destructive reset or migration.
@@ -72,7 +73,7 @@ own per-acquisition permit. An uncertain owner death does not return capacity.
 Loss of the root lock, effective UID, trusted path or root identity stops the
 writable service VM.
 
-Run optional `mf_preview ~> 0.5.0` in a separate OS BEAM without capture
+Run optional `mf_preview ~> 0.6.1` in a separate OS BEAM without capture
 credentials. Exam uses independent bounded feed and signaling grants, exact
 source slots and absolute request deadlines. Unknown HTTP cleanup quarantines the slot until actual retirement. A separate
 root-owned authorization slot with uncertain database cleanup is not cleared by

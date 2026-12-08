@@ -95,16 +95,21 @@ defmodule MedFabric.Exam.RootFailStopTest do
     end)
     ref = Process.monitor(worker)
     receive do
-      {:physical_writer, ^worker, _writer} -> Process.exit(worker, :kill)
+      {:physical_writer, ^worker, _writer} -> :ok
     after
       15_000 -> System.halt(20)
     end
-    receive do {:DOWN, ^ref, :process, ^worker, :killed} -> :ok end
     state = :sys.get_state(owner)
     true = Map.has_key?(state.jobs, "acquisition")
     true = Map.has_key?(state.resources, "fence")
     false = MedFabric.Exam.DeviceRootLock.verification_retired?(owner, "acquisition", worker)
     IO.puts("admitted writer retained")
+    Process.exit(worker, :kill)
+    receive do
+      {:DOWN, ^ref, :process, ^worker, :killed} -> :ok
+    after
+      15_000 -> System.halt(20)
+    end
     GenServer.stop(owner, :shutdown, 35_000)
     System.halt(20)
     """

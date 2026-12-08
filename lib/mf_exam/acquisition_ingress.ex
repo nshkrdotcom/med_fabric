@@ -136,89 +136,24 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     event = %{s | bind: bind}
 
     with :ok <- before_open_deadline(deadline),
-         :ok <- acquire_gate(s.context, bind.id, name, deadline),
-         :ok <- timed(:retirement, event, :open, fn -> retire_writer(s) end),
-         :ok <- before_open_deadline(deadline),
-         {:ok, {attempt, spec, history}} <- open_reservation(s, bind, name, digest),
-         {:ok, prior} <-
-           timed(:prefix_confirmation, %{event | attempt: attempt}, :open, fn ->
-             recover_previous(s.context, bind.id, name, spec, history, deadline)
-           end),
-         {:ok, result, writer} <-
-           timed(:successor_open, %{event | attempt: attempt}, :open, fn ->
-             open_reserved(s.context, bind, name, attempt, spec, prior, deadline)
-           end),
-         :ok <- before_open_deadline(deadline) do
-      if s.monitor, do: Process.demonitor(s.monitor, [:flush])
-      :ok = DeviceRootLock.bind_connection(s.context.root_owner, s.key, bind.connection, socket)
-
-      next = %{
-        cancel(s)
-        | writer: writer,
-          bind: bind,
-          socket: socket,
-          monitor: Process.monitor(socket),
-          attempt: attempt,
-          spec: spec,
-          receipt: result.receipt,
-          gate: true,
-          retiring: false,
-          staged: nil,
-          first_durable: true
-      }
-
-      if result.terminal do
-        :ok = DeviceRootLock.release(s.context.root_owner, s.key)
-        {:stop, :normal, {:ok, result}, %{next | gate: false}}
-      else
-        preview_token = AcquisitionWorkflow.register(s.context, bind, spec)
-        {:reply, {:ok, result}, %{next | preview_token: preview_token}}
-      end
+         {:gate, :ok} <- {:gate, acquire_gate(s.context, bind.id, name, deadline)} do
+      open_with_gate(%{s | gate: true}, event, bind, name, digest, socket, deadline)
     else
-      {:reservation_refused, error} ->
-        operation_timing(
-          :failure,
-          s.opened_at_us,
-          event,
-          :open,
-          {:error, {:not_committed, error}}
-        )
-
-        :ok = DeviceRootLock.release(s.context.root_owner, s.key)
-        {:stop, :normal, error, %{s | gate: false, retiring: true, writer: nil}}
-
-      {:error, reason} = error
-      when reason in [
-             :root_resource_capacity,
-             :resource_measurement_changed,
-             :invalid_stream,
-             :inactive,
-             :closure_capacity_exhausted,
-             :readmission_required
-           ] ->
-        operation_timing(
-          :failure,
-          s.opened_at_us,
-          event,
-          :open,
-          {:error, {:not_committed, reason}}
-        )
-
-        DeviceRootLock.release(s.context.root_owner, s.key)
+      {:gate, error} ->
+        operation_timing(:failure, s.opened_at_us, event, :open, error)
         {:stop, :normal, error, %{s | gate: false, retiring: true}}
 
       error ->
         operation_timing(:failure, s.opened_at_us, event, :open, error)
-        {:stop, :normal, error, %{s | gate: true, retiring: true}}
+        {:stop, :normal, error, %{s | gate: false, retiring: true}}
     end
   end
 
   def handle_call(:retire, _, s) do
     s = cancel(%{s | retiring: true})
 
-    case retire_writer(s) do
+    case retire_and_release(s) do
       :ok ->
-        if s.gate, do: DeviceRootLock.release(s.context.root_owner, s.key)
         {:stop, :normal, :ok, %{s | writer: nil, gate: false}}
 
       error ->
@@ -239,18 +174,14 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
       {:refused, reason, next} ->
         # Refusal invalidates the complete pipelined binding before any later stage.
-        settled = retire_writer(next)
-
-        if settled == :ok and next.gate,
-          do: DeviceRootLock.release(next.context.root_owner, next.key)
+        settled = retire_and_release(next)
 
         {:stop, :normal, {:error, {:not_committed, reason}},
          %{cancel(next) | retiring: true, gate: settled != :ok}}
 
       {:error, _} = failure ->
         LogPrivacy.failure("ingress_operation_#{elem(s.key, 1)}", failure)
-        settled = retire_writer(%{s | retiring: true})
-        if settled == :ok and s.gate, do: DeviceRootLock.release(s.context.root_owner, s.key)
+        settled = retire_and_release(%{s | retiring: true})
 
         {:stop, :normal, {:error, :outcome_unknown},
          %{cancel(s) | retiring: true, gate: settled != :ok}}
@@ -379,8 +310,19 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   defp conflict(s) do
     case protected(s, :fail_conflict) do
       {:ok, _, next} ->
-        S.block_acquisition(s.context.db, s.bind.id, :duplicate_conflict)
-        {:error, {:conflict, next.receipt}}
+        conflict = %{
+          fence: s.attempt.fence,
+          receipt: Serialization.to_map(next.receipt),
+          reason: :duplicate_conflict
+        }
+
+        case S.block_acquisition(Context.urgent(s.context), s.bind.id, conflict) do
+          {:ok, result} when result in [:blocked, :settlement_owned] ->
+            {:error, {:conflict, next.receipt}}
+
+          _ ->
+            {:error, :outcome_unknown}
+        end
 
       error ->
         error
@@ -487,7 +429,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     if now() >= authorization.admit_by do
       {:error, {:not_committed, :admission_expired}}
     else
-      deadlines = %{admit_by: authorization.admit_by, wait_until: now() + @wait}
+      deadlines = %{admit_by: authorization.admit_by, wait_until: authorization.admit_by + @wait}
       started = System.monotonic_time(:microsecond)
       operation_timing(:submission, started, s, operation, :submitted)
 
@@ -580,7 +522,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   defp effect_outcome(_, _), do: :unknown
 
   defp effect_cause({:error, {:not_committed, reason}}), do: effect_cause({:error, reason})
-  defp effect_cause({:error, {:database_busy, _}}), do: :database_busy
+  defp effect_cause({:error, {:rollback, :contention, _}}), do: :sql_contention
   defp effect_cause({:error, reason}) when is_atom(reason), do: reason
   defp effect_cause({:error, _}), do: :unknown
   defp effect_cause(_), do: :none
@@ -608,8 +550,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
         failure ->
           LogPrivacy.failure("ingress_timer_#{elem(s.key, 1)}", failure)
           send(s.socket, {:acquisition_failed, s.bind.connection})
-          retire_writer(%{s | retiring: true})
-          {:stop, :normal, %{cancel(s) | retiring: true}}
+          settled = retire_and_release(%{s | retiring: true})
+          {:stop, :normal, %{cancel(s) | retiring: true, gate: settled != :ok}}
       end
     else
       {:noreply, s}
@@ -617,9 +559,8 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   def handle_info({:DOWN, ref, :process, _, _}, %{monitor: ref} = s) do
-    result = retire_writer(s)
-    if result == :ok and s.gate, do: DeviceRootLock.release(s.context.root_owner, s.key)
-    {:stop, :normal, %{cancel(s) | retiring: true}}
+    result = retire_and_release(s)
+    {:stop, :normal, %{cancel(s) | retiring: true, gate: result != :ok}}
   end
 
   def handle_info({:EXIT, writer, reason}, %{writer: writer} = s) do
@@ -635,8 +576,12 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     # Request actual SDK retirement before a normal supervisor shutdown can
     # remove this owner. The root gate still requires storage reconciliation.
     if is_pid(s.writer) and Process.alive?(s.writer) do
-      if StreamWriter.retire(s.writer, s.attempt.fence, @wait) == :ok,
-        do: DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
+      case StreamWriter.retire(s.writer, s.attempt.fence, @wait) do
+        :ok -> DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
+        {:error, :chunk_changed} -> retire_damaged(s)
+        {:error, {:retired_unknown, _}} -> retire_damaged(s)
+        _ -> :ok
+      end
     end
 
     :ok
@@ -710,15 +655,40 @@ defmodule MedFabric.Exam.AcquisitionIngress do
              bind.id,
              attempt.fence,
              536_870_912,
-             120_000
+             120_000,
+             :capture,
+             deadline
            ),
          {:ok, opts} <- prepare_successor(opts, prior),
          {:ok, %{writer: writer, receipt: receipt}} <-
            open_writer(context, bind, attempt.fence, opts) do
-      {:ok, %{receipt: receipt, handoff: handoff(prior, receipt), terminal: false}, writer}
+      try do
+        {:ok, %{receipt: receipt, handoff: handoff(prior, receipt), terminal: false}, writer}
+      catch
+        kind, reason ->
+          retire_partial_open(writer, attempt.fence, opts[:wait_until], {kind, reason})
+      end
     else
-      false -> {:error, :readmission_required}
-      error -> error
+      false ->
+        {:error, :readmission_required}
+
+      {:error, {:retired_unknown, reason}} = error ->
+        if reason not in [
+             :root_ownership_lost,
+             :root_owner_unavailable,
+             :root_owner_required,
+             :untrusted_root
+           ] do
+          :ok =
+            DeviceRootLock.attempt_quiescent(context.root_owner, attempt.fence, :retired_unknown)
+
+          :ok = DeviceRootLock.poison(context.root_owner, {bind.id, name})
+        end
+
+        error
+
+      error ->
+        error
     end
   end
 
@@ -777,21 +747,48 @@ defmodule MedFabric.Exam.AcquisitionIngress do
          {:ok, %{writer: writer, receipt: receipt}} <-
            timed(:physical_commit, event, :open, fn ->
              start_writer(opts, fence, authorization.admit_by)
-           end),
-         {:ok, _} <-
-           timed(:projection, event, :open, fn ->
-             S.project_effect(db, authorization, receipt)
            end) do
-      {:ok, %{writer: writer, receipt: receipt}}
+      projection =
+        try do
+          timed(:projection, event, :open, fn -> S.project_effect(db, authorization, receipt) end)
+        catch
+          kind, reason -> {:error, {kind, reason}}
+        end
+
+      case projection do
+        {:ok, _} -> {:ok, %{writer: writer, receipt: receipt}}
+        error -> retire_partial_open(writer, fence, opts[:wait_until], error)
+      end
     end
   end
 
   defp start_writer(opts, fence, cutoff) do
-    opts = Keyword.merge(opts, admit_by: cutoff, wait_until: now() + @wait)
+    opts = Keyword.put(opts, :admit_by, cutoff)
 
-    with {:ok, writer} <- StreamWriter.start_link(opts),
-         {:ok, receipt} <- StreamWriter.receipt(writer, fence, @wait),
-         do: {:ok, %{writer: writer, receipt: receipt}}
+    case StreamWriter.start_link(opts) do
+      {:ok, writer} ->
+        case StreamWriter.receipt(writer, fence, max(1, opts[:wait_until] - now())) do
+          {:ok, receipt} -> {:ok, %{writer: writer, receipt: receipt}}
+          error -> retire_partial_open(writer, fence, opts[:wait_until], error)
+        end
+
+      {:error, {:unknown, {:open, writer, _}}} = error when is_pid(writer) ->
+        retire_partial_open(writer, fence, opts[:wait_until], error)
+
+      error ->
+        error
+    end
+  end
+
+  defp retire_partial_open(writer, fence, wait_until, failure) do
+    LogPrivacy.failure("ingress_partial_open", failure)
+
+    case StreamWriter.retire(writer, fence, max(1, wait_until - now())) do
+      :ok -> {:error, {:retired_unknown, :partial_open}}
+      {:error, :chunk_changed} -> {:error, {:retired_unknown, :chunk_changed}}
+      {:error, {:retired_unknown, reason}} -> {:error, {:retired_unknown, reason}}
+      _ -> {:error, {:unknown, :partial_open_retirement}}
+    end
   end
 
   defp prepare_successor(opts, nil), do: {:ok, opts}
@@ -810,8 +807,18 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   defp quiesce_closed(s) do
-    with :ok <- StreamWriter.retire(s.writer, s.attempt.fence, @wait),
-         do: DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
+    case StreamWriter.retire(s.writer, s.attempt.fence, @wait) do
+      :ok -> DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
+      {:error, :chunk_changed} -> retire_damaged(s)
+      {:error, {:retired_unknown, _}} -> retire_damaged(s)
+      error -> error
+    end
+  end
+
+  defp retire_and_release(s) do
+    with :ok <- retire_writer(s) do
+      if s.gate, do: DeviceRootLock.release(s.context.root_owner, s.key), else: :ok
+    end
   end
 
   defp retire_writer(%{writer: nil}), do: :ok
@@ -820,20 +827,19 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     if Process.alive?(s.writer) do
       case StreamWriter.retire_with_prefix(s.writer, s.attempt.fence, @wait) do
         {:ok, prefix} -> DeviceRootLock.remember_handoff(s.context.root_owner, s.key, prefix)
+        {:error, :chunk_changed} -> throw({:retirement_unknown, retire_damaged(s)})
+        {:error, {:retired_unknown, _}} -> throw({:retirement_unknown, retire_damaged(s)})
         error -> throw({:retirement_unknown, error})
       end
     end
 
+    # A sibling may still own a writer. Only the aggregate settlement
+    # owner releases source custody after retiring every stream and gate.
     with {:ok, _} <-
            recover_previous(s.context, s.bind.id, elem(s.key, 1), s.spec, [
              %{s.attempt | receipt: Receipt.to_map(s.receipt)}
            ]),
-         :ok <- DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence) do
-      if S.phase(s.context.db, s.bind.id) != {:ok, "capturing"},
-        do: DeviceRootLock.source_quiescent(s.context.root_owner, s.bind.id)
-
-      :ok
-    end
+         do: DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence)
   catch
     :throw, {:retirement_unknown, _} ->
       {:error, :prior_effect_not_quiescent}
@@ -841,6 +847,14 @@ defmodule MedFabric.Exam.AcquisitionIngress do
     :exit, reason ->
       LogPrivacy.failure("ingress_retire", reason, __STACKTRACE__)
       {:error, :prior_effect_not_quiescent}
+  end
+
+  defp retire_damaged(s) do
+    :ok =
+      DeviceRootLock.attempt_quiescent(s.context.root_owner, s.attempt.fence, :retired_unknown)
+
+    :ok = DeviceRootLock.poison(s.context.root_owner, s.key)
+    {:error, :prior_effect_not_quiescent}
   end
 
   def recover_previous(
@@ -887,12 +901,12 @@ defmodule MedFabric.Exam.AcquisitionIngress do
              timeout: max(1, min(30_000, deadline - System.monotonic_time(:millisecond)))
            ),
          :ok <- AcquisitionRecovery.unpublished_preparation(dir),
-         :ok <-
-           DeviceRootLock.unpublished_quiescent(context.root_owner, {id, name}, attempt.fence),
          {:ok, _} <-
            S.settlement(Context.effects(context), id, fn tx, current ->
              mark_unpublished_quiescent(tx, current, attempt.fence)
-           end) do
+           end),
+         :ok <-
+           DeviceRootLock.unpublished_quiescent(context.root_owner, {id, name}, attempt.fence) do
       recover_previous(context, id, name, spec, rest, deadline)
     end
   end
@@ -967,7 +981,7 @@ defmodule MedFabric.Exam.AcquisitionIngress do
 
     result =
       if System.monotonic_time(:millisecond) < deadline,
-        do: DeviceRootLock.gate(context.root_owner, key),
+        do: DeviceRootLock.gate(context.root_owner, key, deadline),
         else: {:error, :verification_deadline}
 
     case result do
@@ -983,8 +997,26 @@ defmodule MedFabric.Exam.AcquisitionIngress do
   end
 
   defp recover_gate(context, id, name, key, deadline) do
-    with :ok <- DeviceRootLock.recover_gate(context.root_owner, key),
-         {:ok, {spec, history}} <-
+    with :ok <- DeviceRootLock.recover_gate(context.root_owner, key, deadline) do
+      result = reconcile_adopted_gate(context, id, name, key, deadline)
+
+      case result do
+        :ok ->
+          :ok
+
+        {:error, :commit_unknown} ->
+          :ok = DeviceRootLock.poison(context.root_owner, key)
+          {:error, {:projection_unknown, :commit_unknown}}
+
+        error ->
+          :ok = DeviceRootLock.poison(context.root_owner, key)
+          error
+      end
+    end
+  end
+
+  defp reconcile_adopted_gate(context, id, name, key, deadline) do
+    with {:ok, {spec, history}} <-
            S.settlement(Context.effects(context), id, fn tx, s ->
              {:ok, spec} = Serialization.stream_spec(s.descriptors[name])
              {spec, S.attempts(tx, id, name)}
@@ -1012,6 +1044,118 @@ defmodule MedFabric.Exam.AcquisitionIngress do
       [] ->
         with :ok <- acquire_gate(context, id, name, deadline),
              do: DeviceRootLock.release(context.root_owner, {id, name})
+    end
+  end
+
+  defp retire_failed_bind(owned, writer, fence, deadline, error) when is_pid(writer) do
+    case retire_partial_open(writer, fence, deadline + @wait, error) do
+      {:error, {:retired_unknown, _}} -> retire_damaged(owned)
+      _ -> :ok
+    end
+  end
+
+  defp retire_failed_bind(_, _, _, _, _), do: :ok
+
+  defp bind_open_connection(owner, key, connection, socket) do
+    DeviceRootLock.bind_connection(owner, key, connection, socket)
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  defp open_with_gate(s, event, bind, name, digest, socket, deadline) do
+    with :ok <- timed(:retirement, event, :open, fn -> retire_writer(s) end),
+         :ok <- before_open_deadline(deadline),
+         {:ok, {attempt, spec, history}} <- open_reservation(s, bind, name, digest),
+         {:ok, prior} <-
+           timed(:prefix_confirmation, %{event | attempt: attempt}, :open, fn ->
+             recover_previous(s.context, bind.id, name, spec, history, deadline)
+           end),
+         {:ok, result, writer} <-
+           timed(:successor_open, %{event | attempt: attempt}, :open, fn ->
+             open_reserved(s.context, bind, name, attempt, spec, prior, deadline)
+           end) do
+      owned = %{
+        s
+        | writer: writer,
+          bind: bind,
+          attempt: attempt,
+          spec: spec,
+          receipt: result.receipt
+      }
+
+      with :ok <- before_open_deadline(deadline),
+           :ok <- bind_open_connection(s.context.root_owner, s.key, bind.connection, socket) do
+        finish_open(owned, bind, socket, attempt, spec, result, writer)
+      else
+        error ->
+          retire_failed_bind(owned, writer, attempt.fence, deadline, error)
+
+          {:stop, :normal, error, %{owned | retiring: true}}
+      end
+    else
+      {:reservation_refused, error} ->
+        operation_timing(
+          :failure,
+          s.opened_at_us,
+          event,
+          :open,
+          {:error, {:not_committed, error}}
+        )
+
+        :ok = DeviceRootLock.release(s.context.root_owner, s.key)
+        {:stop, :normal, error, %{s | gate: false, retiring: true, writer: nil}}
+
+      {:error, reason} = error
+      when reason in [
+             :root_resource_capacity,
+             :resource_measurement_changed,
+             :invalid_stream,
+             :inactive,
+             :closure_capacity_exhausted,
+             :readmission_required,
+             :gate_owner_required
+           ] ->
+        operation_timing(
+          :failure,
+          s.opened_at_us,
+          event,
+          :open,
+          {:error, {:not_committed, reason}}
+        )
+
+        DeviceRootLock.release(s.context.root_owner, s.key)
+        {:stop, :normal, error, %{s | gate: false, retiring: true}}
+
+      error ->
+        operation_timing(:failure, s.opened_at_us, event, :open, error)
+        {:stop, :normal, error, %{s | gate: true, retiring: true}}
+    end
+  end
+
+  defp finish_open(s, bind, socket, attempt, spec, result, writer) do
+    if s.monitor, do: Process.demonitor(s.monitor, [:flush])
+
+    next = %{
+      cancel(s)
+      | writer: writer,
+        bind: bind,
+        socket: socket,
+        monitor: Process.monitor(socket),
+        attempt: attempt,
+        spec: spec,
+        receipt: result.receipt,
+        gate: true,
+        retiring: false,
+        staged: nil,
+        first_durable: true
+    }
+
+    if result.terminal do
+      :ok = DeviceRootLock.release(s.context.root_owner, s.key)
+      {:stop, :normal, {:ok, result}, %{next | gate: false}}
+    else
+      preview_token = AcquisitionWorkflow.register(s.context, bind, spec)
+      {:reply, {:ok, result}, %{next | preview_token: preview_token}}
     end
   end
 end

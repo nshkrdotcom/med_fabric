@@ -1,13 +1,14 @@
 defmodule MedFabric.Store.Encounters do
   @moduledoc "Membership, browser session and independently optional export configuration."
   alias MedFabric.Store.AcquisitionSessions, as: S
-  alias MedFabric.Store.Postgres
 
   def open(
         db,
         %{"exam" => id, "patient_actor" => patient, "clinician_actor" => clinician} = entry
       ) do
-    Postgres.transaction(db, fn tx ->
+    S.write(db, fn tx ->
+      S.writable!(tx)
+
       case S.rows(
              tx,
              "INSERT INTO encounters(id,patient_actor,clinician_actor) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET id=EXCLUDED.id WHERE encounters.patient_actor=$2 AND encounters.clinician_actor=$3 AND encounters.closed_at IS NULL RETURNING id",
@@ -37,8 +38,9 @@ defmodule MedFabric.Store.Encounters do
   end
 
   def browser_session(db, id, enc, actor, role) when role in [:patient, :clinician] do
-    Postgres.transaction(db, fn tx ->
+    S.write(db, fn tx ->
       S.authorize_encounter!(tx, enc, actor, role, :mutate)
+      S.writable!(tx)
 
       S.rows(
         tx,
@@ -57,13 +59,13 @@ defmodule MedFabric.Store.Encounters do
   defp session_authorized_attempt?(db, id, enc, actor, role, access, attempt) do
     # Session validation only reads the encounter and browser session. Their
     # shared row locks protect the check without reserving acquisition permits.
-    case Postgres.transaction(db, fn tx ->
+    case S.write(db, fn tx ->
            S.authorize_browser!(tx, id, enc, actor, role, access, :share)
          end) do
       {:ok, :ok} ->
         true
 
-      {:error, :control_busy} when attempt < 4 ->
+      {:error, {:not_submitted, _}} when attempt < 4 ->
         Process.sleep(20 * attempt)
         session_authorized_attempt?(db, id, enc, actor, role, access, attempt + 1)
 
@@ -88,26 +90,22 @@ defmodule MedFabric.Store.Encounters do
   end
 
   def close(db, enc, actor) do
-    with {:ok, ids} <- S.control_ids(db, enc) do
-      Postgres.transaction(
-        db,
-        fn tx ->
-          S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
-          S.exact_control_ids!(tx, enc, ids)
-          S.rows(tx, "UPDATE encounters SET closed_at=clock_timestamp() WHERE id=$1", [enc])
+    S.write(
+      db,
+      fn tx ->
+        S.authorize_encounter!(tx, enc, actor, :clinician, :mutate)
+        S.writable!(tx)
+        S.rows(tx, "UPDATE encounters SET closed_at=clock_timestamp() WHERE id=$1", [enc])
 
-          S.rows(
-            tx,
-            "UPDATE acquisition_sessions SET authority_state='closed',generation=generation+1 WHERE encounter_id=$1 AND authority_state='authorized'",
-            [enc]
-          )
+        S.rows(
+          tx,
+          "UPDATE acquisition_sessions SET authority_state='closed',generation=generation+1 WHERE encounter_id=$1 AND authority_state='authorized' AND EXISTS(SELECT 1 FROM acquisitions a WHERE a.id=acquisition_sessions.id AND a.state='capturing')",
+          [enc]
+        )
 
-          :ok
-        end,
-        acquisition_ids: ids,
-        control_class: :urgent
-      )
-    end
+        :ok
+      end
+    )
   end
 
   def export(db, enc) do

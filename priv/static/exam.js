@@ -22,14 +22,48 @@ async function localSDP(peer,description,signal){
  return peer.localDescription.sdp;
 }
 const Capture={
- mounted(){const start=this.el.querySelector("[data-start]"),finish=this.el.querySelector("[data-finish]"),input=this.el.querySelector("[data-input]"),status=this.el.querySelector('[role="status"]');void listInputs(input);input.onfocus=()=>void listInputs(input);this.el.dataset.samples="0";
-  start.onclick=async()=>{start.disabled=input.disabled=true;this.current?.cleanup();this.current=new BrowserAcquisition({encounter:this.el.dataset.encounter,deviceId:input.value,csrf:csrf(),status:(state,meta)=>{status.textContent=state;this.el.dataset.state=state==="sealed"?"ready":state;if(meta.acquisition)this.el.dataset.acquisition=meta.acquisition;if(meta.digest)this.el.dataset.digest=meta.digest;finish.disabled=state!=="capturing";if(state==="sealed"||state.includes("interrupted"))start.disabled=input.disabled=false;}});try{await this.current.start();}catch{this.current.fail("Acquisition unavailable");start.disabled=input.disabled=false;}};
-  finish.onclick=()=>{finish.disabled=true;this.current?.finish().catch(()=>{});};
-  this.visibility=()=>{if(document.visibilityState!=="visible")this.current?.interrupt("page_hidden");};
+ mounted(){
+  const start=this.el.querySelector("[data-start]"),finish=this.el.querySelector("[data-finish]"),input=this.el.querySelector("[data-input]"),status=this.el.querySelector('[role="status"]');
+  void listInputs(input);input.onfocus=()=>void listInputs(input);this.el.dataset.samples="0";
+  const idle=()=>!this.current||this.current.closed;
+  const availability=enabled=>{start.disabled=input.disabled=!enabled;};
+  this.refresh=async()=>{
+    if(!idle()||this.statusAbort||this.destroyedCapture)return;
+    availability(false);
+    const controller=this.statusAbort=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),5000);
+    try{
+      const response=await fetch(`/encounters/${encodeURIComponent(this.el.dataset.encounter)}/acquisitions/browser/status`,{cache:"no-store",signal:controller.signal});
+      if(!response.ok)throw new Error("Status unavailable");
+      const prior=await response.json();
+      controller.signal.throwIfAborted();
+      if(!idle()||this.destroyedCapture)return;
+      if(!prior||typeof prior.active!=="boolean"||(prior.acquisition===null&&prior.active)||(prior.acquisition!==null&&(typeof prior.acquisition!=="string"||!prior.acquisition||typeof prior.state!=="string"||!Array.isArray(prior.committed_prefixes))))throw new Error("Invalid acquisition status");
+      if(prior.acquisition){
+        this.el.dataset.acquisition=prior.acquisition;
+        const prefixes=prior.committed_prefixes.map(p=>`attempt ${p.attempt}: ${p.durable_sample} committed samples`).join("; ");
+        const tail=prior.unsent_tail==="unknown"?"; previous page's unsent tail unknown":"";
+        status.textContent=`Previous acquisition: ${prior.state}${prior.disposition?" / "+prior.disposition:""}${prefixes?"; "+prefixes:""}${tail}${prior.active?". Await stop/expiry and settlement before starting again.":""}`;
+        this.el.dataset.state=prior.state==="sealed"?"ready":prior.state;
+        if(prior.digest)this.el.dataset.digest=prior.digest;else delete this.el.dataset.digest;
+      }else{status.textContent="No prior acquisition found. Start explicitly to capture.";this.el.dataset.state="idle";}
+      availability(!prior.active);
+    }catch{if(idle()&&!this.destroyedCapture)status.textContent="Acquisition status unknown; capture unavailable until checked.";}
+    finally{clearTimeout(timer);if(this.statusAbort===controller)this.statusAbort=null;}
+  };
+  start.onclick=async()=>{
+    if(start.disabled)return;
+    availability(false);this.statusAbort?.abort();this.current?.cleanup();
+    this.current=new BrowserAcquisition({encounter:this.el.dataset.encounter,deviceId:input.value,csrf:csrf(),status:(state,meta)=>{status.textContent=state;this.el.dataset.state=state==="sealed"?"ready":state;if(meta.acquisition)this.el.dataset.acquisition=meta.acquisition;if(meta.digest)this.el.dataset.digest=meta.digest;finish.disabled=state!=="capturing";}});
+    try{await this.current.start();}catch{this.current.fail("Acquisition unavailable");void this.refresh();}
+  };
+  finish.onclick=()=>{finish.disabled=true;this.current?.finish().catch(()=>{}).finally(()=>void this.refresh());};
+  this.visibility=()=>{if(document.visibilityState!=="visible")this.current?.interrupt("page_hidden");else void this.refresh();};
   this.pagehide=()=>this.current?.interrupt("page_suspended");
   document.addEventListener("visibilitychange",this.visibility);window.addEventListener("pagehide",this.pagehide);
   this.observe=setInterval(()=>{if(this.current){let samples=this.current.produced?.sample||this.current.receipt?.durable_sample||"0";for(const entry of this.current.pending.values())samples=String(BigInt(entry.first)+BigInt(entry.count));this.el.dataset.samples=samples;this.el.dataset.pending=String(this.current.pending.size);this.el.dataset.websocketBytes=String(this.current.socket?.bufferedAmount||0);}},100);
- },destroyed(){clearInterval(this.observe);document.removeEventListener("visibilitychange",this.visibility);window.removeEventListener("pagehide",this.pagehide);this.current?.cleanup();}
+  this.statusPoll=setInterval(()=>void this.refresh(),3000);void this.refresh();
+ },destroyed(){this.destroyedCapture=true;this.statusAbort?.abort();clearInterval(this.statusPoll);clearInterval(this.observe);document.removeEventListener("visibilitychange",this.visibility);window.removeEventListener("pagehide",this.pagehide);this.current?.cleanup();}
 };
 const Talkback={
  mounted(){const button=this.el.querySelector("button"),audio=this.el.querySelector("audio"),status=this.el.querySelector('[role="status"]'),input=this.el.querySelector("[data-input]"),role=this.el.dataset.role;void listInputs(input);input.onfocus=()=>void listInputs(input);
@@ -160,6 +194,46 @@ const DeviceMonitor={
  },
  destroyed(){this.dispose();}
 };
+// Persist only the opaque request key, never evidence or a submission queue.
+const ManualPulse={mounted(){
+ const storageKey="mf-manual-pulse-request:"+JSON.stringify([this.el.dataset.encounter,this.el.dataset.actor]);
+ const button=this.el.querySelector("button"),output=this.el.querySelector("output");
+ let key=null,busy=false;
+ const status=(text,disabled)=>{output.textContent=text;button.disabled=disabled;busy=disabled;};
+ const clear=()=>{sessionStorage.removeItem(storageKey);key=null;};
+ const saved=()=>{try{clear();this.el.reset();status("Evidence saved. Enter a new measurement only if intended.",false);}catch{status("Cannot retire request identity",true);}};
+ const lookup=()=>{if(!key){status("",false);return;}status("Checking previous request",true);this.pushEvent("pulse_status",{request_id:key},reply=>{
+  if(reply.status==="saved")saved();else if(reply.status==="missing")status("Previous request not found; re-enter the same measurement to retry.",false);else status("Previous outcome unavailable; reconnect to check",true);
+ });};
+ this.lookup=lookup;
+ try{key=sessionStorage.getItem(storageKey);lookup();}catch{status("Request identity storage unavailable",true);}
+ this.el.onsubmit=event=>{event.preventDefault();if(busy)return;
+  try{if(!key){key=crypto.randomUUID();sessionStorage.setItem(storageKey,key);} }catch{status("Request identity storage unavailable",true);return;}
+  status("Saving evidence",true);
+  this.pushEvent("pulse",{value:String(new FormData(this.el).get("value")),request_id:key},reply=>{
+   if(reply.status==="saved")saved();else lookup();
+  });
+ };
+},reconnected(){this.lookup();},disconnected(){this.el.querySelector("button").disabled=true;}};
 const NativeReview={mounted(){this.requestId=crypto.randomUUID();this.el.querySelector("[data-accept]")?.addEventListener("click",()=>this.pushEvent("accept",{id:this.el.dataset.id,request_id:this.requestId}));}};
-const AcquisitionReview={mounted(){this.requestId=crypto.randomUUID();this.el.onsubmit=async event=>{event.preventDefault();const data=new FormData(this.el),output=this.el.querySelector("output");const range=String(data.get("range")||"").split(":");const choice={decision:data.get("decision"),note:String(data.get("note")||""),metrics:["pulse_rate","spo2"].filter(key=>data.has(key)),event_id:data.get("event_id")||null,ranges:range.length===3?[{stream:range[0],first:range[1],end:range[2]}]:[],acknowledged:data.has("acknowledged")?JSON.parse(this.el.dataset.defects):[]};try{const response=await fetch(this.el.dataset.endpoint,{method:"POST",headers:jsonHeaders(),body:JSON.stringify({action:"review",request_id:this.requestId,digest:this.el.dataset.digest,choice})});output.textContent=response.ok?"Clinical decision saved":"Review refused";}catch{output.textContent="Outcome unknown; retry the same decision";}};}};
-const liveSocket=new LiveSocket("/live",Socket,{params:{_csrf_token:csrf()},hooks:{Capture,Talkback,DeviceMonitor,NativeReview,AcquisitionReview}});liveSocket.connect();
+const AcquisitionReview={mounted(){
+ this.requestId=crypto.randomUUID();this.reviewBusy=false;this.reviewSaved=false;
+ let knownMissing=false,pendingChoice=null;
+ const output=this.el.querySelector("output"),button=this.el.querySelector("button[type=submit]");
+ const post=body=>fetch(this.el.dataset.endpoint,{method:"POST",cache:"no-store",headers:jsonHeaders(),body:JSON.stringify({...body,digest:this.el.dataset.digest})});
+ const saved=result=>{this.reviewSaved=true;if(button)button.disabled=true;output.textContent="Clinical decision saved"+(result?.actor?" by "+result.actor:"")+(result?.choice?.decision?": "+result.choice.decision:"");};
+ const lookup=async()=>{knownMissing=false;try{const response=await post({action:"review_status"});if(response.ok){const body=await response.json();if(body.result==="missing"){knownMissing=true;return "missing";}if(body.result){saved(body.result);return "saved";}}}catch{}output.textContent="Review status unavailable; retry status check";return "unknown";};
+ const idle=()=>{this.reviewBusy=false;if(button&&!this.reviewSaved)button.disabled=false;};
+ this.el.onsubmit=async event=>{event.preventDefault();if(this.reviewBusy||this.reviewSaved)return;this.reviewBusy=true;if(button)button.disabled=true;
+ try{
+  if(!knownMissing){if(await lookup()==="missing")output.textContent="No saved decision found; submit the intended decision";return;}
+  if(!pendingChoice){const data=new FormData(this.el),range=String(data.get("range")||"").split(":");
+   pendingChoice={decision:data.get("decision"),note:String(data.get("note")||""),metrics:["pulse_rate","spo2"].filter(key=>data.has(key)),event_id:data.get("event_id")||null,ranges:range.length===3?[{stream:range[0],first:range[1],end:range[2]}]:[],acknowledged:data.has("acknowledged")?JSON.parse(this.el.dataset.defects):[]};}
+  knownMissing=false;
+  try{const response=await post({action:"review",request_id:this.requestId,choice:pendingChoice});if(response.ok){saved((await response.json()).result);return;}}catch{}
+  if(await lookup()==="missing")output.textContent="Review not confirmed; retry the same decision";
+ }finally{idle();}
+ };
+ this.reviewBusy=true;if(button)button.disabled=true;lookup().finally(idle);
+}};
+const liveSocket=new LiveSocket("/live",Socket,{params:{_csrf_token:csrf()},hooks:{Capture,Talkback,DeviceMonitor,ManualPulse,NativeReview,AcquisitionReview}});liveSocket.connect();

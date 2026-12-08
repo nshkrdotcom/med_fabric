@@ -42,6 +42,8 @@ defmodule MedFabric.ExamWeb.DeviceLive do
          rows: acquisition_rows(enc, actor, []),
          bands: %{},
          opened_evidence: %{},
+         evidence_admission: nil,
+         gain_request: AcquisitionSessions.nonce(),
          message: nil
        )}
     else
@@ -62,18 +64,30 @@ defmodule MedFabric.ExamWeb.DeviceLive do
        ) do
       Process.send_after(self(), :refresh, 1000)
 
-      {:noreply,
-       assign(s, :rows, acquisition_rows(s.assigns.enc, s.assigns.actor, s.assigns.rows))}
+      rows = acquisition_rows(s.assigns.enc, s.assigns.actor, s.assigns.rows)
+
+      s =
+        retain_current_evidence(s, rows)
+
+      {:noreply, assign(s, :rows, rows)}
     else
-      {:noreply, redirect(s, to: "/")}
+      {:noreply, redirect(close_evidence(s), to: "/")}
     end
+  end
+
+  defp retain_current_evidence(s, rows) do
+    if Enum.all?(Map.keys(s.assigns.opened_evidence), fn {id, digest} ->
+         Enum.any?(rows, &(&1.id == id and &1.digest == digest))
+       end),
+       do: s,
+       else: close_evidence(s)
   end
 
   defp acquisition_rows(enc, actor, previous) do
     case AcquisitionWorkflow.list(Exam.context(), enc, actor) do
       {:ok, rows} -> rows
-      {:error, :control_busy} -> previous
-      {:error, {:database_busy, _}} -> previous
+      {:error, {:not_submitted, _}} -> previous
+      {:error, {:rollback, :contention, _}} -> previous
       _ -> []
     end
   end
@@ -86,7 +100,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
          s.assigns.actor,
          :clinician,
          :read
-       ), do: event(event, params, s), else: {:noreply, redirect(s, to: "/")}
+       ), do: event(event, params, s), else: {:noreply, redirect(close_evidence(s), to: "/")}
   end
 
   defp event("grant", p, s) do
@@ -109,43 +123,57 @@ defmodule MedFabric.ExamWeb.DeviceLive do
   end
 
   defp event("open-evidence", %{"id" => id}, s) do
+    # Only one full evidence value may be retained by this owner. The root
+    # monitors the LiveView and keeps its charge until close or process exit.
+    s = close_evidence(s)
+    context = Exam.context()
+
     with %{digest: digest} when is_binary(digest) <- Enum.find(s.assigns.rows, &(&1.id == id)),
-         {:ok, manifest} <-
-           AcquisitionManifest.promoted(
-             Exam.context(),
+         {:ok, admission} <- AcquisitionWorkflow.acquire_read_admission(context) do
+      case AcquisitionManifest.promoted(
+             context,
              s.assigns.enc,
              id,
              s.assigns.actor,
              digest,
              AcquisitionSessions.manifest_body_limit()
            ) do
-      {:noreply, assign(s, opened_evidence: %{{id, digest} => manifest}, message: nil)}
+        {:ok, manifest} ->
+          {:noreply,
+           assign(s,
+             opened_evidence: %{{id, digest} => manifest},
+             evidence_admission: admission,
+             message: nil
+           )}
+
+        _ ->
+          AcquisitionWorkflow.release_read_admission(admission)
+          {:noreply, assign(s, message: "Evidence unavailable")}
+      end
     else
-      _ -> {:noreply, assign(s, opened_evidence: %{}, message: "Evidence unavailable")}
+      _ -> {:noreply, assign(s, message: "Evidence unavailable or busy")}
     end
   end
 
-  defp event("close-evidence", _, s), do: {:noreply, assign(s, :opened_evidence, %{})}
+  defp event("close-evidence", _, s), do: {:noreply, close_evidence(s)}
 
   defp event("band", %{"acquisition_id" => id, "sample" => sample}, s) do
     result =
       with {:ok, index} <- Review.counter(sample),
            row when not is_nil(row) <- Enum.find(s.assigns.rows, &(&1.id == id)),
-           true <- is_binary(row.digest) and row.profile == "paired_exam",
-           {:ok, manifest} <-
-             AcquisitionManifest.promoted(
-               Exam.context(),
-               s.assigns.enc,
-               id,
-               s.assigns.actor,
-               row.digest,
-               AcquisitionSessions.manifest_body_limit()
-             ) do
-        AcquisitionWorkflow.band(manifest, index)
+           true <- is_binary(row.digest) and row.profile == "paired_exam" do
+        case s.assigns.opened_evidence[{id, row.digest}] do
+          nil ->
+            read_band(s, id, row.digest, index)
+
+          manifest ->
+            AcquisitionWorkflow.band(manifest, index)
+        end
       else
         _ -> :unavailable
       end
 
+    result = if match?({:error, _}, result), do: :unavailable, else: result
     {:noreply, assign(s, :bands, Map.put(s.assigns.bands, id, result))}
   end
 
@@ -167,21 +195,46 @@ defmodule MedFabric.ExamWeb.DeviceLive do
      assign(s, :message, if(match?({:ok, _}, result), do: "Stop requested", else: "Stop refused"))}
   end
 
-  defp event("gain", %{"acquisition_id" => id, "gain" => gain}, s) do
+  defp event("retry-settlement", %{"acquisition_id" => id} = p, s) do
+    message =
+      case AcquisitionWorkflow.retry_verification(
+             Exam.context(),
+             s.assigns.enc,
+             id,
+             {s.assigns.actor, s.assigns.session},
+             p
+           ) do
+        {:ok, :ok} -> "Settlement retry requested"
+        {:error, :commit_unknown} -> "Settlement retry outcome unknown; refresh status"
+        _ -> "Settlement retry refused"
+      end
+
+    {:noreply,
+     s
+     |> assign(:message, message)
+     |> assign(:rows, acquisition_rows(s.assigns.enc, s.assigns.actor, s.assigns.rows))}
+  end
+
+  defp event("gain", %{"acquisition_id" => id, "gain" => gain, "request_id" => request_id}, s) do
     result =
       DeviceCommands.request(
         Exam.context().db,
         s.assigns.enc,
         id,
         s.assigns.actor,
+        request_id,
         gain
       )
 
     {:noreply,
-     assign(
-       s,
+     s
+     |> assign(
        :message,
        if(match?({:ok, _}, result), do: "Monitor command requested", else: "Command refused")
+     )
+     |> assign(
+       :gain_request,
+       if(match?({:ok, _}, result), do: AcquisitionSessions.nonce(), else: s.assigns.gain_request)
      )}
   end
 
@@ -205,6 +258,26 @@ defmodule MedFabric.ExamWeb.DeviceLive do
   defp band_text(ranges) when is_list(ranges),
     do: "Possible ECG ranges: " <> Enum.map_join(ranges, ", ", fn {a, b} -> "#{a}–#{b}" end)
 
+  defp close_evidence(s) do
+    AcquisitionWorkflow.release_read_admission(s.assigns.evidence_admission)
+    assign(s, opened_evidence: %{}, evidence_admission: nil)
+  end
+
+  defp read_band(s, id, digest, index) do
+    AcquisitionWorkflow.with_read_admission(Exam.context(), fn ->
+      with {:ok, manifest} <-
+             AcquisitionManifest.promoted(
+               Exam.context(),
+               s.assigns.enc,
+               id,
+               s.assigns.actor,
+               digest,
+               AcquisitionSessions.manifest_body_limit()
+             ),
+           do: AcquisitionWorkflow.band(manifest, index)
+    end)
+  end
+
   def render(assigns) do
     ~H"""
     <main><h1>Acquisitions</h1><a href={"/encounters/#{@enc}"}>Encounter</a><p>{@message}</p>
@@ -217,13 +290,24 @@ defmodule MedFabric.ExamWeb.DeviceLive do
         <button :if={Map.has_key?(@opened_evidence, {row.id, row.digest})} phx-click="close-evidence">Close evidence</button>
         <% row = %{row | manifest: row.manifest || @opened_evidence[{row.id, row.digest}]} %>
         <h2>{row.profile}</h2><p>{row.site} · {row.phase}</p>
+        <p :if={row.failure_class == "operator_retry_required"}>Settlement parked after repeated interrupted runs ({row.phase}); operator retry required.</p>
+        <p :if={row.phase in ["verification_blocked", "integrity_blocked"] && row.blocked_reason}>Blocked reason: {row.blocked_reason}</p>
+        <form :if={row.failure_class == "operator_retry_required" && row.phase in ["settlement_pending", "finalizing"]} phx-submit="retry-settlement">
+          <input type="hidden" name="acquisition_id" value={row.id} /><input type="hidden" name="mode" value="parked" /><input type="hidden" name="phase" value={row.phase} />
+          <input :if={row.phase == "finalizing"} type="hidden" name="freeze_id" value={row.freeze_id} /><input :if={row.phase == "finalizing"} type="hidden" name="frozen_digest" value={row.frozen_digest} />
+          <button>Retry parked settlement</button>
+        </form>
+        <form :if={row.phase == "verification_blocked" && row.frozen_digest} phx-submit="retry-settlement">
+          <input type="hidden" name="acquisition_id" value={row.id} /><input type="hidden" name="mode" value="verification_blocked" /><input type="hidden" name="frozen_digest" value={row.frozen_digest} />
+          <button>Retry verification</button>
+        </form>
         <button :if={row.phase == "capturing"} phx-click="stop" phx-value-id={row.id}>Request source stop</button>
         <div :if={row.live} id={"live-ecg-#{row.id}"}>
           <p>Live synthetic ECG · {row.live.unit} · samples {row.live.first}–{row.live.end_sample}; display only</p>
           <svg viewBox="0 0 800 125" role="img" aria-label="Live ECG"><polyline points={row.live.points} fill="none" stroke="currentColor" /></svg>
         </div>
         <form :if={row.profile == "paired_exam" && row.phase == "capturing"} phx-submit="gain">
-          <input type="hidden" name="acquisition_id" value={row.id} /><label>Monitor gain <select name="gain"><option value="unity">Unity</option><option value="half">Half</option></select></label><button>Request monitor gain</button>
+          <input type="hidden" name="acquisition_id" value={row.id} /><input type="hidden" name="request_id" value={@gain_request} /><label>Monitor gain <select name="gain"><option value="unity">Unity</option><option value="half">Half</option></select></label><button>Request monitor gain</button>
         </form>
         <section :if={row.phase == "capturing"} id={"monitor-#{row.id}"} phx-hook="DeviceMonitor" phx-update="ignore" data-endpoint={"/encounters/#{@enc}/acquisitions/#{row.id}/preview"} data-encounter={@enc}>
           <button type="button">Monitor audio</button><audio autoplay controls></audio><output></output>
@@ -260,7 +344,7 @@ defmodule MedFabric.ExamWeb.DeviceLive do
             <select name="decision"><option value="complete">Complete waveform review</option><option value="partial">Partial waveform review</option><option value="accept_metrics">Accept selected metrics</option><option value="reject">Reject</option><option value="repeat">Repeat</option></select>
             <input name="range" placeholder="audio:first:end" /><input name="event_id" placeholder="Event ID" />
             <label><input type="checkbox" name="spo2" />SpO₂</label><label><input type="checkbox" name="pulse_rate" />Pulse</label>
-            <label><input type="checkbox" name="acknowledged" />Acknowledge defects</label><textarea name="note"></textarea><button>Save clinical decision</button><output></output>
+            <label><input type="checkbox" name="acknowledged" />Acknowledge defects</label><textarea name="note"></textarea><button type="submit">Save clinical decision</button><output></output>
           </form>
           <p :if={row.choice}>Clinical decision: {row.choice["decision"]}</p>
           <div :for={[id,kind,status] <- row.metrics} data-observation={id} data-delivery={status}>

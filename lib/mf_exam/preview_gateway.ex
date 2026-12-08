@@ -2,7 +2,7 @@ defmodule MedFabric.Exam.PreviewGateway do
   @moduledoc "Exact registered latest slots, coalesced wakes and fixed independently bounded optional HTTP owners."
   use GenServer
   alias MedEx.Wire.FrameV1
-  alias MedFabric.Exam.{Context, DeviceRootLock, LogPrivacy}
+  alias MedFabric.Exam.{Context, LogPrivacy}
   alias MedFabric.Store.{AcquisitionSessions, Postgres}
   @slots __MODULE__.Slots
   @cap 64
@@ -71,9 +71,9 @@ defmodule MedFabric.Exam.PreviewGateway do
 
     workers =
       for _ <- 1..config.feed_workers do
-        pid = spawn_link(fn -> worker(parent, context, config) end)
+        pid = spawn_link(fn -> worker(parent, config) end)
         ref = Process.monitor(pid)
-        {pid, %{ref: ref, token: nil, timer: nil, retired: false}}
+        {pid, %{ref: ref, token: nil, version: nil, timer: nil, retired: false}}
       end
 
     Process.send_after(self(), :recover_wakes, 100)
@@ -120,6 +120,14 @@ defmodule MedFabric.Exam.PreviewGateway do
   end
 
   def feed(_, _), do: :ok
+
+  def registered?(token) when is_reference(token) do
+    :ets.member(@slots, token)
+  rescue
+    ArgumentError -> false
+  end
+
+  def registered?(_), do: false
 
   defp publish_slot(_token, _source_epoch, _raw, 0), do: :ok
 
@@ -168,9 +176,8 @@ defmodule MedFabric.Exam.PreviewGateway do
         if elem(k, 0) == bind.id and elem(k, 1) == to_string(bind.source_kind), do: t
       end)
 
-    s = if old, do: remove(s, old), else: s
-
-    if map_size(s.keys) < @cap and eligible_source?(owner, spec) do
+    if (not is_nil(old) or map_size(s.keys) < @cap) and eligible_source?(owner, spec) do
+      s = if old, do: remove(s, old), else: s
       token = make_ref()
       ref = Process.monitor(owner)
       expires = now() + 30_000
@@ -209,11 +216,14 @@ defmodule MedFabric.Exam.PreviewGateway do
 
   def handle_call({:signal_returned, token}, {owner, _}, s) do
     case s.signals[token] do
-      %{owner: ^owner, ref: ref, timer: timer} ->
-        Process.demonitor(ref, [:flush])
-        Process.cancel_timer(timer)
-        Process.unlink(owner)
-        {:reply, :ok, %{s | signals: Map.delete(s.signals, token)}}
+      %{owner: ^owner, ref: ref, timer: timer, retired: false} ->
+        if Process.cancel_timer(timer) != false do
+          Process.demonitor(ref, [:flush])
+          Process.unlink(owner)
+          {:reply, :ok, %{s | signals: Map.delete(s.signals, token)}}
+        else
+          {:reply, {:error, :request_cleanup_unknown}, s}
+        end
 
       _ ->
         {:reply, {:error, :request_cleanup_unknown}, s}
@@ -235,29 +245,40 @@ defmodule MedFabric.Exam.PreviewGateway do
     {:noreply, dispatch(%{s | queue: queue})}
   end
 
-  def handle_info({:feed_done, pid, token, result}, s) do
+  def handle_info({:feed_done, pid, token, version, result}, s) do
     case s.workers[pid] do
-      %{token: ^token, timer: timer} = worker ->
-        Process.cancel_timer(timer)
-        # The synchronous HTTP call has returned only after its stream/connection cleanup.
-        # A timed-out slot is unavailable until this acknowledgement; no replacement task.
-        s = %{
-          s
-          | workers: Map.put(s.workers, pid, %{worker | token: nil, timer: nil, retired: false}),
-            busy: MapSet.delete(s.busy, token)
-        }
+      %{token: ^token, version: ^version, timer: timer, retired: false} = worker ->
+        if Process.cancel_timer(timer) != false do
+          # A completed synchronous request can free its logical slot. Native checkout
+          # retirement still requires pinned dependency qualification; a retired slot never revives here.
+          s = %{
+            s
+            | workers:
+                Map.put(s.workers, pid, %{
+                  worker
+                  | token: nil,
+                    version: nil,
+                    timer: nil,
+                    retired: not Process.alive?(pid)
+                }),
+              busy: MapSet.delete(s.busy, token)
+          }
 
-        _ = result
-        {:noreply, dispatch(s)}
+          _ = result
+          {:noreply, dispatch(s)}
+        else
+          # The deadline message already owns retirement; leave it actionable.
+          {:noreply, s}
+        end
 
       _ ->
         {:noreply, s}
     end
   end
 
-  def handle_info({:feed_deadline, pid, token}, s) do
+  def handle_info({:feed_deadline, pid, token, version}, s) do
     case s.workers[pid] do
-      %{token: ^token} = worker ->
+      %{token: ^token, version: ^version, retired: false} = worker ->
         Process.exit(pid, :kill)
         {:noreply, %{s | workers: Map.put(s.workers, pid, %{worker | retired: true})}}
 
@@ -302,7 +323,7 @@ defmodule MedFabric.Exam.PreviewGateway do
       registration = s.owners[ref] ->
         {:noreply, remove(s, registration.token)}
 
-      Map.has_key?(s.workers, pid) ->
+      match?(%{ref: ^ref}, s.workers[pid]) ->
         # An owner exit alone is not proof of checked-out HTTP/DB cleanup.
         # Preserve this finite unavailable slot until optional-service restart.
         {:noreply, %{s | workers: Map.update!(s.workers, pid, &%{&1 | retired: true})}}
@@ -354,7 +375,7 @@ defmodule MedFabric.Exam.PreviewGateway do
         ]
 
         if :ets.select_replace(@slots, spec_replace) == 1,
-          do: {:ok, {token, key, bind, spec, owner, expires}, at, raw},
+          do: {:ok, {token, key, bind, spec, owner, expires}, version, at, raw},
           else: take_slot(token, attempts - 1)
 
       _ ->
@@ -362,16 +383,25 @@ defmodule MedFabric.Exam.PreviewGateway do
     end
   end
 
-  defp dispatch_candidate(s, pid, worker, token, {:ok, row, at, raw}) do
-    if now() - at <= 200 do
-      deadline = now() + 200
-      timer = Process.send_after(self(), {:feed_deadline, pid, token}, 200)
-      send(pid, {:feed, token, row, at, raw, deadline})
+  defp dispatch_candidate(s, pid, worker, token, {:ok, row, version, at, raw}) do
+    {^token, _key, _bind, _spec, _owner, expires} = row
+    deadline = min(expires, at + 200)
+
+    if :ets.member(@slots, token) and now() < deadline do
+      timer =
+        Process.send_after(
+          self(),
+          {:feed_deadline, pid, token, version},
+          max(1, deadline - now())
+        )
+
+      send(pid, {:feed, token, version, row, at, raw, deadline, s.context})
 
       dispatch(%{
         s
         | busy: MapSet.put(s.busy, token),
-          workers: Map.put(s.workers, pid, %{worker | token: token, timer: timer})
+          workers:
+            Map.put(s.workers, pid, %{worker | token: token, version: version, timer: timer})
       })
     else
       dispatch(s)
@@ -397,17 +427,17 @@ defmodule MedFabric.Exam.PreviewGateway do
     }
   end
 
-  defp worker(parent, context, config) do
+  defp worker(parent, config) do
     parent_ref = Process.monitor(parent)
-    worker_loop(parent, parent_ref, context, config)
+    worker_loop(parent, parent_ref, config)
   end
 
-  defp worker_loop(parent, parent_ref, context, config) do
+  defp worker_loop(parent, parent_ref, config) do
     receive do
-      {:feed, token, {token, _key, bind, spec, _owner, expires}, at, raw, deadline} ->
+      {:feed, token, version, {token, _key, bind, spec, _owner, expires}, at, raw, deadline,
+       context} ->
         result =
           with true <- now() < min(expires, deadline) and now() - at <= 200,
-               true <- :ets.member(@slots, token),
                :ok <- authorize_candidate(context, bind, deadline),
                true <- :ets.member(@slots, token) and now() < deadline do
             http(
@@ -430,8 +460,8 @@ defmodule MedFabric.Exam.PreviewGateway do
             _ -> {:error, :preview_dropped}
           end
 
-        send(parent, {:feed_done, self(), token, result})
-        worker_loop(parent, parent_ref, context, config)
+        send(parent, {:feed_done, self(), token, version, result})
+        worker_loop(parent, parent_ref, config)
 
       {:DOWN, ^parent_ref, :process, ^parent, _} ->
         :ok
@@ -439,17 +469,18 @@ defmodule MedFabric.Exam.PreviewGateway do
   end
 
   defp authorize_candidate(context, bind, deadline) do
-    with {:ok, token} <- DeviceRootLock.preview_slot(context.root_owner) do
-      result =
-        Postgres.transaction(
-          Context.effects(context),
-          fn tx -> verify_preview_authority!(tx, bind) end,
-          timeout: max(1, deadline - now())
-        )
+    result =
+      Postgres.read(
+        Context.reads(context),
+        fn tx -> verify_preview_authority!(tx, bind) end,
+        timeout: max(1, min(100, deadline - now()))
+      )
 
-      :ok = DeviceRootLock.preview_done(context.root_owner, token)
-      if result == {:ok, :ok} and now() < deadline, do: :ok, else: {:error, :preview_denied}
-    end
+    if result == {:ok, :ok} and now() < deadline, do: :ok, else: {:error, :preview_denied}
+  rescue
+    _ -> {:error, :preview_denied}
+  catch
+    :exit, _ -> {:error, :preview_denied}
   end
 
   defp verify_preview_authority!(tx, bind) do
@@ -508,8 +539,7 @@ defmodule MedFabric.Exam.PreviewGateway do
           MedFabric.Exam.PreviewSignalFinch
         )
 
-      :ok = GenServer.call(__MODULE__, {:signal_returned, token}, 1_000)
-      result
+      with :ok <- GenServer.call(__MODULE__, {:signal_returned, token}, 1_000), do: result
     end
   catch
     :exit, reason ->

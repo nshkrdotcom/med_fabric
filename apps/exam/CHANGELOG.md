@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.6.1] - 2026-12-06
+
+- Preserve single-record reconciliation state on SQL refusal and fail closed
+  on a missing unlink acknowledgement during abandoned-chunk reclamation.
+
+- Retain exact stream charges and fences through uncertain effects, retry
+  checked manifest retirement, and distinguish bounded evidence inspection.
+- After checked writer retirement, fence only the stream with an unsubmitted
+  or commit-unknown settlement projection; retain its resource charge until
+  exact prefix reconciliation and fail-stop for unproved custody.
+- Preserve retired finalizer state across failed due-row polling; stop for
+  cold recovery when the work-arm commit outcome is unknown.
+- Add a real finalizer-process regression for result/DOWN and same-scan refill.
+- Qualification of this candidate is pending; prior results do not qualify it.
+
+## [0.6.0] - 2026-12-05
+
+- Require `med_ex ~> 0.7.0` and compose updated Domain, Store, and Interop
+  components.
+- Restructure OTP supervision into a two-level tree with `DeviceRootLock`
+  runtime epoch binding, isolated background workers, and Endpoint last.
+- Add S1 sealed-layout startup eligibility for eligible single-fence terminal
+  streams, bounded post-readiness async read-only scrub in
+  `ChunkReclamationWorker`, and durable `recovery_state='blocked'` inhibit
+  (exit 78) on confirmed historical integrity contradiction.
+- Wire offline `AcquisitionRecovery.block_inventory/3`,
+  `verify_inventory_file/2`, `reconcile_file/3`, and `ops/recovery.exs` for
+  streaming `MFRI4` inventory and native cluster/timeline/LSN backup-cut
+  restore authorization; remove legacy in-memory `inventory/1` and
+  `verify_aggregate/3`.
+- Harden `DeviceRootLock`, `AcquisitionIngress`, `AcquisitionSocket`, and
+  `AcquisitionFinalizer` against opening/connection races and ordinary-pool
+  starvation, and add browser lost-create reload and crash-recovery coverage.
+
 ## [0.5.0] - 2026-12-03
 
 - Replace physical capture with revision-4 inline chunks, exact predecessor

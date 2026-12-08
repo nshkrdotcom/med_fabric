@@ -3,7 +3,6 @@ defmodule MedFabric.Exam.IntegrationFixtures do
   alias MedEx.Wire.FrameV1
   alias MedFabric.Exam.AcquisitionManifest
   alias MedFabric.Exam.ClockObservations
-  alias MedFabric.Exam.DeviceRootLock
   alias MedFabric.Store.AcquisitionSessions
   alias MedFabric.Store.DeviceSessions
   alias MedFabric.Store.Encounters
@@ -33,12 +32,12 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     db =
       start_supervised!(
         Supervisor.child_spec(
-          {Postgres, url: url, parameters: [search_path: schema], pool_size: 4},
+          {Postgres, url: url, parameters: [search_path: schema], pool_size: 2},
           id: :fixture_database
         )
       )
 
-    {:ok, :ok} = Postgres.migrate(db, @uuid)
+    {:ok, :ok} = Postgres.migrate(Postgres.bootstrap(db, schema), @uuid)
     :ok = File.chmod(root, 0o700)
 
     owner =
@@ -50,6 +49,7 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     start_supervised!({Registry, keys: :unique, name: __MODULE__.Registry})
     start_supervised!({DynamicSupervisor, strategy: :one_for_one, name: __MODULE__.Writers})
     start_supervised!({Phoenix.PubSub, name: __MODULE__.PubSub})
+    start_supervised!({Task.Supervisor, name: __MODULE__.SettlementTasks})
     ClockObservations.initialize_host_generation()
 
     effect_db =
@@ -60,24 +60,30 @@ defmodule MedFabric.Exam.IntegrationFixtures do
         )
       )
 
+    urgent_db =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Postgres, url: url, parameters: [search_path: schema], pool_size: 2},
+          id: :fixture_urgent_database
+        )
+      )
+
+    policy = %{commit: :local_durable, schema: schema}
+
     context = %MedFabric.Exam.Context{
-      db: %Postgres{
-        pool: db,
-        lane: :control,
-        admission:
-          {&DeviceRootLock.acquire_control(owner, &1, &2),
-           &DeviceRootLock.return_control(owner, &1)}
-      },
-      effect_db: %Postgres{pool: effect_db, lane: :effect},
+      db: %Postgres{pool: db, lane: :ordinary, durability_policy: policy},
+      urgent_db: %Postgres{pool: urgent_db, lane: :urgent, durability_policy: policy},
+      effect_db: %Postgres{pool: effect_db, lane: :effects, durability_policy: policy},
       artifact_dir: root,
       root_owner: owner,
       registry: __MODULE__.Registry,
       writers: __MODULE__.Writers,
+      settlement_tasks: __MODULE__.SettlementTasks,
       pubsub: __MODULE__.PubSub
     }
 
     {:ok, :ok} =
-      Encounters.open(db, %{
+      Encounters.open(context.db, %{
         "exam" => "encounter",
         "patient_actor" => "patient",
         "clinician_actor" => "clinician"
@@ -86,7 +92,105 @@ defmodule MedFabric.Exam.IntegrationFixtures do
     context
   end
 
-  def device(context, profile \\ "paired_exam") do
+  # Fault injection is scoped to the disposable fixture schema. Runtime reads
+  # deliberately reject DML; these statements use an explicit write transaction.
+  def mutate(db, sql, args) do
+    {:ok, rows} = Postgres.write(db, fn tx -> AcquisitionSessions.rows(tx, sql, args) end)
+    rows
+  end
+
+  # Hold actual checked-out connections, not the retired root permit mechanism.
+  def with_held_connections(lanes, run) do
+    parent = self()
+
+    holders =
+      for {db, count} <- lanes, _ <- 1..count do
+        Task.async(fn -> hold_connection(db, parent) end)
+      end
+
+    try do
+      for task <- holders do
+        pid = task.pid
+
+        receive do
+          {:fixture_checkout, ^pid} -> :ok
+        after
+          5_000 -> raise "fixture checkout was not acquired"
+        end
+      end
+
+      run.()
+    after
+      for task <- holders, do: send(task.pid, :release_fixture_checkout)
+      for task <- holders, do: {:ok, :released} = Task.await(task, 5_000)
+    end
+  end
+
+  defp hold_connection(db, parent) do
+    Postgres.write(
+      db,
+      fn tx ->
+        [[1]] = AcquisitionSessions.rows(tx, "SELECT 1", [])
+        send(parent, {:fixture_checkout, self()})
+
+        receive do
+          :release_fixture_checkout -> :released
+        after
+          30_000 -> raise "fixture checkout not released"
+        end
+      end,
+      timeout: 35_000
+    )
+  end
+
+  def arm(context, acquisition) do
+    token = AcquisitionSessions.nonce()
+
+    {:ok, ^token} =
+      AcquisitionSessions.begin_settlement_work(context.effect_db, acquisition, token)
+
+    token
+  end
+
+  # Fixtures that intentionally begin at a frozen boundary still pass through
+  # the durable arm and retire it before admitting a new run.
+  def freeze_fixture(context, acquisition) do
+    alias MedFabric.Store.AcquisitionSessions, as: S
+    token = arm(context, acquisition)
+
+    {:ok, frozen} =
+      S.settlement(context.effect_db, acquisition, fn tx, session ->
+        S.assert_run!(tx, acquisition, token)
+        S.freeze(tx, session)
+      end)
+
+    {:ok, :ok} =
+      S.finish_settlement_work(
+        context.effect_db,
+        acquisition,
+        token,
+        {:error, :verification_deadline}
+      )
+
+    :ok = make_due(context, acquisition)
+    {:ok, frozen}
+  end
+
+  # Move the test DB clock eligibility, not the production scheduler policy.
+  # A retry may only be forced after a positively retired run.
+  def make_due(context, acquisition) do
+    [[^acquisition]] =
+      mutate(
+        context.db,
+        "UPDATE acquisitions SET settlement_next_due_at=clock_timestamp() " <>
+          "WHERE id=$1 AND settlement_run_id IS NULL AND settlement_next_due_at IS NOT NULL RETURNING id",
+        [acquisition]
+      )
+
+    :ok
+  end
+
+  def device(context, profile \\ "paired_exam", acquisition \\ "device_acquisition") do
     true = DeviceSessions.enroll(context.db, "gateway", String.duplicate("t", 48))
 
     {:ok, :ok} =
@@ -104,13 +208,12 @@ defmodule MedFabric.Exam.IntegrationFixtures do
         do: %{},
         else:
           Map.new(["audio", "ecg"], fn name ->
-            {name,
-             MedEx.Serialization.to_map(spec(name, "device_acquisition", "gateway", "boot"))}
+            {name, MedEx.Serialization.to_map(spec(name, acquisition, "gateway", "boot"))}
           end)
 
     hello = %{
       "api_revision" => 3,
-      "acquisition" => "device_acquisition",
+      "acquisition" => acquisition,
       "encounter" => "encounter",
       "boot" => "boot",
       "profile" => profile,
@@ -203,14 +306,29 @@ defmodule MedFabric.Exam.IntegrationFixtures do
   end
 
   def run_finalization(context, acquisition),
-    do:
-      run_owned(fn ->
-        AcquisitionManifest.run(
-          context,
-          acquisition,
-          System.monotonic_time(:millisecond) + 300_000
-        )
-      end)
+    do: run_finalization(context, acquisition, System.monotonic_time(:millisecond) + 300_000)
+
+  def run_finalization(context, acquisition, deadline) do
+    alias MedFabric.Store.AcquisitionSessions, as: S
+    token = S.nonce()
+
+    with {:ok, ^token} <- S.begin_settlement_work(context.effect_db, acquisition, token) do
+      context
+      |> run_owned_finalization(acquisition, token, deadline)
+      |> finish_fixture_run(context, acquisition, token)
+    end
+  end
+
+  defp run_owned_finalization(context, id, token, deadline),
+    do: run_owned(fn -> AcquisitionManifest.run(context, id, token, deadline) end)
+
+  defp finish_fixture_run({:unproved, result}, _, _, _), do: result
+
+  defp finish_fixture_run({kind, result}, context, id, token)
+       when kind in [:not_started, :retired] do
+    {:ok, :ok} = AcquisitionSessions.finish_settlement_work(context.effect_db, id, token, result)
+    result
+  end
 
   # The root lock tracks filesystem consumers, which must exit normally.
   # ExUnit shuts down its test process with :shutdown.

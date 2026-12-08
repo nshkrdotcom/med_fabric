@@ -175,7 +175,7 @@ function harness(options = {}) {
       const media = {getTracks: () => [track], getAudioTracks: () => [track]};
       return options.holdMedia ? new Promise(resolve => mediaReady.push(() => resolve(media))) : media;
     }}},
-    fetch: async (url, init) => { posts.push({url, ...init}); if (options.holdRenewal && posts.length > 1) return new Promise(() => {}); return {ok: !options.createDenied, json: async () => ({
+    fetch: async (url, init) => { posts.push({url, ...init}); if(options.lostCreateReply && posts.length===1) throw new Error("lost committed reply"); if (options.holdRenewal && posts.length > 1) return new Promise(() => {}); return {ok: !options.createDenied, json: async () => ({
       acquisition: options.wrongRenewal && posts.length > 1 ? "other" : "acquisition", creation: "creation_0123456789abcdef", source_ref: "source", stream_token: "token-" + posts.length})}; },
     AudioContext: class {
       sampleRate = 48000; state = "suspended"; destination = {}; audioWorklet = {addModule: async () => {}};
@@ -247,6 +247,31 @@ test("full waveform transport allowance cannot block its independent drain",asyn
   h.a.socket.bufferedAmount=h.a.wsBudget-1968;h.emit();await h.clock.flush();
   assert.equal(h.requests.filter(r=>r.msg.type==="checkpoint").length,1);
   h.a.cleanup();await h.clock.flush();
+});
+
+test("queued old lease timer cannot retire a renewed authority on the same socket",async()=>{
+  const h=harness();await h.start();const old=h.clock.timers.get(h.a.authorityTimer).callback,socket=h.a.socket;
+  await h.clock.advance(10);h.a.grant(30000,h.clock.now);old();
+  assert.equal(h.a.socket,socket);assert.ok(h.a.authorityActive());h.a.cleanup();
+});
+
+test("recovery cannot launch another transport after its original cutoff",async()=>{
+  const h=harness({faults:[{type:"hello",socket:2,action:"hold"}]});await h.start();
+  const started=h.clock.now;const recovery=h.a.recover();
+  await assert.rejects(h.clock.result(recovery));
+  assert.ok(h.clock.now-started<=35000);assert.equal(h.sockets.length,2);assert.equal(h.a.socket,null);
+  await h.clock.advance(60000);assert.equal(h.sockets.length,2);h.a.cleanup();
+});
+
+test("a delayed timer from a retired incarnation cannot remove a replacement waiter",async()=>{
+  const h=harness({creditFrames:1,faults:[{type:"checkpoint",action:"hold"}]});await h.start();
+  h.emit();await h.clock.flush();
+  const entry=[...h.a.waiters].find(([,waiter])=>waiter.type==="checkpoint");assert.ok(entry);
+  const [id,old]=entry,queued=h.clock.timers.get(old.timer).callback;
+  const successor={...old,socket:{},timer:old.timer+1};
+  h.a.waiters.set(id,successor);
+  queued();assert.equal(h.a.waiters.get(id),successor);assert.equal(h.a.socket,old.socket);
+  h.a.waiters.set(id,old);h.a.cleanup();await h.clock.flush();
 });
 
 test("unsolicited durable coverage cannot complete a correlated drain",async()=>{
@@ -329,4 +354,13 @@ for(const blocked of ["verification_blocked","integrity_blocked"])test("blocked 
 test("visibility or audio suspension stops capture and seals only the covered prefix",async()=>{
   const h=harness();await h.start();h.emit();h.a.interrupt("page_hidden");await h.clock.result(h.a.finish());
   assert.ok(h.producer.trackStops>0);assert.equal(h.effects.terminals,1);assert.equal(h.a.terminal.terminal,"interrupted");
+});
+
+
+test("lost creation reply retries the same page and request before starting a producer", async () => {
+  const h=harness({lostCreateReply:true});await h.start();
+  assert.equal(h.posts.length,2);
+  assert.equal(h.posts[0].body,h.posts[1].body);
+  assert.equal(h.producer.starts,1);
+  assert.equal(h.sockets.length,1);
 });

@@ -65,11 +65,19 @@ defmodule MedFabric.Exam.EffectiveUIDTest do
       assert Port.info(port) == nil
     end
 
-    # Port.close releases the child's blocking stdin read on every POSIX host.
-    port = fixture_port("import sys;sys.stdin.buffer.read()")
+    # The deadline refuses the identity, but the actual helper must exit
+    # before its caller returns. A port close is not a child exit receipt.
+    port =
+      fixture_port("""
+      import time
+      time.sleep(0.15)
+      """)
+
     start = System.monotonic_time(:millisecond)
     assert {:error, :identity_timeout} = EffectiveUID.read_port(port, 20)
-    assert System.monotonic_time(:millisecond) - start < 1000
+    elapsed = System.monotonic_time(:millisecond) - start
+    assert elapsed >= 100
+    assert elapsed < 1100
     assert Port.info(port) == nil
   end
 

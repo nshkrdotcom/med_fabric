@@ -18,10 +18,15 @@ defmodule MedFabric.Exam.ChunkReclamation do
       with true <- DeviceRootLock.maintenance_current?(context.root_owner, token),
            {:ok, catalog} <- Recovery.artifact_catalog(context.db, :maintenance),
            :ok <- AcquisitionRecovery.namespace(context, catalog) do
-        reclaim_candidates(context, catalog, token, deadline)
+        if remaining(deadline) > 0,
+          do: reclaim_candidates(context, catalog, token, deadline),
+          else: {:pre_effect_refusal, :maintenance_deadline}
       end
 
     case result do
+      {:error, :restore_reconciliation_required} ->
+        {:pre_effect_refusal, :restore_reconciliation_required}
+
       {:error, reason}
       when reason in [
              :unaccounted_root_artifacts,
@@ -29,12 +34,21 @@ defmodule MedFabric.Exam.ChunkReclamation do
              :unaccounted_stream_artifacts,
              :unaccounted_manifest,
              :receipt_not_exact,
-             :restore_reconciliation_required
+             :untrusted_artifact_inventory
            ] ->
-        {:error, :unaccounted_artifacts}
+        {:blocked_integrity, reason}
+
+      {:error, :maintenance_unknown} ->
+        {:unknown, :maintenance_unknown}
+
+      {:error, reason} ->
+        {:pre_effect_refusal, reason}
 
       false ->
-        {:error, :maintenance_owner_required}
+        {:pre_effect_refusal, :maintenance_owner_required}
+
+      {:ok, count} ->
+        {:complete, count}
 
       other ->
         other
@@ -49,7 +63,7 @@ defmodule MedFabric.Exam.ChunkReclamation do
   end
 
   defp reclaim_verified(context, catalog, token, deadline) do
-    with {:ok, verified} <- verify_receipt_pins(context, catalog, deadline) do
+    with {:ok, verified} <- verify_receipt_pins(context, catalog, token, deadline) do
       removable = Enum.take(candidates(catalog, pins(catalog, verified)), @attempt_limit)
       reclaim(context, removable, token, deadline)
     end
@@ -78,15 +92,15 @@ defmodule MedFabric.Exam.ChunkReclamation do
     end)
   end
 
-  defp verify_receipt_pins(context, catalog, deadline) do
+  defp verify_receipt_pins(context, catalog, token, deadline) do
     Enum.reduce_while(catalog.attempts, {:ok, MapSet.new()}, fn attempt, {:ok, pins} ->
-      verify_attempt(context, attempt, deadline, pins)
+      verify_attempt(context, attempt, token, deadline, pins)
     end)
   end
 
-  defp verify_attempt(_, %{receipt: nil}, _, pins), do: {:cont, {:ok, pins}}
+  defp verify_attempt(_, %{receipt: nil}, _, _, pins), do: {:cont, {:ok, pins}}
 
-  defp verify_attempt(context, attempt, deadline, pins) do
+  defp verify_attempt(context, attempt, token, deadline, pins) do
     dir = attempt_dir(context, attempt)
 
     with {:ok, spec} <- Serialization.stream_spec(attempt.descriptor),
@@ -97,13 +111,30 @@ defmodule MedFabric.Exam.ChunkReclamation do
              fence: attempt.fence,
              known_receipt: known,
              root_owner: context.root_owner,
+             maintenance_claim: token,
              timeout: remaining(deadline)
            ),
          true <- Receipt.exact_prefix?(known, prefix.receipt) do
       ancestors = [prefix.receipt | prefix.provenance.ancestor_receipts]
       {:cont, {:ok, Enum.reduce(ancestors, pins, &MapSet.put(&2, &1.fence))}}
     else
-      _ -> {:halt, {:error, :receipt_not_exact}}
+      {:error, {:read_failed, _}} = error ->
+        {:halt, error}
+
+      {:error, reason}
+      when reason in [
+             :writer_active,
+             :root_owner_unavailable,
+             :root_scope_unavailable,
+             :change_stamp_unavailable,
+             :artifact_inventory_capacity,
+             :mej1_capacity,
+             :root_entry_capacity
+           ] ->
+        {:halt, {:error, reason}}
+
+      _ ->
+        {:halt, {:error, :receipt_not_exact}}
     end
   end
 
@@ -112,30 +143,33 @@ defmodule MedFabric.Exam.ChunkReclamation do
       result =
         with true <- DeviceRootLock.maintenance_current?(context.root_owner, token),
              true <- remaining(deadline) > 0,
-             do: reclaim_attempt(context, attempt, deadline)
+             do: reclaim_attempt(context, attempt, token, deadline)
 
       case result do
         :ok -> {:cont, {:ok, count + 1}}
         {:error, :retained} -> {:cont, {:ok, count}}
-        false -> {:halt, {:error, :maintenance_deadline}}
+        false -> {:halt, {:ok, count}}
         error -> {:halt, error}
       end
     end)
   end
 
-  defp reclaim_attempt(context, attempt, deadline) do
+  defp reclaim_attempt(context, attempt, token, deadline) do
     dir = attempt_dir(context, attempt)
 
-    with {:ok, spec} <- Serialization.stream_spec(attempt.descriptor),
+    with {:ok, true} <- Recovery.reclamation_candidate(context.db, attempt),
+         {:ok, spec} <- Serialization.stream_spec(attempt.descriptor),
          {:error, absence} when absence in [:enoent, :missing_identity] <-
            Storage.recover(dir,
              stream: spec,
              fence: attempt.fence,
              root_owner: context.root_owner,
+             maintenance_claim: token,
              timeout: remaining(deadline)
            ),
-         :ok <- AcquisitionRecovery.unpublished_preparation(dir) do
-      remove_abandoned(dir)
+         :ok <- AcquisitionRecovery.unpublished_preparation(dir),
+         true <- remaining(deadline) > 0 do
+      remove_abandoned(dir, context.root_owner, token)
     else
       _ -> {:error, :retained}
     end
@@ -144,26 +178,38 @@ defmodule MedFabric.Exam.ChunkReclamation do
   # Each unlink targets a snapshotted regular file in a known abandoned directory.
   # A crash can leave a shorter unpublished directory; the next maintenance pass
   # repeats the same proof. No clinical evidence is ever a candidate.
-  defp remove_abandoned(dir) do
+  defp remove_abandoned(dir, owner, token) do
     case File.lstat(dir) do
       {:error, :enoent} ->
         :ok
 
       {:ok, %{type: :directory}} ->
+        # Planning failures before the first syscall are known no-effect.
         with :ok <- DeviceRootLock.trusted_path(dir),
              {:ok, names} <- File.ls(dir),
              true <- length(names) <= @entry_limit,
-             true <- Enum.all?(names, &safe_unpublished?(dir, &1)),
-             :ok <- unlink_files(dir, Enum.sort(names)),
-             :ok <- Storage.sync_directory(dir),
-             :ok <- File.rmdir(dir),
-             :ok <- Storage.sync_directory(Path.dirname(dir)),
-             do: :ok,
-             else: (_ -> {:error, :maintenance_unknown})
+             true <- Enum.all?(names, &safe_unpublished?(dir, &1)) do
+          unlink_abandoned(dir, names, owner, token)
+        else
+          _ -> {:error, :retained}
+        end
 
       _ ->
         {:error, :retained}
     end
+  end
+
+  defp unlink_abandoned(dir, names, owner, token) do
+    # Mark the actual destructive phase before *any* unlink/rmdir. A
+    # timeout or exception after this point cannot become a refusal.
+    :ok = DeviceRootLock.maintenance_effect(owner, token)
+
+    with :ok <- unlink_files(dir, Enum.sort(names)),
+         :ok <- Storage.sync_directory(dir),
+         :ok <- File.rmdir(dir),
+         :ok <- Storage.sync_directory(Path.dirname(dir)),
+         do: :ok,
+         else: (_ -> {:error, :maintenance_unknown})
   end
 
   defp safe_unpublished?(dir, name) do
@@ -178,7 +224,8 @@ defmodule MedFabric.Exam.ChunkReclamation do
     Enum.reduce_while(names, :ok, fn name, :ok ->
       case File.rm(Path.join(dir, name)) do
         :ok -> {:cont, :ok}
-        {:error, :enoent} -> {:cont, :ok}
+        # An enumerated file disappearing after the destructive boundary is
+        # not an acknowledged unlink under this maintenance claim.
         error -> {:halt, error}
       end
     end)

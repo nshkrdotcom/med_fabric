@@ -96,12 +96,12 @@ defmodule MedFabric.Interop.FhirTransportTest do
         raise error
       end
 
-      assert {:unknown, :possible_remote_effect} =
+      assert {:unknown, :transport_retirement_unconfirmed} =
                FhirClient.deliver(r, base_url: @base, adapter: adapter)
 
       assert_received :transport_invoked
 
-      assert {:unknown, :reconciliation_unavailable} =
+      assert {:unknown, :transport_retirement_unconfirmed} =
                FhirClient.reconcile(r, base_url: @base, adapter: adapter)
 
       assert_received :transport_invoked

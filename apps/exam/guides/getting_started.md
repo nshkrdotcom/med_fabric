@@ -1,7 +1,7 @@
 # Getting Started
 
-Configure Exam 0.5.0 with Fabric acquisition v3, SQL/artifact revision 3 and
-MedEx 0.6.0. Use the qualified Elixir `~> 1.20`/OTP toolchain, PostgreSQL and
+Configure Exam 0.6.1 with Fabric acquisition v3, SQL/artifact revision 3 and
+MedEx 0.7.1. Use the qualified Elixir `~> 1.20`/OTP toolchain, PostgreSQL and
 a local filesystem with verified exclusive OS locking and durable sync. Create a new dedicated database,
 artifact directory and immutable deployment UUID. Preserve that UUID across
 restores of the same deployment; independent deployments need different UUIDs.
@@ -52,7 +52,7 @@ supporting a FHIR header is not proof of atomic safe repetition.
 | `device_tls_certfile`, `device_tls_keyfile`, `device_tls_port`, `device_bind_ip` | Dedicated authenticated device WSS listener |
 | `preview_url`, `preview_credential_file` | Same-host isolated Preview feed and shared private signing credential, at least 32 bytes |
 | `turn_urls`, `turn_secret_file`, `relay_only` | Direct browser talkback ICE configuration |
-| `verification_workers` | Finalization workers: default 2, allowed 1–8; at most 1 during capture |
+| `verification_workers` | Finalization workers: exactly 1, including retirement |
 | `capture_memory_bytes` | Root memory admission: default 2 GiB, allowed 512 MiB–64 GiB |
 | `capture_disk_bytes` | Allocated blocks plus reservations: default 16 GiB, allowed 512 MiB–1 TiB |
 | `capture_disk_entries` | Retained entries plus reservations: default 4,000,000, allowed 120,000–4,000,000 |
@@ -127,9 +127,12 @@ Resource admission is fail-closed. Unknown filesystem or SQL cleanup retains
 its reservation; a later source request cannot reclaim it merely because a
 socket or coordinator exited. Root trust loss stops the writable VM. Retained
 artifacts count toward quota, and recovery never deletes them automatically.
-For deliberate operator retry, verify cleanup and the unchanged frozen digest
-before calling the current Store retry operation. A retry cannot rewrite source
-facts or manufacture missing authority.
+For deliberate operator retry, verify root custody and physical cleanup before
+calling the Store retry operation. Frozen verification-blocked rows require the
+unchanged digest; parked pending/finalizing rows require the exact phase and
+absent frozen input or exact freeze identity/digest. The host action is still
+pending implementation and qualification. A retry cannot rewrite source facts
+or manufacture missing authority.
 
 The production application contains no environment-controlled fault barriers.
 The strict fault lane constructs a separately identified in-memory qualification

@@ -11,6 +11,7 @@ defmodule MedFabric.Exam.RootBudgetTest do
         disk_entries: "4000000",
         disk_entries: 1.5,
         verification_workers: 0,
+        verification_workers: 2,
         verification_workers: 9,
         memory_bytes: 536_870_911,
         memory_bytes: "2147483648"

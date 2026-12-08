@@ -1,7 +1,8 @@
 defmodule MedFabric.Exam.RootOwnershipTest do
   use ExUnit.Case, async: true
   alias MedEx.Storage.EffectiveUID
-  alias MedFabric.Exam.{AcquisitionWire, DeviceRootLock}
+  alias MedFabric.Exam.{AcquisitionRecovery, AcquisitionWire, AcquisitionWorkflow, DeviceRootLock}
+  alias MedFabric.Exam.DeviceRootLock.Filesystem
   alias MedFabric.ExamWeb.AcquisitionSocket
   alias MedFabric.Store.Postgres
   @uuid "00000000-0000-4000-8000-000000000002"
@@ -30,35 +31,88 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     assert {:error, :resource_measurement_changed} =
              GenServer.call(
                owner,
-               {:reserve_resources, "paired", "new", 1, 1, token, epoch, 0, 0, :capture}
+               {:reserve_resources, "paired", "new", 1, 1, token, epoch, 0, 0, :capture,
+                System.monotonic_time(:millisecond) + 1_000}
              )
 
     assert :ok = DeviceRootLock.reserve_attempt(owner, "paired", "new", 1, 1)
   end
 
-  test "try-only permits reserve ordinary and urgent control independently", %{root: root} do
+  test "dead unconfirmed source admission cannot be replaced or rearmed", %{root: root} do
     owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
+    parent = self()
 
-    assert {:ok, ordinary} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
-    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
-    assert {:ok, other} = GenServer.call(owner, {:control_permit, ["b"], :ordinary})
-    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["c"], :ordinary})
-    assert {:ok, urgent} = GenServer.call(owner, {:control_permit, ["a"], :urgent})
-    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["b"], :urgent})
+    {source, ref} =
+      spawn_monitor(fn ->
+        send(parent, {:reserved, DeviceRootLock.admit_source(owner, "pending", self())})
+      end)
 
-    for token <- [ordinary, other, urgent],
-        do: assert(:ok == GenServer.call(owner, {:control_returned, token}))
+    assert_receive {:reserved, :ok}
+    assert_receive {:DOWN, ^ref, :process, ^source, :normal}
+    assert {:error, :root_source_capacity} = DeviceRootLock.admit_source(owner, "pending", self())
 
-    assert {:ok, token} = GenServer.call(owner, {:control_permit, ["a", "b"], :ordinary})
-    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["b"], :ordinary})
-    assert :ok = GenServer.call(owner, {:control_returned, token})
+    assert {:error, :prior_effect_not_quiescent} =
+             DeviceRootLock.source_quiescent(owner, "pending")
+
+    assert {:error, _} = DeviceRootLock.rearm_eligible(owner, "pending")
   end
 
-  test "busy control permits close clock and status requests for reconciliation", %{root: root} do
+  test "dead poisoned gate is not a rearm or source retirement proof", %{root: root} do
     owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
+    parent = self()
+    key = {"pending", "audio"}
 
-    {:ok, permit} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
+    {source, ref} =
+      spawn_monitor(fn ->
+        send(parent, {:gate, DeviceRootLock.gate(owner, key)})
+      end)
 
+    assert_receive {:gate, :ok}
+    assert_receive {:DOWN, ^ref, :process, ^source, :normal}
+
+    assert {:error, :prior_effect_not_quiescent} =
+             DeviceRootLock.rearm_eligible(owner, "pending")
+
+    assert {:error, :prior_effect_not_quiescent} =
+             DeviceRootLock.source_quiescent(owner, "pending")
+
+    assert {:ok, _, _} = DeviceRootLock.rearm_eligible(owner, "unrelated")
+  end
+
+  test "trace projection never exceeds 800 points at page boundaries" do
+    spec = %{encoding: :s16le, channels: [%{calibration: :unknown, label: "ECG"}]}
+
+    for rows <- [1, 799, 800, 801, 1_599, 1_600, 1_601] do
+      trace = AcquisitionWorkflow.trace(spec, 0, :binary.copy(<<1::little-signed-16>>, rows))
+      assert length(String.split(trace.points)) <= 800
+      assert trace.end_sample == rows
+      assert trace.low == 1 and trace.high == 1
+    end
+  end
+
+  test "allocation counts hard-linked names and rejects symbolic links", %{root: root} do
+    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
+    {:ok, ^root, token, _} = GenServer.call(owner, :allocation_context)
+    deadline = System.monotonic_time(:millisecond) + 10_000
+
+    assert {:ok, _, before_count} =
+             Filesystem.allocation(owner, root, token, deadline)
+
+    file = Path.join(root, "with-tab\tname")
+    File.write!(file, "data")
+    File.ln!(file, Path.join(root, "second-name"))
+
+    assert {:ok, _, count} =
+             Filesystem.allocation(owner, root, token, deadline)
+
+    assert count == before_count + 2
+    File.ln_s!(file, Path.join(root, "symlink"))
+
+    assert {:error, :untrusted_artifact_inventory} =
+             Filesystem.allocation(owner, root, token, deadline)
+  end
+
+  test "unavailable SQL pool closes clock and status requests for reconciliation" do
     binding = %{
       "acquisition" => "a",
       "profile" => "paired_exam",
@@ -68,12 +122,10 @@ defmodule MedFabric.Exam.RootOwnershipTest do
 
     state = %{
       context: %{
+        urgent_db: %Postgres{pool: nil, lane: :urgent},
         db: %Postgres{
           pool: nil,
-          lane: :control,
-          admission:
-            {&DeviceRootLock.acquire_control(owner, &1, &2),
-             &DeviceRootLock.return_control(owner, &1)}
+          lane: :ordinary
         }
       },
       principal: %{kind: :device},
@@ -109,34 +161,47 @@ defmodule MedFabric.Exam.RootOwnershipTest do
       assert {:stop, :normal, {1011, "reconcile_required"}, _} =
                AcquisitionSocket.handle_in({raw, [opcode: :text]}, state)
     end
-
-    :ok = GenServer.call(owner, {:control_returned, permit})
   end
 
-  test "death cannot return a checkout permit or an effect gate", %{root: root} do
+  test "deadline refuses new gate and exact slot readback does not retire another owner", %{
+    root: root
+  } do
+    owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
+    key = {"job", "audio"}
+    expired = System.monotonic_time(:millisecond) - 1
+    assert {:error, :verification_deadline} = DeviceRootLock.gate(owner, key, expired)
+    assert :ok = DeviceRootLock.verification_slot(owner, "job")
+    assert :ok = DeviceRootLock.gate(owner, key)
+    assert :ok = DeviceRootLock.gate(owner, key, expired)
+    refute DeviceRootLock.verification_gate_finished?(owner, key, :release)
+    assert :ok = DeviceRootLock.release(owner, key)
+    assert DeviceRootLock.verification_gate_finished?(owner, key, :release)
+
+    task = Task.async(fn -> DeviceRootLock.verification_gate_finished?(owner, key, :release) end)
+    refute Task.await(task)
+    assert :ok = DeviceRootLock.verification_done(owner, "job")
+    refute DeviceRootLock.verification_gate_finished?(owner, key, :release)
+  end
+
+  test "death cannot return an effect gate", %{root: root} do
     owner = start_supervised!({DeviceRootLock, name: nil, root: root, deployment_uuid: @uuid})
 
     parent = self()
 
     worker =
       spawn(fn ->
-        {:ok, token} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
         :ok = DeviceRootLock.gate(owner, {"a", "audio"})
-        send(parent, {:reserved, self(), token})
+        send(parent, {:reserved, self()})
 
         receive do
           :die -> :ok
         end
       end)
 
-    assert_receive {:reserved, ^worker, token}
+    assert_receive {:reserved, ^worker}
     ref = Process.monitor(worker)
     send(worker, :die)
     assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
-    # Neither another caller nor a successor can return the dead owner's permit,
-    # whether or not the root has consumed its monitor notification yet.
-    assert {:error, :checkout_cleanup_unknown} = GenServer.call(owner, {:control_returned, token})
-    assert {:error, :control_busy} = GenServer.call(owner, {:control_permit, ["a"], :ordinary})
     assert {:error, reason} = DeviceRootLock.gate(owner, {"a", "audio"})
     assert reason in [:prior_effect_quiescence_required, :effect_in_flight]
   end
@@ -157,6 +222,21 @@ defmodule MedFabric.Exam.RootOwnershipTest do
     assert :ok = DeviceRootLock.release(owner, key)
     refute DeviceRootLock.current_connection?(owner, key, "old")
     GenServer.stop(owner)
+  end
+
+  test "oversized unpublished evidence is capacity, not proved preparation corruption", %{
+    root: root
+  } do
+    path = Path.join(root, "partial")
+    {:ok, fd} = :file.open(path, [:raw, :binary, :write])
+    assert {:ok, 67_108_865} = :file.position(fd, 67_108_865)
+    assert :ok = :file.truncate(fd)
+    assert :ok = :file.close(fd)
+
+    assert {:error, :artifact_inventory_capacity} =
+             AcquisitionRecovery.unpublished_preparation(root)
+
+    assert File.stat!(path).size == 67_108_865
   end
 
   test "wrong types and writable nonsticky ancestors fail closed", %{root: root} do

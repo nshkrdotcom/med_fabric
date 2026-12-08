@@ -1,5 +1,6 @@
 defmodule MedFabric.Exam.AcquisitionWorkflow do
   @moduledoc "Authorized acquisition read models and bounded immutable-index playback."
+  alias MedEx.Storage.RootAuthority
   alias MedEx.Wire.FrameV1
 
   alias MedFabric.Exam.{
@@ -94,52 +95,118 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
     ArgumentError -> nil
   end
 
-  def stop(context, enc, id, actor), do: S.stop(context.db, enc, id, actor)
+  def stop(context, enc, id, actor), do: S.stop(Context.urgent(context), enc, id, actor)
+
+  def retry_verification(context, enc, id, {actor, session}, expected) do
+    with {:ok, target} <- normalize_retry_expected(expected),
+         {:ok, uuid, proof} <- rearm_eligible(context.root_owner, id),
+         {:ok, :ok} <- submit_retry(context, enc, id, {actor, session, uuid}, target) do
+      case RootAuthority.check(context.root_owner, context.artifact_dir, proof) do
+        :ok -> {:ok, :ok}
+        _ -> {:error, :commit_unknown}
+      end
+    end
+  end
+
+  defp rearm_eligible(owner, id) do
+    DeviceRootLock.rearm_eligible(owner, id)
+  catch
+    :exit, _ -> {:error, :root_owner_unavailable}
+  end
+
+  defp submit_retry(context, enc, id, authority, target) do
+    S.retry_verification(Context.urgent(context), enc, id, authority, target)
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :commit_unknown}
+  catch
+    :exit, _ -> {:error, :commit_unknown}
+  end
+
+  defp normalize_retry_expected(%{"mode" => "verification_blocked", "frozen_digest" => digest}) do
+    if MedEx.ContractRules.digest?(digest), do: {:ok, digest}, else: {:error, :retry_denied}
+  end
+
+  defp normalize_retry_expected(%{"mode" => "parked", "phase" => "settlement_pending"} = params) do
+    if params["freeze_id"] in [nil, ""] and params["frozen_digest"] in [nil, ""],
+      do: {:ok, {:parked, "settlement_pending", :no_frozen_input}},
+      else: {:error, :retry_denied}
+  end
+
+  defp normalize_retry_expected(%{
+         "mode" => "parked",
+         "phase" => "finalizing",
+         "freeze_id" => freeze_id,
+         "frozen_digest" => digest
+       }) do
+    if S.identifier?(freeze_id) and MedEx.ContractRules.digest?(digest),
+      do: {:ok, {:parked, "finalizing", {freeze_id, digest}}},
+      else: {:error, :retry_denied}
+  end
+
+  defp normalize_retry_expected(%{}), do: {:error, :retry_denied}
+  defp normalize_retry_expected(expected), do: {:ok, expected}
 
   @doc "Hold a root playback reservation through verified reads and synchronous local response handoff."
   # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
   def with_segment(context, enc, id, actor, digest, name, first, sha, respond_fun)
       when name in ["audio", "ecg"] and is_function(respond_fun, 3) do
+    with_read_admission(context, fn ->
+      read_segment(
+        %{
+          context: context,
+          enc: enc,
+          id: id,
+          actor: actor,
+          digest: digest,
+          name: name,
+          first: first,
+          sha: sha
+        },
+        respond_fun
+      )
+    end)
+  end
+
+  # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
+  def with_segment(_, _, _, _, _, _, _, _, _), do: {:error, :unknown_stream}
+
+  @doc false
+  def acquire_read_admission(context) do
     owner = context.root_owner
     token = make_ref()
     deadline = System.monotonic_time(:millisecond) + 1_000
 
     try do
-      admitted =
-        try do
-          DeviceRootLock.acquire_playback(owner, token, deadline)
-        catch
-          :exit, _ -> {:error, :playback_busy}
-        end
-
-      case admitted do
-        :ok ->
-          read_segment(
-            %{
-              context: context,
-              enc: enc,
-              id: id,
-              actor: actor,
-              digest: digest,
-              name: name,
-              first: first,
-              sha: sha
-            },
-            respond_fun
-          )
-
-        _ ->
-          {:error, :playback_busy}
+      case DeviceRootLock.acquire_playback(owner, token, deadline) do
+        :ok -> {:ok, {owner, token}}
+        _ -> {:error, :playback_busy}
       end
-    after
-      # The captured PID and token also cancel a call admitted after our timeout.
-      # A keep-alive HTTP owner need not die to return this reservation.
-      if is_pid(owner), do: send(owner, {:release_playback, self(), token})
+    catch
+      :exit, _ ->
+        # The same owner/token cancels any admission delivered after our timeout.
+        if is_pid(owner), do: send(owner, {:release_playback, self(), token})
+        {:error, :playback_busy}
     end
   end
 
-  # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
-  def with_segment(_, _, _, _, _, _, _, _, _), do: {:error, :unknown_stream}
+  @doc false
+  def release_read_admission({owner, token}) do
+    send(owner, {:release_playback, self(), token})
+    :ok
+  end
+
+  def release_read_admission(nil), do: :ok
+
+  @doc false
+  def with_read_admission(context, fun) do
+    with {:ok, admission} <- acquire_read_admission(context) do
+      try do
+        fun.()
+      after
+        release_read_admission(admission)
+      end
+    end
+  end
 
   defp read_segment(
          %{
@@ -208,7 +275,7 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
     channels = length(spec.channels)
     channel = hd(spec.channels)
     rows = max(1, div(byte_size(raw) * 8, bits * channels))
-    step = max(1, div(rows, 800))
+    step = max(1, div(rows + 799, 800))
 
     points =
       for i <- 0..(rows - 1)//step do
@@ -221,7 +288,7 @@ defmodule MedFabric.Exam.AcquisitionWorkflow do
         end
       end
 
-    {low, high} = points |> Enum.map(&elem(&1, 1)) |> Enum.min_max()
+    {{_, low}, {_, high}} = Enum.min_max_by(points, &elem(&1, 1))
 
     plotted =
       Enum.map_join(points, " ", fn {i, v} ->

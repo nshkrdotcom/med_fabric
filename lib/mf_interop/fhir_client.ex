@@ -103,6 +103,8 @@ defmodule MedFabric.Interop.FhirClient do
   def canonical_bytes(resource), do: JSON.encode_to_iodata!(resource) |> IO.iodata_to_binary()
 
   def deliver(resource, opts) do
+    opts = Keyword.put_new(opts, :cutoff_ms, System.monotonic_time(:millisecond) + 5_000)
+
     with %{
            "resourceType" => "Observation",
            "identifier" => [%{"system" => system, "value" => value} = identifier]
@@ -126,7 +128,10 @@ defmodule MedFabric.Interop.FhirClient do
         {:ok, %{status: status}} when status in [409, 412] ->
           {:conflict, :conditional_conflict}
 
-        {:error, :destination_invalid} ->
+        {:error, :transport_retirement_unconfirmed} ->
+          {:unknown, :transport_retirement_unconfirmed}
+
+        {:error, reason} when reason in [:destination_invalid, :before_http] ->
           {:noncommitted, :before_http}
 
         _ ->
@@ -163,6 +168,9 @@ defmodule MedFabric.Interop.FhirClient do
          ) do
       {:ok, %{status: 200, body: %{"resourceType" => "Bundle"} = bundle}} ->
         reconcile_bundle(resource, identifier, bundle)
+
+      {:error, :transport_retirement_unconfirmed} ->
+        {:unknown, :transport_retirement_unconfirmed}
 
       _ ->
         {:unknown, :reconciliation_unavailable}
@@ -211,22 +219,101 @@ defmodule MedFabric.Interop.FhirClient do
 
   defp request(opts, request_opts) do
     with {:ok, uri} <- destination(opts) do
+      cutoff = Keyword.get(opts, :cutoff_ms, System.monotonic_time(:millisecond) + 5_000)
+      remaining = cutoff - System.monotonic_time(:millisecond)
+
+      if remaining < 1_000 do
+        {:error, :before_http}
+      else
+        monitored_request(uri, opts, request_opts, cutoff)
+      end
+    end
+  end
+
+  defp monitored_request(uri, opts, request_opts, cutoff) do
+    tag = :erlang.alias()
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        send(tag, {tag, request_with_budget(uri, opts, request_opts, cutoff)})
+      end)
+
+    try do
+      receive do
+        {^tag, result} ->
+          receive do
+            {:DOWN, ^monitor, :process, ^pid, :normal} ->
+              if System.monotonic_time(:millisecond) < cutoff,
+                do: result,
+                else: {:error, :transport_retirement_unconfirmed}
+
+            {:DOWN, ^monitor, :process, ^pid, _} ->
+              {:error, :transport_retirement_unconfirmed}
+          after
+            max(0, cutoff - System.monotonic_time(:millisecond)) ->
+              :erlang.unalias(tag)
+              retire_request(pid, monitor)
+          end
+
+        {:DOWN, ^monitor, :process, ^pid, _} ->
+          {:error, :transport_retirement_unconfirmed}
+      after
+        max(0, cutoff - System.monotonic_time(:millisecond)) ->
+          :erlang.unalias(tag)
+          retire_request(pid, monitor)
+      end
+    after
+      :erlang.unalias(tag)
+      Process.demonitor(monitor, [:flush])
+
+      receive do
+        {^tag, _} -> :ok
+      after
+        0 -> :ok
+      end
+    end
+  end
+
+  defp retire_request(pid, monitor) do
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^pid, _} -> {:error, :transport_retirement_unconfirmed}
+    after
+      1_000 -> {:error, :transport_retirement_unconfirmed}
+    end
+  end
+
+  defp request_with_budget(uri, opts, request_opts, cutoff) do
+    budget = cutoff - System.monotonic_time(:millisecond)
+
+    if budget < 1_000 do
+      {:error, :before_http}
+    else
       Req.new(
         base_url: URI.to_string(uri),
         retry: false,
         redirect: false,
-        receive_timeout: 5_000,
+        finch: [
+          pool_timeout: min(500, budget),
+          conn_opts: [transport_opts: [timeout: min(1_000, budget)]]
+        ],
+        receive_timeout: min(5_000, budget),
         decode_body: false,
-        into: &bounded_body/2
+        into: fn event, pair ->
+          if System.monotonic_time(:millisecond) < cutoff,
+            do: bounded_body(event, pair),
+            else: abort_body(pair)
+        end
       )
-      |> Req.merge(Keyword.take(opts, [:adapter, :receive_timeout]))
+      |> Req.merge(Keyword.take(opts, [:adapter]))
       |> Req.request(request_opts)
       |> decode_response()
     end
   rescue
-    # Once the transport is invoked, an exception cannot prove that the remote
-    # side effect did not happen. Only destination validation proves no submit.
-    _ in [ArgumentError, KeyError] -> {:error, :transport_unknown}
+    _ -> {:error, :transport_retirement_unconfirmed}
+  catch
+    _, _ -> {:error, :transport_retirement_unconfirmed}
   end
 
   defp destination(opts) do
@@ -245,10 +332,12 @@ defmodule MedFabric.Interop.FhirClient do
 
     if byte_size(body) + byte_size(data) <= @max_body,
       do: {:cont, {request, %{response | body: body <> data}}},
-      else: {:halt, {request, %{response | status: 502, body: ""}}}
+      else: abort_body({request, response})
   end
 
   defp bounded_body(_, pair), do: {:cont, pair}
+
+  defp abort_body({request, response}), do: {:halt, {request, %{response | body: :aborted}}}
 
   defp decode_response({:ok, %{body: bytes} = response})
        when is_binary(bytes) and byte_size(bytes) <= @max_body do
@@ -258,7 +347,7 @@ defmodule MedFabric.Interop.FhirClient do
     end
   end
 
-  defp decode_response(_), do: {:error, :transport_unknown}
+  defp decode_response(_), do: {:error, :transport_retirement_unconfirmed}
 
   defp device_lineage(resource, native) do
     if Enum.all?(~w(source_device source_event_id parent_acquisition_id), &text?(native[&1])) and

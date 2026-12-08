@@ -100,8 +100,12 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
          true <-
            frame.stream_number == 3 and byte_size(raw) == 1968 and frame.sample_count == 960 and
              frame.source_epoch == spec.source_epoch do
-      PreviewGateway.feed(s.preview_token, raw)
-      encode_reply("monitor_credit", %{"credit_frames" => 1, "credit_bytes" => 1968}, s)
+      if PreviewGateway.registered?(s.preview_token) do
+        PreviewGateway.feed(s.preview_token, raw)
+        encode_reply("monitor_credit", %{"credit_frames" => 1, "credit_bytes" => 1968}, s)
+      else
+        recover_connection(s, "monitor_frame", :preview_unavailable)
+      end
     else
       failure -> denied(s, "monitor_frame_validation", failure)
     end
@@ -128,11 +132,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
              (s.principal.encounter == msg["encounter"] and
                 s.principal.acquisition == msg["acquisition"] and s.principal.page == msg["boot"]),
          :ok <- reserve_source(s, msg["acquisition"]),
-         {:ok, bind} <- S.admit(s.context.db, s.principal, msg) do
-      if bind.phase == "capturing",
-        do: DeviceRootLock.confirm_source(s.context.root_owner, bind.id),
-        else: DeviceRootLock.abandon_source(s.context.root_owner, bind.id)
-
+         {:ok, bind} <- submit_source(s, msg),
+         :ok <- confirm_source(s, bind) do
       frames =
         min(
           Map.get(msg, "max_credit_frames", 32),
@@ -157,12 +158,16 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
         next
       )
     else
-      {:error, :control_busy} ->
-        DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
-        recover_connection(s, "hello", :control_busy)
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "hello", :database_unavailable)
+
+      {:error, :commit_unknown} ->
+        recover_connection(s, "hello", :database_unavailable)
+
+      {:error, :source_reservation_missing} ->
+        recover_connection(s, "hello", :source_reservation_missing)
 
       failure ->
-        DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"])
         denied(s, "hello", failure)
     end
   end
@@ -242,7 +247,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     else
       {:error, reason}
       when reason in [
-             :control_busy,
+             :database_unavailable,
+             :commit_unknown,
              :prior_effect_not_quiescent,
              :resource_measurement_changed,
              :ingress_outcome_unknown,
@@ -251,7 +257,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
            ] ->
         recover_connection(s, "open_stream", reason)
 
-      {:error, {:database_busy, _}} = failure ->
+      {:error, {:rollback, :contention, _}} = failure ->
         recover_connection(s, "open_stream", failure)
 
       failure ->
@@ -274,8 +280,11 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
           preview_token: token
       })
     else
-      {:error, :control_busy} -> recover_connection(s, "open_monitor", :control_busy)
-      failure -> denied(s, "open_monitor", failure)
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "open_monitor", :database_unavailable)
+
+      failure ->
+        denied(s, "open_monitor", failure)
     end
   end
 
@@ -361,8 +370,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:error, :inventory_pending} ->
         reply("inventory_pending", %{}, s)
 
-      {:error, :control_busy} ->
-        recover_connection(s, "finish_acquisition", :control_busy)
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "finish_acquisition", :database_unavailable)
 
       failure ->
         denied(s, "finish_acquisition", failure)
@@ -376,11 +385,15 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
     with {:ok, status} <-
            retry.run(:renewal, deadline, fn ->
-             S.heartbeat(s.context.db, s.bind, msg["nonce"])
+             S.heartbeat(Context.urgent(s.context), s.bind, msg["nonce"],
+               timeout: remaining(deadline)
+             )
            end),
          poll_deadline = min(deadline, started + status.remaining_ms),
          {:ok, command} <-
-           retry.run(:command_poll, poll_deadline, fn -> command_poll(s, msg["nonce"]) end),
+           retry.run(:command_poll, poll_deadline, fn ->
+             command_poll(s, msg["nonce"], poll_deadline)
+           end),
          true <- System.monotonic_time(:millisecond) < poll_deadline do
       elapsed = System.monotonic_time(:millisecond) - started
 
@@ -390,14 +403,25 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
           "stop_requested" => status.stop_requested,
           "remaining_ms" => max(0, min(status.remaining_ms - elapsed, command["remaining_ms"]))
         }),
-        s
+        s,
+        :stream,
+        poll_deadline
       )
     else
-      false -> recover_connection(s, "heartbeat", :authority_ended)
-      {:error, {:control_deadline, _}} -> recover_connection(s, "heartbeat", :authority_ended)
-      {:error, :control_busy} -> recover_connection(s, "heartbeat", :control_busy)
-      {:error, {:database_busy, _}} = failure -> recover_connection(s, "heartbeat", failure)
-      failure -> denied(s, "heartbeat", failure)
+      false ->
+        recover_connection(s, "heartbeat", :authority_ended)
+
+      {:error, {:control_deadline, _}} ->
+        recover_connection(s, "heartbeat", :authority_ended)
+
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "heartbeat", :database_unavailable)
+
+      {:error, {:rollback, :contention, _}} = failure ->
+        recover_connection(s, "heartbeat", failure)
+
+      failure ->
+        denied(s, "heartbeat", failure)
     end
   end
 
@@ -406,8 +430,8 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
       {:ok, result} ->
         reply("durable", %{"event_id" => result.event_id, "fingerprint" => result.fingerprint}, s)
 
-      {:error, :control_busy} ->
-        recover_connection(s, "measurement", :control_busy)
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "measurement", :database_unavailable)
 
       failure ->
         denied(s, "measurement", failure)
@@ -419,7 +443,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
     case DeviceCommands.result(s.context.db, s.bind, result) do
       {:ok, :ok} -> reply("result_saved", %{}, s)
-      {:error, :control_busy} -> recover_connection(s, "result", :control_busy)
+      {:error, {:not_submitted, _}} -> recover_connection(s, "result", :database_unavailable)
       failure -> denied(s, "result", failure)
     end
   end
@@ -459,6 +483,39 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp dispatch(_, _, s, _), do: denied(s, "dispatch", :unexpected_operation)
 
+  # Only the originating admission result may abandon its pre-effect charge.
+  # A reservation refusal or failure after a committed admission is not that result.
+  defp submit_source(s, msg) do
+    case S.admit_result(s.context.db, s.principal, msg) do
+      {:error, {:rejected, reason}} ->
+        with :ok <- DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"]),
+             do: {:error, reason}
+
+      # Only the pinned pool's exact no-holder refusal permits the originating
+      # caller to undo this provisional charge. The generic before-callback
+      # marker is not native checkout/transaction retirement proof.
+      {:error, {:not_submitted, :checkout_refused}} ->
+        with :ok <- DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"]),
+             do: {:error, {:not_submitted, :unavailable}}
+
+      {:error, {:not_submitted, _}} ->
+        {:error, :commit_unknown}
+
+      {:error, {:rollback, _, _}} = error ->
+        with :ok <- DeviceRootLock.abandon_source(s.context.root_owner, msg["acquisition"]),
+             do: error
+
+      result ->
+        result
+    end
+  end
+
+  defp confirm_source(s, %{phase: "capturing"} = bind),
+    do: DeviceRootLock.confirm_source(s.context.root_owner, bind)
+
+  defp confirm_source(s, bind),
+    do: DeviceRootLock.abandon_source(s.context.root_owner, bind.id)
+
   defp reserve_source(s, id) do
     case S.phase(s.context.db, id) do
       {:ok, phase}
@@ -476,10 +533,13 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     end
   end
 
-  defp command_poll(%{principal: %{kind: :device}} = s, nonce),
-    do: DeviceCommands.poll(s.context.db, s.bind, nonce)
+  defp remaining(deadline), do: max(1, deadline - System.monotonic_time(:millisecond))
 
-  defp command_poll(s, nonce),
+  defp command_poll(%{principal: %{kind: :device}} = s, nonce, deadline),
+    do:
+      DeviceCommands.poll(Context.urgent(s.context), s.bind, nonce, timeout: remaining(deadline))
+
+  defp command_poll(s, nonce, _deadline),
     do:
       {:ok,
        %{
@@ -492,9 +552,14 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp save_fact(s, type, body) do
     case S.record_fact(s.context.db, s.bind, type, body) do
-      {:ok, :ok} -> reply("recorded", %{}, %{s | probe: nil})
-      {:error, :control_busy} -> recover_connection(s, "save_fact_#{type}", :control_busy)
-      failure -> denied(s, "save_fact_#{type}", failure)
+      {:ok, :ok} ->
+        reply("recorded", %{}, %{s | probe: nil})
+
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "save_fact_#{type}", :database_unavailable)
+
+      failure ->
+        denied(s, "save_fact_#{type}", failure)
     end
   end
 
@@ -622,6 +687,7 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp resolve_bind(s, %{"binding" => b, "lease" => lease}) do
     with {:ok, generation} <- Review.counter(b["generation"]),
+         true <- generation in 1..0x7FFFFFFFFFFFFFFF,
          true <- is_binary(lease) do
       bind = %{
         id: b["acquisition"],
@@ -667,21 +733,34 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
     end)
   end
 
-  defp reply(type, fields, s, scope \\ :stream) do
+  defp reply(type, fields, s, scope \\ :stream, deadline \\ nil) do
+    started = System.monotonic_time(:millisecond)
     # This check prevents deliberate submission to a known obsolete binding. A
     # reply already in flight remains historical truth; clients match incarnation.
     # Manifest sealing reacquires retired stream gates while proving quiescence,
     # so its acquisition-scoped reply relies on the current database binding.
-    with true <- active_stream?(scope, s),
+    with true <- is_nil(deadline) or started < deadline,
+         true <- active_stream?(scope, s),
          {:ok, :current} <-
-           sample_request(:reply_authority, s, fn -> reply_authority(scope, type, s) end),
-         true <- active_stream?(scope, s) do
+           sample_request(:reply_authority, s, fn -> reply_authority(scope, type, s, deadline) end),
+         true <- active_stream?(scope, s),
+         true <- is_nil(deadline) or System.monotonic_time(:millisecond) < deadline do
+      fields =
+        if deadline && is_integer(fields["remaining_ms"]),
+          do:
+            Map.update!(
+              fields,
+              "remaining_ms",
+              &max(0, &1 - (System.monotonic_time(:millisecond) - started))
+            ),
+          else: fields
+
       encode_reply(type, fields, s)
     else
-      {:error, :control_busy} ->
-        recover_connection(s, "reply_authority_#{type}", :control_busy)
+      {:error, {:not_submitted, _}} ->
+        recover_connection(s, "reply_authority_#{type}", :database_unavailable)
 
-      {:error, {:database_busy, _}} = failure ->
+      {:error, {:rollback, :contention, _}} = failure ->
         recover_connection(s, "reply_authority_#{type}", failure)
 
       failure ->
@@ -706,13 +785,17 @@ defmodule MedFabric.ExamWeb.AcquisitionSocket do
 
   defp active_stream?(_, _), do: true
 
-  defp reply_authority(scope, type, s) do
+  defp reply_authority(scope, type, s, deadline) do
+    opts = if deadline, do: [timeout: remaining(deadline)], else: []
+
     db =
-      if s.binding && s.binding["stream"], do: Context.effects(s.context), else: s.context.db
+      if s.binding && s.binding["stream"],
+        do: Context.effects(s.context),
+        else: Context.urgent(s.context)
 
     if scope == :acquisition or type in ["admitted", "stream_closed"],
-      do: S.status_scoped(db, s.bind, fn _, _ -> :current end),
-      else: S.scoped(db, s.bind, fn _, _ -> :current end)
+      do: S.status_scoped(db, s.bind, fn _, _ -> :current end, :share, opts),
+      else: S.scoped(db, s.bind, fn _, _ -> :current end, :share, opts)
   end
 
   defp encode_reply(type, fields, s) do

@@ -169,15 +169,26 @@ export class BrowserAcquisition {
     return this;
     } catch(error) { this.fail("Acquisition unavailable",error);throw error; }
   }
-  async create() {
-    const controller=this.creationAbort=new AbortController();
-    try {
-      return await this.bounded((async()=>{
-        const response = await fetch(`/encounters/${encodeURIComponent(this.encounter)}/acquisitions/browser`,{method: "POST",cache: "no-store",signal:controller.signal,headers: {"content-type":"application/json","x-csrf-token":this.csrf},body: JSON.stringify({page:this.page,request_id:this.creationRequest})});
-        if (!response.ok) throw new Error("Acquisition creation refused");
-        return response.json();
-      })(),35000,"Creation deadline");
-    } finally {controller.abort();if(this.creationAbort===controller)this.creationAbort=null;}
+  async create(cutoff=performance.now()+35000) {
+    // Retry only the exact current-page intent after an ambiguous reply. A
+    // fresh page cannot inherit a producer or invent the previous unsent tail.
+    const body=JSON.stringify({page:this.page,request_id:this.creationRequest});
+    for(let attempt=0;attempt<2;attempt++) {
+      if(this.closed||performance.now()>=cutoff)throw new Error("Creation deadline");
+      const controller=this.creationAbort=new AbortController();
+      try {
+        return await this.bounded((async()=>{
+          const response=await fetch(`/encounters/${encodeURIComponent(this.encounter)}/acquisitions/browser`,{method:"POST",cache:"no-store",signal:controller.signal,headers:{"content-type":"application/json","x-csrf-token":this.csrf},body});
+          if(!response.ok){
+            const error=new Error("Acquisition creation refused");
+            error.definitive=!(response.status>=500);throw error;
+          }
+          return response.json();
+        })(),cutoff-performance.now(),"Creation deadline");
+      } catch(error) {
+        if(error.definitive||this.closed||attempt===1||performance.now()>=cutoff)throw error;
+      } finally {controller.abort();if(this.creationAbort===controller)this.creationAbort=null;}
+    }
   }
   async makeDescriptor() {
     const settings = this.media.getAudioTracks()[0].getSettings();
@@ -192,21 +203,22 @@ export class BrowserAcquisition {
     descriptor.descriptor_ref=await digest(canonical(descriptor));
     return descriptor;
   }
-  async connect(created) {
-    created=created||await this.create();
+  async connect(created,cutoff=performance.now()+35000) {
+    created=created||await this.create(cutoff);
     if(this.closed)throw this.failure||new Error("Closed");
+    if(performance.now()>=cutoff)throw new Error("Connection deadline");
     if(created.acquisition!==this.created.acquisition||created.creation!==this.created.creation||created.source_ref!==this.created.source_ref)throw new Error("Renewal identity changed");
     const url=new URL(`/encounters/${encodeURIComponent(this.encounter)}/acquisitions/browser/stream`,location.href);
     url.protocol=location.protocol==="https:"?"wss:":"ws:"; url.searchParams.set("token",created.stream_token);
     const socket=this.socket=new WebSocket(url);
-    await this.bounded(new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=()=>reject(this.transportError());socket.onclose=()=>reject(this.transportError());}),35000,"Connection deadline");
-    this.currentSocket(socket);
+    await this.bounded(new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=()=>reject(this.transportError());socket.onclose=()=>reject(this.transportError());}),Math.max(0,cutoff-performance.now()),"Connection deadline");
+    this.currentSocket(socket,cutoff);
     socket.onmessage=event=>this.message(socket,event.data);
     socket.onclose=()=>this.disconnected(socket);
     socket.onerror=()=>this.disconnected(socket);
     this.binding=null;
-    const admitted=await this.request("hello",{api_revision:3,acquisition:created.acquisition,encounter:this.encounter,profile:"browser_microphone",boot:this.page,creation:created.creation,descriptors:{audio:this.descriptor},max_credit_frames:28,max_credit_bytes:262144},true);
-    this.currentSocket(socket);
+    const admitted=await this.request("hello",{api_revision:3,acquisition:created.acquisition,encounter:this.encounter,profile:"browser_microphone",boot:this.page,creation:created.creation,descriptors:{audio:this.descriptor},max_credit_frames:28,max_credit_bytes:262144},true,cutoff);
+    this.currentSocket(socket,cutoff);
     if(admitted.binding?.acquisition!==created.acquisition||admitted.binding?.profile!=="browser_microphone"||
       uint(admitted.binding?.generation)<1n||typeof admitted.binding?.connection!=="string"||!/^[A-Za-z0-9_-]{1,96}$/.test(admitted.binding.connection)||
       Object.keys(admitted.binding).sort().join()!==["acquisition","connection","generation","profile"].join()||
@@ -214,8 +226,8 @@ export class BrowserAcquisition {
       !Number.isInteger(admitted.credit_frames)||admitted.credit_frames<1||admitted.credit_frames>28||
       !Number.isInteger(admitted.credit_bytes)||admitted.credit_bytes<1||admitted.credit_bytes>262144)throw new Error("Invalid admitted authority");
     this.binding=admitted.binding; this.lease=admitted.lease; this.frames=admitted.credit_frames; this.bytes=admitted.credit_bytes;
-    const opened=await this.request("open_stream",{stream:"audio",descriptor_ref:this.descriptor.descriptor_ref,lease:this.lease,max_credit_frames:this.frames,max_credit_bytes:this.bytes},true);
-    this.currentSocket(socket);
+    const opened=await this.request("open_stream",{stream:"audio",descriptor_ref:this.descriptor.descriptor_ref,lease:this.lease,max_credit_frames:this.frames,max_credit_bytes:this.bytes},true,cutoff);
+    this.currentSocket(socket,cutoff);
     const previous=this.receipt;
     if(!Number.isInteger(opened.credit_frames)||opened.credit_frames<(opened.type==="stream_closed"?0:1)||opened.credit_frames>this.frames||
       !Number.isInteger(opened.credit_bytes)||opened.credit_bytes<(opened.type==="stream_closed"?0:1)||opened.credit_bytes>this.bytes)throw new Error("Invalid stream credit");
@@ -247,7 +259,7 @@ export class BrowserAcquisition {
   }
   identifier(value){return typeof value==="string"&&/^[A-Za-z0-9_-]{1,96}$/.test(value);}
   transportError(){return Object.assign(new Error("Transport lost; outcome unknown"),{code:"transport_lost"});}
-  currentSocket(socket){if(this.closed||socket!==this.socket||socket.readyState!==WebSocket.OPEN)throw this.failure||this.transportError();}
+  currentSocket(socket,cutoff){if(this.closed||performance.now()>=cutoff||socket!==this.socket||socket.readyState!==WebSocket.OPEN)throw this.failure||this.transportError();}
   bounded(promise,ms,reason){
     let pending;
     const remaining=this.finishDeadline?Math.min(ms,Math.max(0,this.finishDeadline-performance.now())):ms;
@@ -259,10 +271,11 @@ export class BrowserAcquisition {
     if(!Number.isInteger(remaining)||remaining<=0||remaining>30000||started+remaining<=performance.now())throw new Error("Invalid or delayed authority");
     this.authorityDeadline=started+remaining;clearTimeout(this.authorityTimer);
     const socket=this.socket;
-    this.authorityTimer=setTimeout(()=>this.disconnected(socket),Math.max(0,this.authorityDeadline-performance.now()));
+    const timer=this.authorityTimer=setTimeout(()=>{if(this.authorityTimer===timer&&performance.now()>=this.authorityDeadline)this.disconnected(socket);},Math.max(0,this.authorityDeadline-performance.now()));
   }
-  request(type,fields={},allowBindingChange=false) {
+  request(type,fields={},allowBindingChange=false,cutoff=Infinity) {
     if(this.closed)return Promise.reject(this.failure||new Error("Closed"));
+    if(performance.now()>=cutoff)return Promise.reject(this.transportError());
     if(type!=="hello"&&!(type==="finish_acquisition"&&this.finalizing&&this.terminal)&&!this.authorityActive())return Promise.reject(this.transportError());
     if(!this.socket||this.socket.readyState!==WebSocket.OPEN||this.waiters.size>=4) return Promise.reject(this.transportError());
     const operation_id=fields.operation_id||(type === "gap" ? "gap-" + fields.id : crypto.randomUUID());
@@ -281,7 +294,7 @@ export class BrowserAcquisition {
       state.sent=true;state.bytes=bytes;this.inflight++;this.inflightBytes+=bytes;
     }
     return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{this.waiters.delete(operation_id);reject(this.transportError());this.disconnected(socket);},Math.min(35000,this.finishDeadline?Math.max(0,this.finishDeadline-performance.now()):35000));
+      const timer=setTimeout(()=>{const current=this.waiters.get(operation_id);if(current?.socket!==socket||current.timer!==timer)return;this.waiters.delete(operation_id);reject(this.transportError());this.disconnected(socket);},Math.min(35000,Math.max(0,cutoff-performance.now()),this.finishDeadline?Math.max(0,this.finishDeadline-performance.now()):35000));
       this.waiters.set(operation_id,{resolve,reject,timer,allowBindingChange,type,socket,nonce:fields.nonce,started:performance.now(),controlBytes:type==="gap"?0:encodedBytes});
       try{socket.send(raw);}catch{clearTimeout(timer);this.waiters.delete(operation_id);reject(this.transportError());this.disconnected(socket);}
     });
@@ -532,16 +545,18 @@ export class BrowserAcquisition {
   }
   recover(){
     if(this.recoveryPromise)return this.recoveryPromise;
-    this.recoveryPromise=this.bounded((async()=>{
+    const cutoff=Math.min(performance.now()+35000,this.finishDeadline||Infinity);
+    this.recoveryPromise=(async()=>{
       this.invalidate();this.status("recovering",{acquisition:this.created?.acquisition});
-      while(!this.closed&&this.retryCount<3){
+      while(!this.closed&&this.retryCount<3&&performance.now()<cutoff){
         this.retryCount++;
-        await this.pause(250*2**(this.retryCount-1));
+        await this.pause(Math.min(250*2**(this.retryCount-1),Math.max(0,cutoff-performance.now())));
         if(this.closed)throw this.failure||new Error("Closed");
-        try{await this.connect();this.status(this.stopping?"draining":"capturing",{acquisition:this.created.acquisition});return;}catch(error){if(this.closed)throw error;this.invalidate();}
+        if(performance.now()>=cutoff)break;
+        try{await this.connect(undefined,cutoff);this.status(this.stopping?"draining":"capturing",{acquisition:this.created.acquisition});return;}catch(error){if(this.closed)throw error;this.invalidate();}
       }
       throw this.failure||new Error("Recovery attempt bound");
-    })(),35000,"Recovery deadline").finally(()=>{this.recoveryPromise=null;});
+    })().catch(error=>{this.fail("interrupted; verified prefix preserved",error);throw error;}).finally(()=>{this.recoveryPromise=null;});
     this.recoveryPromise.catch(()=>{});return this.recoveryPromise;
   }
   fail(reason,error=new Error(reason)){if(!this.closed){this.failure=error;this.status(reason,{acquisition:this.created?.acquisition});this.cleanup();}}

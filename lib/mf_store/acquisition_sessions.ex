@@ -10,6 +10,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defdelegate authorize_browser!(tx, id, enc, actor, role, access, mode \\ :update), to: Authority
   @doc "Run a transaction under current capture authority and the requested lock scope."
   defdelegate scoped(db, bind, fun, mode \\ :share), to: Authority
+  @doc "Run a capture transaction with explicit transaction options."
+  defdelegate scoped(db, bind, fun, mode, opts), to: Authority
   @doc "Check whether the capture binding still has current authority."
   defdelegate current?(db, bind), to: Authority
   @doc "Check whether the binding may still read acquisition status."
@@ -19,6 +21,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
   @doc "Run a status transaction under the requested lock mode."
   defdelegate status_scoped(db, bind, fun, mode), to: Authority
+  @doc "Run a status transaction with explicit transaction options."
+  defdelegate status_scoped(db, bind, fun, mode, opts), to: Authority
   @doc "Read the acquisition and session snapshot under the requested lock mode."
   defdelegate snapshot!(tx, id, mode), to: Authority
   @doc "Verify that the locked source still has authority."
@@ -26,7 +30,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   @doc "Read remaining capture authority after the relevant rows are locked."
   defdelegate authority_ms(tx, id), to: Authority
   @doc "Renew the current acquisition connection within its authority limit."
-  defdelegate heartbeat(db, bind, nonce), to: Authority
+  defdelegate heartbeat(db, bind, nonce, opts \\ []), to: Authority
 
   @doc "Compute one local open cutoff before source authority checkout."
   defdelegate open_deadline(db, bind, budget \\ 30_000), to: Effects
@@ -58,16 +62,26 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defdelegate accept_final(db, bind, final, clock), to: Settlement
   @doc "Freeze the bounded finalization input inside the settlement transaction."
   defdelegate freeze(tx, s), to: Settlement
-  @doc "Claim the frozen finalization input for verification."
-  defdelegate begin_verification(db, id, deadline), to: Settlement
-  @doc "Record a known verification resource refusal."
-  defdelegate verification_resource_refused(db, id, reason), to: Settlement
-  @doc "Record verification failure and its retry disposition."
-  defdelegate verification_failed(db, id, reason, transient?), to: Settlement
-  @doc "Retain the verification claim when its outcome is unknown."
-  defdelegate verification_uncertain(db, id, reason), to: Settlement
+  @doc "Freeze the settlement input for the armed run with unknown-commit readback."
+  defdelegate freeze_settlement(db, id, run_id, deadline), to: Settlement
+  @doc "Arm the exact due settlement run before starting work."
+  defdelegate begin_settlement_work(db, id, run_id), to: Settlement
+  @doc "Read back the current exact work token under writable policy."
+  defdelegate confirm_settlement_work(db, id, run_id), to: Settlement
+  @doc "Assert that the locked acquisition still has the expected work token."
+  defdelegate assert_run!(tx, id, run_id), to: Settlement
+  @doc "Read the exact frozen input for this armed run before its deadline."
+  defdelegate begin_verification(db, id, run_id, deadline), to: Settlement
+  @doc "Complete a positively retired run under its exact work token."
+  defdelegate finish_settlement_work(db, id, run_id, result), to: Settlement
+  @doc "Reconcile a retired run after an earlier unconfirmed finish transaction."
+  defdelegate reconcile_settlement_work(db, id, run_id, result), to: Settlement
+  @doc "Check for armed runs that require cold reconciliation."
+  defdelegate stranded_runs?(db), to: Settlement
+  @doc "Normalize interrupted runs after cold physical reconciliation."
+  defdelegate recover_interrupted_runs(db), to: Settlement
   @doc "Request verification again for the expected frozen digest."
-  defdelegate retry_verification(db, enc, id, actor, expected_digest), to: Settlement
+  defdelegate retry_verification(db, enc, id, authority, expected_digest), to: Settlement
   @doc "Promote verified native evidence into the acquisition manifest."
   defdelegate promote(db, id, proof, deadline), to: Settlement
   @doc "Block acquisition progress pending reconciliation."
@@ -77,11 +91,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   @doc "Expire reservations that never acquired source authority."
   defdelegate expire_unadmitted(db), to: Settlement
   @doc "Close authority and claim an expired acquisition for settlement."
-  defdelegate expire(db, id), to: Settlement
-  @doc "Finish expiry processing after the source has quiesced."
-  defdelegate finish_expiry(db, id, clock), to: Settlement
-  @doc "Keep the acquisition pending for later settlement."
-  defdelegate settlement_pending(db, id), to: Settlement
+  defdelegate expire(db, id, clock), to: Settlement
 
   @profiles ["paired_exam", "plx_spot_check", "browser_microphone"]
   @snapshot_bytes 16_777_216
@@ -93,12 +103,27 @@ defmodule MedFabric.Store.AcquisitionSessions do
   def manifest_body_limit, do: @manifest_db_bytes
   def nonce, do: :crypto.strong_rand_bytes(24) |> Base.url_encode64(padding: false)
   @doc false
-  def rows(tx, sql, args),
-    do: Postgrex.query!(Postgres.pool(tx), sql, args, queue: false, timeout: 2_000).rows
+  def rows(%Postgres{} = db, sql, args) do
+    case Postgres.read(db, fn tx -> rows(tx, sql, args) end) do
+      {:ok, rows} -> rows
+      _ -> raise DBConnection.ConnectionError, message: "bounded database read unavailable"
+    end
+  end
+
+  def rows(%DBConnection{} = tx, sql, args),
+    do: Postgrex.query!(tx, sql, args, queue: false, timeout: 2_000).rows
 
   @doc false
   @spec abort(DBConnection.t(), term()) :: no_return()
-  def abort(tx, reason), do: Postgrex.rollback(tx, reason)
+  def abort(tx, reason), do: Postgrex.rollback(tx, {:domain_rejected, reason})
+
+  @doc false
+  def write(db, fun, opts \\ []) do
+    case Postgres.write(db, fun, opts) do
+      {:error, {:rejected, reason}} -> {:error, reason}
+      outcome -> outcome
+    end
+  end
 
   def create_browser(db, enc, actor, session, page, request_id) do
     if Enum.all?([page, request_id], &identifier?/1) do
@@ -106,6 +131,52 @@ defmodule MedFabric.Store.AcquisitionSessions do
     else
       {:error, :invalid_creation}
     end
+  end
+
+  @doc "Current or last own browser acquisition; never returns page or binding credentials."
+  def browser_status(db, enc, actor, session) do
+    write(db, fn tx ->
+      authorize_browser!(tx, session, enc, actor, :patient, :read, :share)
+
+      case rows(
+             tx,
+             """
+             SELECT a.id,a.state,a.disposition,m.digest,
+                    COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                      'attempt', t.number, 'durable_sample', t.receipt->>'durable_sample',
+                      'durable_sequence', t.receipt->>'durable_sequence') ORDER BY t.number)
+                      FROM stream_attempts t WHERE t.acquisition_id=a.id AND t.receipt IS NOT NULL), '[]'::jsonb)
+             FROM acquisitions a
+             LEFT JOIN acquisition_manifests m ON m.acquisition_id=a.id
+             WHERE a.encounter_id=$1 AND a.principal=$2 AND a.source_kind='browser'
+             ORDER BY (a.state IN ('reserved','capturing','settlement_pending','finalizing','verification_blocked')) DESC,
+                      a.created_at DESC,a.id DESC LIMIT 1
+             """,
+             [enc, actor]
+           ) do
+        [] ->
+          %{acquisition: nil, active: false}
+
+        [[id, state, disposition, digest, prefixes]] ->
+          %{
+            acquisition: id,
+            state: state,
+            disposition: disposition,
+            active:
+              state in [
+                "reserved",
+                "capturing",
+                "settlement_pending",
+                "finalizing",
+                "verification_blocked"
+              ],
+            digest: digest,
+            committed_prefixes: prefixes,
+            unsent_tail:
+              if(disposition in ["finished", "no_evidence"], do: "none", else: "unknown")
+          }
+      end
+    end)
   end
 
   defp create_browser_locked(tx, enc, actor, session, page, request_id) do
@@ -138,24 +209,27 @@ defmodule MedFabric.Store.AcquisitionSessions do
     end
   end
 
-  def admit(db, principal, hello) when is_map(principal) and is_map(hello) do
+  def admit(db, principal, hello) do
+    case admit_result(db, principal, hello) do
+      {:error, {:rejected, reason}} -> {:error, reason}
+      {:error, {:not_submitted, :checkout_refused}} -> {:error, {:not_submitted, :unavailable}}
+      outcome -> outcome
+    end
+  end
+
+  @doc "Admission result preserving the originating transaction disposition for root custody."
+  def admit_result(db, principal, hello) when is_map(principal) and is_map(hello) do
     with 3 <- hello["api_revision"],
          true <- Enum.all?(~w(acquisition encounter boot), &identifier?(hello[&1])),
          true <- hello["profile"] in @profiles,
          :ok <- descriptors(principal, hello) do
-      Postgres.transaction(
-        db,
-        fn tx ->
-          admit_locked(tx, principal, hello)
-        end,
-        acquisition_ids: [hello["acquisition"]]
-      )
+      Postgres.write(db, fn tx -> admit_locked(tx, principal, hello) end, admission: true)
     else
-      _ -> {:error, :invalid_hello}
+      _ -> {:error, {:rejected, :invalid_hello}}
     end
   end
 
-  def admit(_, _, _), do: {:error, :invalid_hello}
+  def admit_result(_, _, _), do: {:error, {:rejected, :invalid_hello}}
 
   defp admit_locked(tx, principal, hello) do
     enc = hello["encounter"]
@@ -351,15 +425,13 @@ defmodule MedFabric.Store.AcquisitionSessions do
     "browser microphone"
   end
 
-  def settlement(db, id, fun, class \\ :ordinary, mode \\ :settlement) do
-    Postgres.transaction(
+  def settlement(db, id, fun, mode \\ :settlement) do
+    write(
       db,
       fn tx ->
         snapshot = snapshot!(tx, id, mode)
         fun.(tx, snapshot)
-      end,
-      acquisition_ids: [id],
-      control_class: class
+      end
     )
   end
 
@@ -448,7 +520,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
 
   def manifest(db, enc, id, actor, digest, max_bytes)
       when is_integer(max_bytes) and max_bytes > 0 do
-    Postgres.transaction(
+    write(
       db,
       fn tx ->
         authorize_encounter!(tx, enc, actor, :clinician, :read, :read)
@@ -461,8 +533,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
           [[body]] -> body
           _ -> abort(tx, :unverified_manifest)
         end
-      end,
-      acquisition_ids: [id]
+      end
     )
   end
 
@@ -477,6 +548,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
     WITH base AS (
       SELECT
         a.id, a.created_at, a.profile, a.principal, s.site, a.state,
+        a.settlement_failure_class, a.blocked_reason,
+        f.freeze_id, f.digest AS frozen_digest,
         m.digest, r.choice, s.descriptors, s.generation,
         CASE
           WHEN m.body IS NULL THEN NULL
@@ -517,6 +590,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
         END AS projected_manifest
       FROM acquisitions a
       JOIN acquisition_sessions s USING(id)
+      LEFT JOIN acquisition_frozen_inputs f ON f.acquisition_id = a.id
       LEFT JOIN acquisition_manifests m ON m.acquisition_id = a.id
       LEFT JOIN reviews r ON r.acquisition_id = a.id
       WHERE a.encounter_id = $1
@@ -533,6 +607,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
     )
     SELECT
       id, profile, principal, site, state,
+      settlement_failure_class, blocked_reason, freeze_id, frozen_digest,
       CASE WHEN cumulative_bytes <= $2 THEN projected_manifest ELSE NULL END AS manifest,
       digest, choice, descriptors, generation,
       COALESCE((
@@ -546,7 +621,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
     ORDER BY created_at DESC, id DESC
     """
 
-    Postgres.transaction(db, fn tx ->
+    write(db, fn tx ->
       authorize_encounter!(tx, enc, actor, :clinician, :read, :share)
 
       for [
@@ -555,6 +630,10 @@ defmodule MedFabric.Store.AcquisitionSessions do
             principal,
             site,
             state,
+            failure_class,
+            blocked_reason,
+            freeze_id,
+            frozen_digest,
             body,
             digest,
             choice,
@@ -569,6 +648,10 @@ defmodule MedFabric.Store.AcquisitionSessions do
             device: principal,
             site: site,
             phase: state,
+            failure_class: failure_class,
+            blocked_reason: blocked_reason,
+            freeze_id: freeze_id,
+            frozen_digest: frozen_digest,
             manifest: body,
             digest: digest,
             choice: choice,
@@ -579,12 +662,12 @@ defmodule MedFabric.Store.AcquisitionSessions do
     end)
   end
 
-  def recovery_ids(db) do
+  def recovery_ids(db, excluded \\ []) when is_list(excluded) and length(excluded) <= 64 do
     for [id] <-
           rows(
             db,
-            "SELECT a.id FROM acquisitions a JOIN acquisition_sessions s USING(id) WHERE a.state IN ('settlement_pending','finalizing') ORDER BY a.created_at LIMIT 64",
-            []
+            "SELECT a.id FROM acquisitions a JOIN acquisition_sessions s USING(id) WHERE a.state IN ('settlement_pending','finalizing') AND settlement_run_id IS NULL AND settlement_next_due_at<=clock_timestamp() AND a.id<>ALL($1::text[]) ORDER BY settlement_next_due_at,a.id LIMIT 64",
+            [excluded]
           ),
         do: id
   end
@@ -600,7 +683,7 @@ defmodule MedFabric.Store.AcquisitionSessions do
   # viewer does not reserve the acquisition permit used by capture control.
   def preview_authority(db, enc, id, actor, session),
     do:
-      Postgres.transaction(
+      write(
         db,
         fn tx ->
           authorize_browser!(tx, session, enc, actor, :clinician, :mutate, :share)
@@ -625,41 +708,24 @@ defmodule MedFabric.Store.AcquisitionSessions do
         end
       )
 
-  @doc "Reserve the exact bounded acquisition set before an encounter-locking control checkout."
+  @doc "Encounter-first transaction; PostgreSQL is the sole lock authority."
   def encounter_scope(db, enc, fun, opts \\ []) do
-    with {:ok, ids} <- control_ids(db, enc) do
-      Postgres.transaction(
-        db,
-        fn tx ->
-          rows(tx, "SELECT id FROM encounters WHERE id=$1 FOR UPDATE", [enc])
-          exact_control_ids!(tx, enc, ids)
-          fun.(tx)
-        end,
-        Keyword.put(opts, :acquisition_ids, ids)
-      )
-    end
-  end
-
-  def control_ids(db, enc) do
-    ids =
-      for [id] <-
-            rows(db, "SELECT id FROM acquisitions WHERE encounter_id=$1 ORDER BY id LIMIT 65", [
-              enc
-            ]),
-          do: id
-
-    if length(ids) > 64, do: {:error, :control_capacity}, else: {:ok, ids}
-  end
-
-  def exact_control_ids!(tx, enc, ids) do
-    case control_ids(tx, enc) do
-      {:ok, ^ids} -> :ok
-      _ -> abort(tx, :control_set_changed)
-    end
+    write(
+      db,
+      fn tx ->
+        rows(tx, "SELECT id FROM encounters WHERE id=$1 FOR UPDATE", [enc])
+        fun.(tx)
+      end,
+      opts
+    )
   end
 
   def writable!(tx) do
-    unless rows(tx, "SELECT recovery_state FROM deployment_identity WHERE singleton", []) == [
+    unless rows(
+             tx,
+             "SELECT recovery_state FROM deployment_identity WHERE singleton FOR SHARE",
+             []
+           ) == [
              ["current"]
            ],
            do: abort(tx, :restore_reconciliation_required)
@@ -670,8 +736,8 @@ defmodule MedFabric.Store.AcquisitionSessions do
   defp insert_acquisition!(tx, id, enc, kind, principal, profile, parent) do
     case rows(
            tx,
-           "INSERT INTO acquisitions(id,encounter_id,source_kind,principal,profile,state,parent_acquisition_id) VALUES($1,$2,$3,$4,$5,'reserved',$6) ON CONFLICT DO NOTHING RETURNING id",
-           [id, enc, kind, principal, profile, parent]
+           "INSERT INTO acquisitions(id,encounter_id,source_kind,principal,profile,state,parent_acquisition_id,artifact_key) VALUES($1,$2,$3,$4,$5,'reserved',$6,$7) ON CONFLICT DO NOTHING RETURNING id",
+           [id, enc, kind, principal, profile, parent, Serialization.sha256(id)]
          ) do
       [[^id]] -> :ok
       _ -> abort(tx, :active_profile_busy)

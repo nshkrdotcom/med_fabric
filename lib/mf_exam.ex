@@ -1,8 +1,8 @@
 defmodule MedFabric.Exam do
   @moduledoc "Composition of common acquisition, native review and independently durable delivery."
-  alias MedFabric.Domain.{Evidence, Review}
-  alias MedFabric.Exam.{Context, DeviceRootLock}
-  alias MedFabric.Store.{AcquisitionSessions, Deliveries, Records}
+  alias MedFabric.Domain.Review
+  alias MedFabric.Exam.Context
+  alias MedFabric.Store.{Deliveries, Records}
   def lab, do: Application.fetch_env!(:mf_exam, :lab)
 
   def context do
@@ -10,19 +10,10 @@ defmodule MedFabric.Exam do
     owner = Process.whereis(MedFabric.Exam.RootOwner)
 
     %Context{
-      db: %MedFabric.Store.Postgres{
-        pool: MedFabric.Exam.Database,
-        admission:
-          {&DeviceRootLock.acquire_control(owner, &1, &2),
-           &DeviceRootLock.return_control(owner, &1)},
-        lane: :control
-      },
-      verification_workers: Map.get(lab, :verification_workers, 2),
-      effect_db: %MedFabric.Store.Postgres{
-        pool: MedFabric.Exam.EffectDatabase,
-        admission: nil,
-        lane: :effect
-      },
+      db: %MedFabric.Store.Postgres{pool: MedFabric.Exam.Database, lane: :ordinary},
+      urgent_db: %MedFabric.Store.Postgres{pool: MedFabric.Exam.UrgentDatabase, lane: :urgent},
+      verification_workers: Map.get(lab, :verification_workers, 1),
+      effect_db: %MedFabric.Store.Postgres{pool: MedFabric.Exam.EffectDatabase, lane: :effects},
       artifact_dir: lab.artifact_dir,
       root_owner: owner,
       registry: MedFabric.Exam.AcquisitionRegistry,
@@ -31,7 +22,12 @@ defmodule MedFabric.Exam do
     }
   end
 
-  def member?(enc, actor, role, db \\ MedFabric.Exam.EffectDatabase)
+  def member?(
+        enc,
+        actor,
+        role,
+        db \\ %MedFabric.Store.Postgres{pool: MedFabric.Exam.Database, lane: :ordinary}
+      )
 
   def member?(enc, actor, role, db) when role in [:patient, "patient"],
     do: Records.member?(db, enc, actor, :patient)
@@ -44,10 +40,8 @@ defmodule MedFabric.Exam do
   def announce(enc, context \\ context()),
     do: Phoenix.PubSub.broadcast(context.pubsub, "exam:" <> enc, :exam_changed)
 
-  def pulse(enc, actor, value, context \\ context()) do
-    with {:ok, evidence} <- Evidence.pulse_rate(value, DateTime.utc_now(), actor),
-         {:ok, id} <-
-           Records.put_manual(context.db, enc, AcquisitionSessions.nonce(), actor, evidence) do
+  def pulse(enc, actor, request_id, value, context \\ context()) do
+    with {:ok, id} <- Records.put_pulse(context.db, enc, actor, request_id, value) do
       announce(enc, context)
       {:ok, id}
     end
@@ -75,6 +69,15 @@ defmodule MedFabric.Exam do
       if intent.status in ["blocked", "retryable", "unresolved"],
         do: Deliveries.remediate(context.db, id, actor),
         else: {:ok, intent.status}
+    end
+  end
+
+  @doc "Resolve one delivery attempt with qualified, signed destination audit evidence."
+  def settle_delivery(enc, id, attempt_id, actor, evidence, context \\ context()) do
+    with {:ok, :ok} <- Deliveries.authorize(context.db, id, enc, actor),
+         {:ok, status} <- Deliveries.settle_attempt(context.db, id, attempt_id, actor, evidence) do
+      announce(enc, context)
+      {:ok, status}
     end
   end
 end

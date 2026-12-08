@@ -21,24 +21,56 @@ identity reconciliation to account for them. Never invent a missing decision or
 new external ID. Quarantine affected scope and block writes/dispatch if accounting
 is incomplete; block the entire namespace if scope cannot be bounded.
 
-`MedFabric.Store.Recovery.block(db, cut_point)` explicitly blocks the namespace
-using the retained PostgreSQL WAL LSN. Normal application startup refuses a
-blocked deployment. Recovery runs through a separately constructed, non-listening
-`MedFabric.Exam.Context` with the same explicit database, trusted artifact root,
-exclusive root owner and writer registry. Establish actual service/storage and
-delivery-sender quiescence first; a database flag is not proof of it.
+`MedFabric.Store.Recovery.block(db, cut_point)` is an emergency SQL fence,
+not a backup-cut certificate. Normal application startup refuses a blocked
+deployment. Stop and inhibit the Exam/Preview services, verify old cgroups
+are empty, and quiesce every external writer/sender before recovery.
 
-`MedFabric.Exam.AcquisitionRecovery.inventory(context)` acquires the common
-stream effect gates, checks every declared journal and installed manifest against
-the blocked SQL catalog, and returns canonical inventory bytes, digest and cut
-point. Preserve those exact bytes with the corresponding authoritative DB/WAL
-and spool inventory. `AcquisitionRecovery.reconcile(context, bytes, digest)`
-re-reads actual SDK recovery proofs under those gates and permits continuation
-only when deployment identity, schema, cut point, native catalog, attempt
-history, journals and manifests agree. Unknown artifact directories, missing
-later facts or conflicting prefixes refuse recovery. An operator assertion that no later effects exist cannot replace this
-inventory. Reconciliation cannot reconstruct missing decisions from remote
-FHIR resources.
+From `apps/exam`, run the non-listening command with an existing private
+server configuration containing the absolute artifact root, deployment UUID,
+`database_url` and a `maintenance_database_url` for a different database on
+the same PostgreSQL cluster.
+
+```
+mix run --no-start ../../ops/recovery.exs -- block --config /private/server.json --inventory /private/cut.mfri
+```
+
+The command uses one target PostgreSQL connection and an existing-only root
+lock. It closes target admission from the separate maintenance connection
+and verifies the target backend census afterward.
+It refuses schema drift, missing identity and other database sessions or
+prepared transactions. `block` disables connections, commits the marker and
+reads it back; it must precede the native backup. With `--inventory`, it also
+writes and independently reads back the semantic inventory through the same
+target backend, holding the root lock throughout. Use a new private output
+path outside the artifact root. Failure after admission closure leaves the
+deployment inhibited; never infer completion from a partial file. Its LSN is a lower bound
+for the blocked-marker commit, not a native backup stop LSN. It does not
+terminate other sessions, start a listener or automatically re-enable
+connections. For another offline invocation, a trusted DBA must explicitly
+allow a new connection from a separate maintenance database while all
+services and other writers remain inhibited. Keep the DBA and all other
+administrators from changing database admission during the proof. The
+`status` command checks identity without changing admission; `reconcile`
+refuses until native backup-cut authorization is implemented. A successful
+command is not permission to start the server.
+
+`MedFabric.Exam.AcquisitionRecovery.inventory_file(context, absolute_path)`
+and `verify_inventory_file/2` use the framed streaming `MFRI4` semantic
+inventory with full physical verification. They require an already blocked
+deployment, exclusive root custody and the offline database checks (connections
+disabled, no other sessions or prepared transactions). Store the inventory
+outside the artifact root. Neither operation can resume service. Offline
+`reconcile` (`reconcile_file/3` and `ops/recovery.exs reconcile --inventory
+<path> --backup-cut <path>`) checks the supplied scalar identity and full
+cold artifact and streaming semantic inventory. It refuses new unblocking:
+scalar cut metadata cannot establish actual native backup manifest verification
+or WAL ancestry. Require an approved custody-verified native backup and ancestry
+proof under uninterrupted root and database exclusion before authorizing restore.
+Never reopen database connections to recover a lost sole offline connection.
+`confirm_reconciled` only verifies an existing exact reconciliation record under
+exclusion; it does not authorize a new one. Keep service stopped when proof is
+incomplete. Reconciliation cannot reconstruct decisions from remote FHIR resources.
 
 ## Telemetry and privacy
 
@@ -152,3 +184,34 @@ actual end-to-end ACK latency. Existing checkpoint/writer_checkpoint events
 remain. Capture both distributions and maxima by stream and phase. Collector
 identifiers are correlation hashes, not acquisition/actor/source data, and
 telemetry never serializes waveform bytes, descriptors, leases or receipts.
+
+### Destination audit settlement (D4)
+
+The optional `destination_audit_file` in Exam configuration names an
+ administrator-managed JSON file with `operators` (approved actor IDs) and
+`authorities` (exact pinned HTTPS destination URL -> `{public_key,
+qualification_ref}`). `public_key` is the canonical base64 encoding of a raw
+32-byte Ed25519 public key. No trust anchors or qualification identifiers are
+accepted from a browser. Provision an anchor only after independently qualifying
+that destination's authoritative audit process for exact dispatch resolution,
+resource identity/content, uniqueness and exclusion of a late effect. A signature
+alone does not qualify a remote audit process. Default is no verifier, GET-only
+reconciliation of unknown effects.
+
+An authenticated encounter clinician who is also an approved operator may POST
+to `/encounters/:encounter_id/observations/:id/settle-delivery` with normal
+session/CSRF protection, `attempt_id` and `evidence` containing canonical base64
+`statement` and `signature`. The signed message is the ASCII domain prefix
+`medfabric.destination-audit.v1\n` (actual newline) followed by exact canonical
+MEJ1 bytes. Statement fields are the exact delivery, destination, observation,
+identifier system/value, pinned fingerprint, attempt, original token, result and
+history ordinals, `audit_ref`, `qualification_ref`, `format`, `outcome`,
+`remote_ref`, `finality`, and `remote_count` defined in `DestinationAudit`.
+A unique matched effect requires `committed_no_late_effect` and count 1;
+noncommit requires `noncommit_final`, count 0 and null remote reference.
+An ordinary GET, a missing resource, or a verified flag is insufficient.
+Store rechecks all original attempt/history bindings under its existing locks;
+repeat the exact evidence after an unknown response, never issue a new POST
+just to resolve uncertainty. Do not log or retain the submitted clinical receipt
+in the browser; the immutable SQL history retains bounded audit reference and
+proof digest. This signed adapter is not destination qualification evidence.

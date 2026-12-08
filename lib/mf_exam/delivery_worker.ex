@@ -11,18 +11,28 @@ defmodule MedFabric.Exam.DeliveryWorker do
     {:ok, context}
   end
 
-  def handle_info(:work, context) do
-    case due(context) do
-      {:ok, ids} -> Enum.each(ids, &work_one(context, &1))
-      {:error, _} -> Logger.warning("delivery_poll_failed")
-    end
+  def handle_info(_, {:paused, _context} = state), do: {:noreply, state}
 
-    Process.send_after(self(), :work, 250)
-    {:noreply, context}
+  def handle_info(:work, context) do
+    result =
+      case due(context) do
+        {:ok, []} -> :ok
+        {:ok, [id]} -> work_one(context, id)
+        {:error, _} -> Logger.warning("delivery_poll_failed")
+      end
+
+    if result == {:error, :transport_retirement_unconfirmed} do
+      {:noreply, {:paused, context}}
+    else
+      Process.send_after(self(), :work, 250)
+      {:noreply, context}
+    end
   end
 
+  def handle_info(_, context), do: {:noreply, context}
+
   defp due(context) do
-    {:ok, Deliveries.due(context.db, 4)}
+    {:ok, Deliveries.due(context.db, 1)}
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :database_unavailable}
   catch
@@ -32,6 +42,10 @@ defmodule MedFabric.Exam.DeliveryWorker do
 
   defp work_one(context, id) do
     case run(context, id) do
+      {:error, :transport_retirement_unconfirmed} = error ->
+        Logger.warning("delivery_transport_retirement_unconfirmed")
+        error
+
       {:error, :invalid_claim_history} ->
         Logger.error("delivery_claim_history_invalid")
         defer(context, id)
@@ -68,17 +82,15 @@ defmodule MedFabric.Exam.DeliveryWorker do
             Deliveries.expire_claim(context.db, id)
 
           "unresolved" ->
-            Deliveries.reconcile(
-              context.db,
-              id,
-              FhirClient.reconcile(intent.resource, base_url: intent.destination)
-            )
+            reconcile(context, id)
 
           _ ->
             :idle
         end
 
-      MedFabric.Exam.announce(intent.encounter, context)
+      if result != {:error, :transport_retirement_unconfirmed},
+        do: MedFabric.Exam.announce(intent.encounter, context)
+
       result
     end
   rescue
@@ -87,6 +99,18 @@ defmodule MedFabric.Exam.DeliveryWorker do
   catch
     :exit, {_, {module, _, _}} when module in [GenServer, DBConnection.Holder] ->
       {:error, :worker_outcome_unknown}
+  end
+
+  defp reconcile(context, id) do
+    with {:ok, snapshot} <- Deliveries.reconciliation_snapshot(context.db, id) do
+      observed = snapshot.intent
+
+      result = FhirClient.reconcile(observed.resource, base_url: observed.destination)
+
+      persist_transport_result(result, fn ->
+        Deliveries.reconcile(context.db, snapshot, result)
+      end)
+    end
   end
 
   defp prepare(context, intent) do
@@ -117,14 +141,37 @@ defmodule MedFabric.Exam.DeliveryWorker do
 
   defp dispatch(context, intent) do
     with {:ok, claim} <- Deliveries.claim_delivery(context.db, intent.id),
-         {:ok, :ok} <- Deliveries.before_dispatch(context.db, claim) do
+         started = System.monotonic_time(:millisecond),
+         {:ok, %{remaining_ms: remaining, claim: claim}} <-
+           Deliveries.before_dispatch(context.db, claim) do
+      cutoff = started + remaining - 2_500
+
       result =
         FhirClient.deliver(claim.resource,
           base_url: claim.destination,
-          pinned_bytes: claim.resource_bytes
+          pinned_bytes: claim.resource_bytes,
+          cutoff_ms: cutoff
         )
 
-      Deliveries.record_attempt_outcome(context.db, claim, result)
+      persist_transport_result(result, fn ->
+        Deliveries.record_attempt_outcome(context.db, claim, result)
+      end)
     end
   end
+
+  # Retain the existing worker boundary even when recording remote uncertainty
+  # fails. Recreating the worker/pool needs independent checkout retirement proof.
+  defp persist_transport_result({:unknown, :transport_retirement_unconfirmed}, persist) do
+    try do
+      persist.()
+    rescue
+      _ -> Logger.warning("delivery_unknown_persistence_failed")
+    catch
+      :exit, _ -> Logger.warning("delivery_unknown_persistence_failed")
+    end
+
+    {:error, :transport_retirement_unconfirmed}
+  end
+
+  defp persist_transport_result(_, persist), do: persist.()
 end

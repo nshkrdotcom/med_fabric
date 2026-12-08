@@ -54,59 +54,102 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     S.accept_final(context.db, bind, final, ClockObservations.wall_mapping())
   end
 
-  def settle_interrupted(context, id) do
-    with {:ok, _} <- S.finish_expiry(context.db, id, ClockObservations.wall_mapping()) do
-      {:ok, %{phase: "settlement_pending"}}
+  @doc "Executed only by an admitted root worker with its original absolute deadline."
+  def run(context, id, run_id, deadline) do
+    with :ok <- before_deadline(deadline),
+         :ok <- confirm_armed_run(context, id, run_id),
+         :ok <- DeviceRootLock.verification_slot(context.root_owner, id, deadline) do
+      finish_verification_slot(context, id, run_admitted(context, id, run_id, deadline))
+    else
+      {:error, _} = error -> {:not_started, error}
+    end
+  rescue
+    error ->
+      LogPrivacy.failure("manifest_verification", error, __STACKTRACE__)
+      {:unproved, {:error, :verification_failed}}
+  catch
+    :exit, reason ->
+      LogPrivacy.failure("manifest_verification", reason, __STACKTRACE__)
+      {:unproved, {:error, :verification_unknown}}
+  end
+
+  # This transaction asserts the durable token and has no application writes.
+  # An unavailable or rolled-back readback cannot admit physical work; it can
+  # retire as a capacity refusal. Token mismatch and policy violations remain
+  # unclassified, and therefore cannot clear a different run.
+  defp confirm_armed_run(context, id, run_id) do
+    case S.confirm_settlement_work(Context.effects(context), id, run_id) do
+      {:ok, ^run_id} ->
+        :ok
+
+      {:error, {:not_submitted, :unavailable}} ->
+        {:error, :settlement_reservation_unconfirmed}
+
+      {:error, {:rollback, kind, _}} when kind in [:contention, :cancelled] ->
+        {:error, :settlement_reservation_unconfirmed}
+
+      {:error, :commit_unknown} ->
+        {:error, :settlement_reservation_unconfirmed}
+
+      error ->
+        error
     end
   end
 
-  @doc "Executed only by an admitted root worker with its original absolute deadline."
-  def run(context, id, deadline) do
-    with :ok <- before_deadline(deadline),
-         :ok <- DeviceRootLock.verification_slot(context.root_owner, id) do
-      result = evaluate_verification(fn -> run_admitted(context, id, deadline) end)
-      finish_verification_slot(context, id, result)
-    end
-  catch
-    :exit, _ -> {:error, :verification_unknown}
-  end
+  defp finish_verification_slot(_context, _id, {:unproved, _} = failure), do: failure
 
   defp finish_verification_slot(context, id, result) do
-    if known_quiescent?(result) do
-      case DeviceRootLock.verification_done(context.root_owner, id) do
-        :ok -> result
-        _ -> {:error, :verification_cleanup_unknown}
-      end
-    else
-      result
+    case DeviceRootLock.verification_done(context.root_owner, id) do
+      :ok -> {:retired, result}
+      _ -> {:unproved, {:error, :verification_cleanup_unknown}}
     end
+  catch
+    :exit, {:timeout, _} ->
+      # Only the monitored scheduler can resolve this result after DOWN and
+      # an independent exact root retirement readback; no caller may finish it
+      # on this message alone.
+      retry_slot_finish(context, id, result)
   end
 
-  defp run_admitted(context, id, deadline) do
+  defp retry_slot_finish(context, id, result) do
+    case DeviceRootLock.verification_done(context.root_owner, id) do
+      :ok -> {:retired, result}
+      {:error, :verification_owner_required} -> {:retirement_unconfirmed, result}
+      _ -> {:unproved, {:error, :verification_cleanup_unknown}}
+    end
+  catch
+    :exit, {:timeout, _} -> {:retirement_unconfirmed, result}
+  end
+
+  defp run_admitted(context, id, run_id, deadline) do
     with :ok <- before_deadline(deadline),
          {:ok, s} <- S.settlement(Context.effects(context), id, fn _, s -> s end),
          :ok <- AcquisitionIngress.quiesce(context, id, Map.keys(s.descriptors), deadline),
          :ok <- DeviceRootLock.source_quiescent(context.root_owner, id),
          :ok <- before_deadline(deadline) do
       gated(context, id, Map.keys(s.descriptors), deadline, fn ->
-        verify_and_promote(context, id, s.state, deadline)
+        verify_and_promote(context, id, run_id, s.state, deadline)
       end)
+    else
+      error -> physical_outcome(error)
     end
   end
 
-  defp verify_and_promote(context, id, phase, deadline) do
-    with :ok <- prepare_freeze(context, id, phase, deadline),
+  defp verify_and_promote(context, id, run_id, phase, deadline) do
+    with :ok <- prepare_freeze(context, id, run_id, phase, deadline),
          :ok <- before_deadline(deadline),
          {:ok, frozen} when is_map(frozen) <-
-           S.begin_verification(Context.effects(context), id, deadline),
+           S.begin_verification(Context.effects(context), id, run_id, deadline),
          {:ok, verified} <- verify_inputs(context, frozen, :install, deadline),
          :ok <- before_deadline(deadline),
          {:ok, built} <- build(verified),
          :ok <- before_deadline(deadline),
          :ok <- install(context, id, built.bytes, built.digest, deadline),
-         {:ok, %{root: root, token: token}} <- root_proof(context, root(context, id)),
+         {:ok, %{root: root, token: token}} <-
+           RootAuthority.request(context.root_owner, root(context, id)),
          proof = %{
            root_owner: context.root_owner,
+           run_id: run_id,
            root: root,
            root_token: token,
            freeze_id: frozen.freeze_id,
@@ -117,7 +160,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
            manifest: built.manifest
          },
          :ok <- before_deadline(deadline),
-         {:ok, digest} <- S.promote(Context.effects(context), id, proof, deadline) do
+         {:ok, digest} <- promote_candidate(context, id, proof, deadline) do
       {:ok, digest}
     else
       {:ok, :blocked} ->
@@ -130,23 +173,24 @@ defmodule MedFabric.Exam.AcquisitionManifest do
              :root_owner_required,
              :untrusted_root
            ] ->
-        {:error, :verification_unknown}
+        {:unproved, {:error, :verification_unknown}}
 
-      {:error, _} = error ->
-        error
+      outcome ->
+        outcome
     end
   end
 
-  defp root_proof(context, path) do
-    case RootAuthority.request(context.root_owner, path) do
-      {:ok, _} = proof -> proof
-      _ -> {:error, :verification_unknown}
+  defp promote_candidate(context, id, proof, deadline) do
+    case S.promote(Context.effects(context), id, proof, deadline) do
+      {:error, :commit_unknown} -> {:error, {:promotion_unknown, proof.digest}}
+      result -> result
     end
   end
 
-  defp prepare_freeze(_context, _id, "finalizing", deadline), do: before_deadline(deadline)
+  defp prepare_freeze(_context, _id, _run_id, "finalizing", deadline),
+    do: before_deadline(deadline)
 
-  defp prepare_freeze(context, id, "settlement_pending", deadline) do
+  defp prepare_freeze(context, id, run_id, "settlement_pending", deadline) do
     with :ok <- before_deadline(deadline),
          {:ok, s} <-
            S.settlement(Context.effects(context), id, fn tx, s ->
@@ -165,16 +209,19 @@ defmodule MedFabric.Exam.AcquisitionManifest do
            end),
          :ok <- settle_streams(context, id, s, deadline),
          :ok <- before_deadline(deadline),
-         {:ok, _} <-
-           S.settlement(Context.effects(context), id, fn tx, s ->
-             deadline!(tx, deadline)
-             S.freeze(tx, s)
-           end) do
+         {:ok, _} <- freeze_settlement(context, id, run_id, deadline) do
       :ok
     end
   end
 
-  defp prepare_freeze(_, _, _, _), do: {:error, :finalization_not_pending}
+  defp prepare_freeze(_, _, _, _, _), do: {:error, :finalization_not_pending}
+
+  defp freeze_settlement(context, id, run_id, deadline) do
+    case S.freeze_settlement(Context.effects(context), id, run_id, deadline) do
+      {:error, :commit_unknown} -> {:error, :freeze_commit_unknown}
+      result -> result
+    end
+  end
 
   defp settle_streams(context, id, inputs, deadline) do
     Enum.reduce_while(Enum.sort(inputs.streams), :ok, fn {name, stream}, :ok ->
@@ -198,7 +245,9 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     with {:ok, spec} <- Serialization.stream_spec(stream.descriptor),
          {:ok, reusable, history} <- unused_reservation(context, id, name, spec, stream, deadline),
          {:ok, prefix} <-
-           AcquisitionIngress.recover_previous(context, id, name, spec, history, deadline) do
+           physical_outcome(
+             AcquisitionIngress.recover_previous(context, id, name, spec, history, deadline)
+           ) do
       settle_prefix(context, id, name, spec, prefix, reusable, deadline)
     end
   end
@@ -296,7 +345,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
              attempt.fence,
              536_870_912,
              120_000,
-             {:settlement, name}
+             {:settlement, name},
+             deadline
            ) do
       # From this boundary any exit/timeout may have admitted a physical owner.
       settle_reserved(context, id, name, spec, prefix, attempt, deadline)
@@ -308,7 +358,9 @@ defmodule MedFabric.Exam.AcquisitionManifest do
            deadline!(tx, deadline)
            S.reserve_settlement_attempt(tx, s, name)
          end) do
-      {:error, {:database_busy, _}} -> {:error, :settlement_reservation_unconfirmed}
+      {:error, {:rollback, _, _}} -> {:error, :settlement_reservation_unconfirmed}
+      {:error, {:not_submitted, _}} -> {:error, :settlement_reservation_unconfirmed}
+      {:error, :commit_unknown} -> {:error, :settlement_reservation_unconfirmed}
       result -> result
     end
   rescue
@@ -339,27 +391,56 @@ defmodule MedFabric.Exam.AcquisitionManifest do
     result =
       with :ok <- before_deadline(deadline),
            {:ok, prepared} <-
-             Storage.prepare_successor(dir, Keyword.put(opts, :admit_by, deadline)),
-           :ok <- before_deadline(deadline),
-           {:ok, :ok} <-
-             settlement_terminal(
-               context,
-               id,
-               attempt,
-               Keyword.put(opts, :predecessor, prepared),
-               deadline
-             ),
-           do: :ok
-
-    # A known pre-effect expiry can retire the logical reservation. Unknown
-    # preparation or writer completion leaves the root charged and poisoned.
-    if result == :ok or result == {:error, :verification_deadline} do
-      case DeviceRootLock.attempt_quiescent(context.root_owner, attempt.fence) do
-        :ok -> result
-        _ -> {:error, :verification_cleanup_unknown}
+             prepare_successor(dir, Keyword.put(opts, :admit_by, deadline), {id, name}),
+           :ok <- before_deadline(deadline) do
+        settlement_terminal(
+          context,
+          id,
+          attempt,
+          Keyword.put(opts, :predecessor, prepared),
+          deadline
+        )
       end
-    else
-      result
+
+    case result do
+      {:unproved, _} = failure ->
+        failure
+
+      result ->
+        outcome =
+          if match?({:retired_effect, _, _}, result),
+            do: :retired_unknown,
+            else: :completed
+
+        case DeviceRootLock.attempt_quiescent(context.root_owner, attempt.fence, outcome) do
+          :ok -> result
+          _ -> {:unproved, {:error, :verification_cleanup_unknown}}
+        end
+    end
+  end
+
+  defp prepare_successor(dir, opts, key) do
+    case Storage.prepare_successor(dir, opts) do
+      {:ok, _} = success ->
+        success
+
+      {:error, :admission_expired} = refusal ->
+        refusal
+
+      {:error, {:retired_unknown, reason}} = error
+      when reason in [
+             :root_ownership_lost,
+             :root_owner_unavailable,
+             :root_owner_required,
+             :untrusted_root
+           ] ->
+        {:unproved, error}
+
+      {:error, {:retired_unknown, reason}} ->
+        {:retired_effect, key, {:error, {:retired_unknown, reason}}}
+
+      error ->
+        {:unproved, error}
     end
   end
 
@@ -373,7 +454,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          :ok <- Postgres.effect_probe(db, authorization.admit_by),
          :ok <- DeviceRootLock.admit_effect(context.root_owner, key, authorization),
          {:ok, writer} <-
-           StreamWriter.start_link(
+           open_settlement_writer(
              opts ++
                [
                  admit_by: authorization.admit_by,
@@ -383,7 +464,7 @@ defmodule MedFabric.Exam.AcquisitionManifest do
       result =
         with {:ok, initial} <-
                StreamWriter.receipt(writer, attempt.fence, remaining(deadline, 30_000)),
-             {:ok, _} <- S.project_effect(db, authorization, initial),
+             :ok <- project_settlement_effect(db, authorization, initial, nil),
              {:ok, terminal_authorization} <-
                S.authorize_settlement(
                  db,
@@ -404,15 +485,66 @@ defmodule MedFabric.Exam.AcquisitionManifest do
                    admit_by: terminal_authorization.admit_by,
                    wait_until: min(deadline, System.monotonic_time(:millisecond) + 30_000)
                  }
-               ),
-             {:ok, _} <- S.project_effect(db, terminal_authorization, closed.receipt, closed),
-             do: {:ok, :ok}
+               ) do
+          project_settlement_effect(db, terminal_authorization, closed.receipt, closed)
+        end
 
-      if StreamWriter.retire(writer, attempt.fence, 30_000) == :ok,
-        do: result,
-        else: {:error, :retirement_unknown}
+      case StreamWriter.retire(writer, attempt.fence, 30_000) do
+        :ok ->
+          physical_outcome(result, key)
+
+        {:error, :chunk_changed} ->
+          {:retired_effect, key, {:error, {:retired_unknown, :chunk_changed}}}
+
+        {:error, {:retired_unknown, _}} = error ->
+          {:retired_effect, key, error}
+
+        error ->
+          {:unproved, error}
+      end
     end
   end
+
+  defp project_settlement_effect(db, authorization, receipt, closed) do
+    case S.project_effect(db, authorization, receipt, closed) do
+      {:ok, _} ->
+        :ok
+
+      {:error, {:not_submitted, :unavailable}} = error ->
+        {:retired_effect, {authorization.id, authorization.stream}, error}
+
+      {:error, :commit_unknown} ->
+        {:retired_effect, {authorization.id, authorization.stream},
+         {:error, {:projection_unknown, :commit_unknown}}}
+
+      error ->
+        {:unproved, error}
+    end
+  end
+
+  defp open_settlement_writer(opts) do
+    case StreamWriter.start_link(opts) do
+      {:ok, _} = success -> success
+      {:error, {:not_committed, _}} = refusal -> refusal
+      error -> {:unproved, error}
+    end
+  end
+
+  # The SDK distinguishes ambiguous effects from checked pre-effect and read
+  # failures. Projection uncertainty carries its exact stream until checked
+  # writer and gate retirement; the reservation stays charged until recovery.
+  defp physical_outcome({:error, {:unknown, reason}} = error, _key)
+       when reason in [:root_ownership_lost, :root_owner_unavailable, :root_scope_unavailable],
+       do: {:unproved, error}
+
+  defp physical_outcome({:error, {:unknown, reason}}, key),
+    do: {:retired_effect, key, {:error, {:retired_unknown, reason}}}
+
+  defp physical_outcome(result, _key), do: physical_outcome(result)
+
+  defp physical_outcome({:error, {:unknown, _}} = error), do: {:unproved, error}
+  defp physical_outcome({:error, :commit_unknown} = error), do: {:unproved, error}
+  defp physical_outcome(result), do: result
 
   def verify_inputs(context, %{value: value} = frozen, operation, deadline) do
     id = value["session"]["id"]
@@ -498,22 +630,25 @@ defmodule MedFabric.Exam.AcquisitionManifest do
          {:ok, known} <- Receipt.parse(latest["receipt"]),
          remaining = deadline - System.monotonic_time(:millisecond),
          :ok <- before_deadline(deadline),
-         {:ok, prefix} <-
-           verify_terminal(operation, attempt_dir(context, id, name, latest["fence"]),
+         {:ok, {terminal_index, index_digest}} <-
+           verified_terminal_index(operation, attempt_dir(context, id, name, latest["fence"]),
              stream: spec,
              fence: latest["fence"],
              known_receipt: known,
              root_owner: context.root_owner,
              timeout: remaining
            ),
-         true <- prefix.sealed and Receipt.exact_prefix?(known, prefix.receipt),
          true <-
-           to_string(prefix.index.terminal) == latest["terminal_status"] and
-             prefix.index.terminal_reason == latest["terminal_reason"],
-         index = Serialization.to_map(prefix.index),
-         true <- byte_size(CanonicalJSON.encode(index)) <= @index_bytes do
+           to_string(terminal_index.terminal) == latest["terminal_status"] and
+             terminal_index.terminal_reason == latest["terminal_reason"],
+         index = Serialization.to_map(terminal_index),
+         :ok <-
+           if(byte_size(CanonicalJSON.encode(index)) <= @index_bytes,
+             do: :ok,
+             else: index_capacity(operation)
+           ) do
       entry = %{
-        "digest" => prefix.index_digest,
+        "digest" => index_digest,
         "index" => index,
         "clock" => ClockObservations.freeze(name, spec, facts)
       }
@@ -522,37 +657,100 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         fence: latest["fence"],
         receipt: latest["receipt"],
         index: index,
-        digest: prefix.index_digest
+        digest: index_digest
       }
 
       {:cont, {:ok, Map.put(entries, name, entry), Map.put(outputs, name, output)}}
     else
+      {:unproved, _} = failure -> {:halt, failure}
       {:error, _} = error -> {:halt, error}
       _ -> {:halt, {:error, :unverified_stream}}
     end
   end
 
-  defp verify_terminal(:install, dir, opts), do: Storage.reconcile_terminal(dir, opts)
+  defp index_capacity(:read), do: {:error, {:read_failed, :index_capacity}}
+  defp index_capacity({:layout, _}), do: index_capacity(:read)
+  defp index_capacity(:install), do: {:error, :manifest_capacity}
+
+  defp verify_terminal(:install, dir, opts),
+    do: physical_outcome(Storage.reconcile_terminal(dir, opts))
+
   defp verify_terminal(:read, dir, opts), do: Storage.recover(dir, opts)
 
-  def verify_candidate(context, frozen, bytes) do
+  defp verified_terminal_index({:layout, proofs}, dir, opts) do
+    with {%MedEx.Storage.VerifiedIndex{artifact_dir: ^dir} = proof, receipt} <-
+           Map.get(proofs, opts[:stream].stream_id),
+         true <- proof.index.stream == opts[:stream] and proof.index.fence == opts[:fence],
+         true <- Receipt.exact_prefix?(opts[:known_receipt], receipt) do
+      {:ok, {proof.index, proof.index_digest}}
+    else
+      _ -> {:error, :unverified_stream}
+    end
+  end
+
+  defp verified_terminal_index(operation, dir, opts) do
+    with {:ok, prefix} <- verify_terminal(operation, dir, opts),
+         true <- prefix.sealed and Receipt.exact_prefix?(opts[:known_receipt], prefix.receipt) do
+      {:ok, {prefix.index, prefix.index_digest}}
+    else
+      false -> {:error, :unverified_stream}
+      error -> error
+    end
+  end
+
+  defp layout_covers_inputs?({:layout, proofs}, value) do
+    MapSet.new(Map.keys(proofs)) == MapSet.new(Map.keys(value["streams"])) and
+      Enum.all?(value["streams"], fn {_, stream} ->
+        not no_stream_evidence?(Enum.find(stream["attempts"], &(!is_nil(&1["receipt"]))))
+      end)
+  end
+
+  defp layout_covers_inputs?(_, _), do: true
+
+  def verify_candidate(context, frozen, bytes, operation \\ :read) do
     deadline = System.monotonic_time(:millisecond) + @verification_ms
 
-    with {:ok, value} <- CanonicalJSON.decode(frozen.bytes),
-         true <-
-           CanonicalJSON.encode(value) == frozen.bytes and
-             Serialization.sha256(frozen.bytes) == frozen.digest,
+    with {:ok, value} <-
+           CanonicalJSON.decode_evidence(
+             frozen.bytes,
+             CanonicalJSON.limits(16_777_216, 8_388_608)
+           ),
+         true <- Serialization.sha256(frozen.bytes) == frozen.digest,
+         true <- layout_covers_inputs?(operation, value),
          {:ok, verified} <-
            verify_inputs(
              context,
              %{value: value, freeze_id: frozen.freeze_id, digest: frozen.digest},
-             :read,
+             operation,
              deadline
            ),
          {:ok, built} <- build(verified),
-         true <- built.bytes == bytes,
-         do: :ok,
-         else: (_ -> {:error, :unaccounted_manifest})
+         true <- built.bytes == bytes do
+      :ok
+    else
+      {:error, reason}
+      when reason in [
+             :verification_deadline,
+             :writer_active,
+             :root_owner_unavailable,
+             :root_scope_unavailable,
+             :root_ownership_lost,
+             :root_owner_required,
+             :change_stamp_unavailable,
+             :manifest_capacity,
+             :mej1_capacity,
+             :artifact_inventory_capacity,
+             :root_entry_capacity,
+             :root_allocation_unknown
+           ] ->
+        {:error, reason}
+
+      {:error, {kind, _}} = error when kind in [:read_failed, :unknown] ->
+        error
+
+      _ ->
+        {:error, :unaccounted_manifest}
+    end
   end
 
   def build(%{frozen: frozen, streams: streams}) do
@@ -681,75 +879,128 @@ defmodule MedFabric.Exam.AcquisitionManifest do
                  Serialization.to_map(prefix.index) == entry["index"] do
           {:cont, :ok}
         else
+          {:error, {:read_failed, _}} = error -> {:halt, error}
           _ -> {:halt, {:error, :unverified_stream}}
         end
     end)
   end
 
   def read_manifest(context, id, digest) do
-    with true <- is_binary(digest) and Regex.match?(~r/\A[0-9a-f]{64}\z/, digest),
-         :ok <- DeviceRootLock.trusted_path(root(context, id)),
-         path = manifest_path(context, id, digest),
-         {:ok, bytes, _stamp} <-
-           MedEx.Storage.File.read_bounded_regular_file(path, @manifest_bytes),
-         true <- Serialization.sha256(bytes) == digest,
-         {:ok, value} <- CanonicalJSON.decode(bytes),
-         true <- CanonicalJSON.encode(value) == bytes do
-      {:ok, bytes}
+    if is_binary(digest) and Regex.match?(~r/\A[0-9a-f]{64}\z/, digest) do
+      manifest_scope(context, id, :read, fn ->
+        {:completed, read_manifest_checked(context, id, digest)}
+      end)
     else
-      _ -> {:error, :unsafe_manifest}
+      {:error, :unsafe_manifest}
     end
   end
 
-  defp install(context, id, bytes, digest, deadline) do
+  defp read_manifest_checked(context, id, digest) do
+    with :ok <- DeviceRootLock.trusted_path(root(context, id)),
+         path = manifest_path(context, id, digest),
+         {:ok, bytes, _stamp} <- Storage.read_bounded_regular_file(path, @manifest_bytes),
+         true <- Serialization.sha256(bytes) == digest,
+         {:ok, value} <-
+           CanonicalJSON.decode_evidence(bytes, CanonicalJSON.limits(@manifest_bytes, 32_000_000)),
+         true <- CanonicalJSON.encode(value) == bytes do
+      {:ok, bytes}
+    else
+      {:error, :mej1_capacity} ->
+        {:error, {:read_failed, :mej1_capacity}}
+
+      {:error, reason} when reason in [:invalid_regular_file, :invalid_mej1] ->
+        {:error, :unsafe_manifest}
+
+      {:error, _} = error ->
+        error
+
+      false ->
+        {:error, :unsafe_manifest}
+    end
+  end
+
+  defp manifest_scope(context, id, mode, fun) do
     dir = root(context, id)
 
-    with :ok <- before_deadline(deadline),
-         :ok <- File.mkdir_p(dir),
+    with {:ok, proof} <- RootAuthority.request(context.root_owner, dir),
+         {:ok, scope} <- RootAuthority.begin_consumer(context.root_owner, dir, proof, mode) do
+      {outcome, result} = fun.()
+      :ok = RootAuthority.finish_consumer(context.root_owner, scope, outcome)
+
+      result
+    end
+  rescue
+    _ -> System.halt(1)
+  catch
+    _, _ -> System.halt(1)
+  end
+
+  defp install(context, id, bytes, digest, deadline) do
+    manifest_scope(context, id, :write, fn ->
+      dir = root(context, id)
+
+      case before_deadline(deadline) do
+        :ok -> install_dir(context, id, bytes, digest, dir, deadline)
+        error -> {:not_started, error}
+      end
+    end)
+  end
+
+  defp install_dir(context, id, bytes, digest, dir, deadline) do
+    with :ok <- File.mkdir_p(dir),
          :ok <- DeviceRootLock.trusted_path(dir),
-         {:ok, _} <- root_proof(context, dir),
+         {:ok, _} <- RootAuthority.request(context.root_owner, dir),
+         :ok <- Storage.sync_directory(Path.dirname(dir)),
+         :ok <- Storage.sync_directory(context.artifact_dir),
          :ok <- before_deadline(deadline) do
       install_checked(context, id, bytes, digest, dir)
+    else
+      {:error, :verification_deadline} = error ->
+        {:completed, error}
+
+      {:error, reason} = error
+      when reason in [
+             :root_ownership_lost,
+             :root_owner_unavailable,
+             :root_owner_required,
+             :untrusted_root
+           ] ->
+        {:retired_unknown, error}
+
+      {:error, reason} ->
+        {:retired_unknown, {:error, {:retired_unknown, reason}}}
     end
   end
 
   defp install_checked(context, id, bytes, digest, dir) do
-    path = manifest_path(context, id, digest)
+    name = Path.basename(manifest_path(context, id, digest))
 
-    case File.lstat(path) do
-      {:ok, %{type: :regular}} ->
-        if(read_manifest(context, id, digest) == {:ok, bytes},
-          do: MedEx.Storage.File.sync_directory(dir),
-          else: {:error, :manifest_conflict}
-        )
+    case Storage.install_immutable(dir, name, bytes,
+           namespace: :manifest,
+           max_bytes: @manifest_bytes
+         ) do
+      :ok ->
+        {:completed, confirm_installed_manifest(context, id, digest, bytes)}
 
-      {:error, :enoent} ->
-        install_new(context, id, bytes, digest, path, dir)
+      {:error, :immutable_conflict} ->
+        {:completed, {:error, :manifest_conflict}}
 
-      _ ->
-        {:error, :manifest_conflict}
+      {:error, {:read_failed, _}} = error ->
+        {:completed, error}
+
+      {:error, {:not_committed, reason}} ->
+        {:retired_unknown, {:error, {:retired_unknown, reason}}}
+
+      {:error, {:unknown, reason}} ->
+        {:retired_unknown, {:error, {:retired_unknown, reason}}}
     end
   end
 
-  defp install_new(context, id, bytes, digest, path, dir) do
-    temp = path <> ".tmp-" <> S.nonce()
-
-    try do
-      with {:ok, :ok} <-
-             File.open(temp, [:write, :binary, :exclusive], fn io ->
-               :ok = IO.binwrite(io, bytes)
-               :file.sync(io)
-             end),
-           result = File.ln(temp, path),
-           true <-
-             result == :ok or
-               (result == {:error, :eexist} and read_manifest(context, id, digest) == {:ok, bytes}),
-           :ok <- MedEx.Storage.File.sync_directory(dir),
-           {:ok, ^bytes} <- read_manifest(context, id, digest),
-           do: :ok,
-           else: (_ -> {:error, :manifest_install_unknown})
-    after
-      File.rm(temp)
+  defp confirm_installed_manifest(context, id, digest, bytes) do
+    case read_manifest(context, id, digest) do
+      {:ok, ^bytes} -> :ok
+      {:error, _} = error -> error
+      _ -> {:error, :manifest_conflict}
     end
   end
 
@@ -762,85 +1013,68 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         end
       end)
 
-    case acquired do
-      {:ok, held} ->
-        result = evaluate_verification(fun)
+    finish_acquired_gates(context, acquired, fun)
+  end
 
-        case finish_gates(context, held, result) do
-          :ok -> result
-          _ -> {:error, :verification_cleanup_unknown}
-        end
+  defp finish_acquired_gates(context, {:ok, held}, fun) do
+    result = evaluate_verification(fun)
 
-      {error, held} ->
-        case finish_gates(context, held, {:ok, :not_started}) do
-          :ok -> error
-          _ -> {:error, :verification_cleanup_unknown}
-        end
+    case {finish_gates(context, held, result), result} do
+      {:ok, {:retired_effect, _, error}} -> error
+      {:ok, result} -> result
+      {error, _} -> {:unproved, error}
+    end
+  end
+
+  defp finish_acquired_gates(context, {error, held}, _fun) do
+    case finish_gates(context, held, :not_started) do
+      :ok -> physical_outcome(error)
+      cleanup -> {:unproved, cleanup}
     end
   end
 
   defp evaluate_verification(fun) do
-    fun.()
+    physical_outcome(fun.())
   rescue
     error ->
       LogPrivacy.failure("manifest_verification", error, __STACKTRACE__)
-      {:error, :verification_failed}
+      {:unproved, {:error, :verification_failed}}
   catch
     :exit, reason ->
       LogPrivacy.failure("manifest_verification", reason, __STACKTRACE__)
-      {:error, :verification_unknown}
+      {:unproved, {:error, :verification_unknown}}
   end
 
   defp finish_gates(context, held, result) do
     Enum.reduce(held, :ok, fn key, status ->
-      reply =
-        if known_quiescent?(result),
-          do: DeviceRootLock.release(context.root_owner, key),
-          else: DeviceRootLock.poison(context.root_owner, key)
+      action =
+        if match?({:unproved, _}, result) or match?({:retired_effect, ^key, _}, result),
+          do: :poison,
+          else: :release
 
-      if reply == :ok, do: status, else: {:error, :verification_cleanup_unknown}
+      if finish_gate(context.root_owner, key, action) == :ok,
+        do: status,
+        else: {:error, :verification_cleanup_unknown}
     end)
+  end
+
+  defp finish_gate(owner, key, action) do
+    gate_action(owner, key, action)
+  catch
+    :exit, {:timeout, _} -> confirm_gate_finish(owner, key, action)
+    :exit, _ -> {:error, :verification_cleanup_unknown}
+  end
+
+  defp confirm_gate_finish(owner, key, action) do
+    if DeviceRootLock.verification_gate_finished?(owner, key, action),
+      do: :ok,
+      else: gate_action(owner, key, action)
   catch
     :exit, _ -> {:error, :verification_cleanup_unknown}
   end
 
-  # Only outcomes proved before a new effect or after synchronous IO cleanup
-  # can release a physical reservation. Unknown and unclassified terms fail closed.
-  def known_quiescent?({:ok, _}), do: true
-
-  def known_quiescent?({:error, reason})
-      when reason in [
-             :verification_deadline,
-             :verification_busy,
-             :verification_resource_capacity,
-             :root_resource_capacity,
-             :resource_measurement_changed,
-             :settlement_reservation_unconfirmed,
-             :settlement_snapshot_changed,
-             :finalization_not_pending,
-             :verification_not_pending,
-             :verification_retry_exhausted,
-             :snapshot_capacity,
-             :manifest_capacity,
-             :manifest_conflict,
-             :unverified_inventory,
-             :inventory_conflict,
-             :invalid_finish,
-             :invalid_inventory,
-             :failed_terminal,
-             :unverified_stream,
-             :closure_capacity_exhausted,
-             :settlement_not_authorized,
-             :snapshot_changed,
-             :promotion_conflict,
-             :terminal_conflict,
-             :terminal_set_changed,
-             :absence_conflict,
-             :index_binding_changed
-           ],
-      do: true
-
-  def known_quiescent?(_), do: false
+  defp gate_action(owner, key, :release), do: DeviceRootLock.release(owner, key)
+  defp gate_action(owner, key, :poison), do: DeviceRootLock.poison(owner, key)
 
   defp before_deadline(deadline) do
     if is_integer(deadline) and System.monotonic_time(:millisecond) < deadline,
