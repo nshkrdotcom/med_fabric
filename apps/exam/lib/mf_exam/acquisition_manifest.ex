@@ -474,7 +474,8 @@ defmodule MedFabric.Exam.AcquisitionManifest do
         {:projection_unconfirmed, {authorization.id, authorization.stream},
          {:error, {:projection_unknown, :commit_unknown}}}
 
-      error -> {:unproved, error}
+      error ->
+        {:unproved, error}
     end
   end
 

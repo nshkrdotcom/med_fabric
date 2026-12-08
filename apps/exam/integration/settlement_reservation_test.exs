@@ -197,11 +197,7 @@ defmodule MedFabric.Exam.SettlementReservationTest do
       fault = unquote(fault)
       condition = projection_condition(bind.id, operation)
 
-      expected =
-        case fault do
-          :unsubmitted -> {:error, {:not_submitted, :unavailable}}
-          :lost_commit_reply -> {:error, {:projection_unknown, :commit_unknown}}
-        end
+      expected = projection_error(fault)
 
       {fence, before, chunk_bytes} =
         SourceBarrier.with_source(
@@ -232,23 +228,18 @@ defmodule MedFabric.Exam.SettlementReservationTest do
                 AcquisitionManifest.attempt_dir(c, bind.id, "audio", fence),
                 "00000001.mec4"
               )
+
             assert File.regular?(chunk)
             chunk_bytes = File.read!(chunk)
 
-            case {operation, fault} do
-              {:open, :unsubmitted} ->
-                assert attempt_state == "reserved" and is_nil(receipt)
-
-              {:finish, :lost_commit_reply} ->
-                assert attempt_state == "terminal_recorded" and is_map(receipt)
-
-              _ ->
-                assert attempt_state == "open" and is_map(receipt)
-            end
+            expected_state = projected_attempt_state(operation, fault)
+            assert attempt_state == expected_state
+            assert if(expected_state == "reserved", do: is_nil(receipt), else: is_map(receipt))
 
             assert [[^run_id, "settlement_pending", 0, nil, 0, 0]] = disposition(c, bind.id)
             assert {:ok, :ok} = S.finish_settlement_work(c.effect_db, bind.id, run_id, expected)
             assert [[nil, "settlement_pending", 0, nil, 0, 0]] = disposition(c, bind.id)
+
             assert [["capacity", 0, due]] =
                      S.rows(
                        c.db,
@@ -285,16 +276,15 @@ defmodule MedFabric.Exam.SettlementReservationTest do
       # The original terminal is reconciled, never replayed; an open-only
       # successor can require one fresh closure fence after prefix proof.
       [[rows, _, _, 0]] = before
-      expected_rows = if operation == :open, do: rows + 1, else: rows
+      expected_rows = rows + unquote(if operation == :open, do: 1, else: 0)
       assert [[^expected_rows, _, _, 0]] = accounting(c, bind.id)
 
-      chunk = Path.join(AcquisitionManifest.attempt_dir(c, bind.id, "audio", fence), "00000001.mec4")
+      chunk =
+        Path.join(AcquisitionManifest.attempt_dir(c, bind.id, "audio", fence), "00000001.mec4")
+
       assert File.read!(chunk) == chunk_bytes
 
-      if operation == :finish do
-        assert [["terminal"]] =
-                 S.rows(c.db, "SELECT attempt_state FROM stream_attempts WHERE fence=$1", [fence])
-      end
+      assert_terminal_after_retry(c, fence, operation)
 
       assert [[^digest]] =
                S.rows(c.db, "SELECT digest FROM acquisition_manifests WHERE acquisition_id=$1", [
@@ -311,7 +301,7 @@ defmodule MedFabric.Exam.SettlementReservationTest do
     call = "StreamWriter.retire(writer, attempt.fence, 30_000)"
 
     replacement =
-      "(with :ok <- #{call}, do: {:error, {:unknown, :retirement_unavailable}})"
+      "#{inspect(__MODULE__)}.lose_retirement_reply(#{call})"
 
     SourceBarrier.with_source(
       AcquisitionManifest,
@@ -331,6 +321,25 @@ defmodule MedFabric.Exam.SettlementReservationTest do
       end
     )
   end
+
+  def lose_retirement_reply(:ok), do: {:error, {:unknown, :retirement_unavailable}}
+  def lose_retirement_reply(error), do: error
+
+  defp projection_error(:unsubmitted), do: {:error, {:not_submitted, :unavailable}}
+
+  defp projection_error(:lost_commit_reply),
+    do: {:error, {:projection_unknown, :commit_unknown}}
+
+  defp projected_attempt_state(:open, :unsubmitted), do: "reserved"
+  defp projected_attempt_state(:finish, :lost_commit_reply), do: "terminal_recorded"
+  defp projected_attempt_state(_, _), do: "open"
+
+  defp assert_terminal_after_retry(c, fence, :finish) do
+    assert [["terminal"]] =
+             S.rows(c.db, "SELECT attempt_state FROM stream_attempts WHERE fence=$1", [fence])
+  end
+
+  defp assert_terminal_after_retry(_, _, :open), do: :ok
 
   defp checked_run(c, id, run_id) do
     parent = self()
@@ -379,7 +388,10 @@ defmodule MedFabric.Exam.SettlementReservationTest do
             "      {:error, {:not_submitted, :unavailable}}\n" <>
             "    else\n" <> anchor
 
-        [{anchor, replacement}, {tail, String.replace_suffix(tail, "\n  end", "\n    end\n  end")}]
+        [
+          {anchor, replacement},
+          {tail, String.replace_suffix(tail, "\n  end", "\n    end\n  end")}
+        ]
 
       :lost_commit_reply ->
         replacement_tail =
